@@ -123,7 +123,9 @@ type OperationInput = {
   };
   readonly providerOptions?: ProviderStartOptions;
 };
-type OperationInputOf<K extends TextGenerationOperation> = Parameters<TextGenerationShape[K]>[0];
+type OperationInputOf<K extends TextGenerationOperation> = Parameters<
+  NonNullable<TextGenerationShape[K]>
+>[0];
 
 const makeDroidTextGeneration = Effect.gen(function* () {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;

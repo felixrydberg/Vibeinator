@@ -59,6 +59,7 @@ import {
   buildDiffSummaryPrompt,
   buildPrContentPrompt,
   buildThreadRecapPrompt,
+  buildSummaryRewritePrompt,
   buildProjectDigestPrompt,
   buildThreadTitlePrompt,
   sanitizeCommitSubject,
@@ -943,6 +944,22 @@ const makeCodexTextGeneration = Effect.gen(function* () {
     );
   };
 
+  const rewriteSummary: TextGenerationShape["rewriteSummary"] = (input) => {
+    const { prompt, outputSchemaJson } = buildSummaryRewritePrompt({
+      ...(input.previousSummary ? { previousSummary: input.previousSummary } : {}),
+      sections: input.sections,
+    });
+    return runCodexJson({
+      operation: "rewriteSummary",
+      cwd: input.cwd,
+      prompt,
+      outputSchemaJson,
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+      ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+    });
+  };
+
   const generateProjectDigest: TextGenerationShape["generateProjectDigest"] = (input) => {
     const { prompt, outputSchemaJson } = buildProjectDigestPrompt({
       ...(input.previousSummary ? { previousSummary: input.previousSummary } : {}),
@@ -1005,6 +1022,7 @@ const makeCodexTextGeneration = Effect.gen(function* () {
     generateBranchName,
     generateThreadTitle,
     generateThreadRecap,
+    rewriteSummary,
     generateProjectDigest,
     generateAutomationIntent,
     evaluateAutomationCompletion,
