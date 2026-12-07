@@ -230,7 +230,12 @@ const make = Effect.gen(function* () {
       ),
     ),
   ).pipe(Effect.asVoid);
-  return { start, drain };
+  const refresh = (scope: InformationScope) =>
+    drain.pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+  return { start, drain, refresh };
 });
 
 export const SummaryRewriteMaintenanceLive = Layer.effect(SummaryRewriteMaintenance, make);

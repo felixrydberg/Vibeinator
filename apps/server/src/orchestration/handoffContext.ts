@@ -1,8 +1,9 @@
 import type { OrchestrationThread, PreparedHandoffPacket } from "@synara/contracts";
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@synara/contracts";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { SummaryStoreRepository } from "../persistence/Services/SummaryStore.ts";
+import { SummaryRewriteMaintenance } from "../retention/Services/SummaryRewriteMaintenance.ts";
 import { protectArchive } from "../persistence/Layers/NativeArchive.ts";
 import { buildHandoffPacket } from "./handoffPacket.ts";
 import { listPriorTranscriptMessages } from "./handoff.ts";
@@ -11,13 +12,19 @@ import { listPriorTranscriptMessages } from "./handoff.ts";
 export const makeHandoffContextLoader = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const summaries = yield* SummaryStoreRepository;
+  const maintenance = yield* Effect.serviceOption(SummaryRewriteMaintenance);
   return (input: {
     readonly thread: Omit<OrchestrationThread, "activities">;
     readonly boundaryMessageId: string | undefined;
     readonly currentRequest: string;
     readonly reservedChars: number;
   }) =>
-    sql
+    Option.match(maintenance, {
+      onNone: () => Effect.succeed(true),
+      onSome: (service) =>
+        service.refresh({ kind: "chat", projectId: input.thread.projectId, threadId: input.thread.id }),
+    })
+      .pipe(Effect.andThen(sql
       .withTransaction(
         Effect.gen(function* () {
           const { thread } = input;
@@ -81,6 +88,6 @@ export const makeHandoffContextLoader = Effect.gen(function* () {
           });
           return packet;
         }),
-      )
+      )))
       .pipe(protectArchive("HandoffContext.load"));
 });
