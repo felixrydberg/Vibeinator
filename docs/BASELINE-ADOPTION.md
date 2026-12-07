@@ -47,7 +47,13 @@ The unchanged upstream shared/scripts suites reproduced the login-shell path ass
 
 `ProviderCommandReactor.test.ts` still reports the previously audited edit-replay snapshot timeout. The broad run also reported a `ProviderService` timeout before the later checkpoint stall. These require diagnosis in the VIB-001 qualification follow-up; no tests were silently skipped or changed to accept those failures.
 
-Next acceptance work is live disposable Codex and Claude streaming, approve/deny/interrupt, restart/recovery evidence, and the remaining Windows fixture/runtime distinctions. Linux/macOS runtime behavior, signed installers, auto-update feeds, migration of user data and the new storage/handoff design have not been qualified or implemented in this adoption slice.
+## Windows qualification follow-up, 6–7 December 2026
+
+The edit-replay fixture uses a real Git repository. On this host it retained the recovery snapshot after approximately 2.56 seconds, beyond the original two-second polling deadline. A ten-second deadline at that single assertion allowed the existing rollback, resend, restart, and file-recovery assertions to finish. Three consecutive isolated runs passed in 13.6, 14.1, and 14.1 seconds of total process time.
+
+The provider integration harness now supplies the retention classifier with the decision engine offline. Its three provider-service tests passed. The Codex environment fixtures passed 54 tests, including a simulated Windows link-denial case. Fourteen shared login-shell tests passed.
+
+A fresh standalone Codex CLI conversation reached turn completion. Claude Code reported that its OAuth session had expired and could not refresh. A separate Codex application integration attempt in a disposable Vibeinator home produced SQLite initialization output and timed out before an assistant turn. Live application approvals, denials, interruption, and restart remain open for both providers. The broader Windows checkpoint harness stall also remains open.
 
 ## Review and delivery
 
