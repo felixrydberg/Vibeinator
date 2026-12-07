@@ -13,6 +13,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ProviderInstanceId,
   ProviderKind,
+  ProviderSendTurnInput,
   SERVER_VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES,
   ThreadId,
 } from "@synara/contracts";
@@ -28,7 +29,18 @@ import {
   providerStartOptionsFromInstance,
   resolveProviderInstance,
 } from "@synara/shared/providerInstances";
-import { Cause, DateTime, Effect, FileSystem, Layer, Option, Path, Schema, Stream } from "effect";
+import {
+  Cause,
+  Chunk,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Schema,
+  Stream,
+} from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
 import {
@@ -74,6 +86,9 @@ import { resolveScratchWorkspacesRoot } from "./scratchWorkspaces.ts";
 import { ProjectFaviconResolver } from "./project/Services/ProjectFaviconResolver";
 import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery";
+import { SummaryStoreRepository } from "./persistence/Services/SummaryStore";
+import { HandoffStore } from "./persistence/Services/HandoffStore";
+import { NativeArchiveRepository } from "./persistence/Services/NativeArchive";
 import { ProviderAdapterRegistry } from "./provider/Services/ProviderAdapterRegistry";
 import { getEnabledProviderAdapter } from "./provider/enabledProviderAdapter";
 import { threadArchiveChunks, threadArchiveFileName } from "./orchestration/exportThreadArchive";
@@ -625,6 +640,70 @@ export const authEffectRouteLayer = HttpRouter.add(
       }
       return session;
     });
+
+    if (request.method === "GET" && url.pathname === "/api/auth/context-panels") {
+      yield* ownerSession;
+      const projectIdParam = url.searchParams.get("projectId")?.trim();
+      const threadIdParam = url.searchParams.get("threadId")?.trim();
+      const handoffActivityId = url.searchParams.get("handoffActivityId")?.trim();
+      if (!projectIdParam || !threadIdParam) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "projectId and threadId are required" },
+          { status: 400 },
+        );
+      }
+      const projectId = ProjectId.makeUnsafe(projectIdParam);
+      const threadId = ThreadId.makeUnsafe(threadIdParam);
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const thread = yield* snapshotQuery.getThreadDetailById(threadId);
+      if (Option.isNone(thread) || thread.value.projectId !== projectId) {
+        return HttpServerResponse.jsonUnsafe({ error: "Not Found" }, { status: 404 });
+      }
+      const summaries = Option.getOrUndefined(yield* Effect.serviceOption(SummaryStoreRepository));
+      if (!summaries)
+        return HttpServerResponse.jsonUnsafe(
+          { error: "Context panels unavailable" },
+          { status: 503 },
+        );
+      const [project, chat] = yield* Effect.all([
+        summaries.get({ kind: "project", projectId }),
+        summaries.get({ kind: "chat", projectId, threadId }),
+      ]);
+      const scope = { projectId, threadId };
+      const handoff =
+        handoffActivityId && handoffActivityId.length > 0
+          ? yield* Effect.serviceOption(HandoffStore).pipe(
+              Effect.flatMap((store) =>
+                Option.isSome(store)
+                  ? store.value.getForActivity(scope, handoffActivityId)
+                  : Effect.succeed(null),
+              ),
+            )
+          : null;
+      let packet = null;
+      if (handoff) {
+        const archive = Option.getOrUndefined(yield* Effect.serviceOption(NativeArchiveRepository));
+        if (archive) {
+          const bytes = yield* Stream.runCollect(
+            archive.streamPayload({ ...scope, payloadId: handoff.packet.dispatchInput.payloadId }),
+          );
+          const byteValues = Buffer.concat(bytes.map((chunk) => Buffer.from(chunk)));
+          let dispatchInput: typeof ProviderSendTurnInput.Type;
+          try {
+            dispatchInput = Schema.decodeUnknownSync(ProviderSendTurnInput)(
+              JSON.parse(new TextDecoder().decode(byteValues)),
+            );
+          } catch {
+            return HttpServerResponse.jsonUnsafe(
+              { error: "Stored handoff input is invalid" },
+              { status: 503 },
+            );
+          }
+          packet = { packet: handoff.packet, prepared: handoff.prepared, dispatchInput };
+        }
+      }
+      return HttpServerResponse.jsonUnsafe({ project, chat, packet });
+    }
 
     if (request.method === "GET" && url.pathname === "/api/auth/pairing-links") {
       yield* ownerSession;

@@ -55,12 +55,12 @@ const dispatch = (prepared = preparation()) => ({
   input: `project preamble\n${prepared.dispatchText}\n<skill>exact injected instruction</skill>`,
   modelSelection: { provider: "claudeAgent" as const, model: "fixture-model" },
 });
-const prepare = (generation = "generation-1") =>
+const prepare = (generation = "generation-1", eventSequence = 1) =>
   Effect.gen(function* () {
     const store = yield* HandoffStore;
     return yield* store.prepare({
       prepared: preparation(),
-      eventSequence: 1,
+      eventSequence,
       reason: "handoff",
       provider: "claudeAgent",
       providerInstanceId: "claude-instance",
@@ -104,6 +104,35 @@ const run = <A, E>(program: Effect.Effect<A, E, Services>, filename?: string) =>
   );
 
 describe("durable handoff dispatch", () => {
+  it("resolves the packet for its handoff activity without crossing switches or recovery events", async () => {
+    await run(
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* HandoffStore;
+        const activity = (id: string, sequence: number, kind = "provider.handoff") =>
+          sql`INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+            VALUES (${`event-${id}`}, 'thread', 'a', ${sequence}, 'thread.activity-appended', ${time}, ${`command-${id}`}, 'system', ${JSON.stringify({ activity: { id, kind } })}, '{}')`;
+        yield* activity("handoff-a", 2);
+        yield* activity("dispatch-a", 3, "provider.command.started");
+        const first = yield* prepare("generation-1", 3);
+        yield* activity("recovery", 4, "provider.handoff.failed");
+        yield* activity("handoff-b", 5);
+        yield* activity("dispatch-b", 6, "provider.command.started");
+        const second = yield* prepare("generation-2", 6);
+        expect((yield* store.getForActivity(scope, "handoff-a"))?.packet.packetId).toBe(first);
+        expect((yield* store.getForActivity(scope, "handoff-b"))?.packet.packetId).toBe(second);
+        expect(yield* store.getForActivity(scope, "recovery")).toBeNull();
+        expect(
+          yield* store.getForActivity(
+            { ...scope, threadId: ThreadId.makeUnsafe("b") },
+            "handoff-a",
+          ),
+        ).toBeNull();
+      }),
+    );
+  });
+
   it("attaches explicit delivery reconciliation to the latest dispatch attempt without rewriting earlier failed packets", async () => {
     await run(
       Effect.gen(function* () {

@@ -62,6 +62,7 @@ import {
 } from "./projectPanel.logic";
 import { useProjectAgent } from "./useProjectAgent";
 import { useProjectAgentSummaries } from "./useProjectAgentSummaries";
+import { useContextPanels } from "~/hooks/useContextPanels";
 import { useTranslation } from "~/i18n";
 
 const EMPTY_SIDEBAR_THREADS: readonly SidebarThreadSummary[] = [];
@@ -96,6 +97,7 @@ export interface ProjectPanelProps {
   open: boolean;
   variant: "docked" | "floating";
   projectId: ProjectId | null;
+  threadId: ThreadId | null;
   projectName: string;
   workspacePath: string;
   defaultModelSelection: ModelSelection | null;
@@ -114,6 +116,7 @@ export function ProjectPanel({
   open,
   variant,
   projectId,
+  threadId,
   projectName,
   workspacePath,
   defaultModelSelection,
@@ -128,6 +131,7 @@ export function ProjectPanel({
   onSettingsDialogOpenChange,
 }: ProjectPanelProps) {
   const { t } = useTranslation();
+  const contextPanels = useContextPanels({ projectId, threadId, enabled: open });
 
   const [internalDialogOpen, setInternalDialogOpen] = useState(false);
   const agentDialogOpen = settingsDialogOpen ?? internalDialogOpen;
@@ -392,6 +396,67 @@ export function ProjectPanel({
         <p className="px-3 text-ui-sm text-destructive" role="alert">
           {agent.error}
         </p>
+      ) : null}
+
+      {contextPanels.error ? (
+        <p className="px-3 text-ui-sm text-destructive" role="alert">
+          {contextPanels.error}
+        </p>
+      ) : null}
+      {contextPanels.pending && !contextPanels.data ? (
+        <p className="px-3 text-ui-sm text-muted-foreground" role="status">
+          Loading context…
+        </p>
+      ) : null}
+      {contextPanels.data ? (
+        <div className="mx-2 mt-1 rounded-lg border border-border/45 bg-background/60 px-3 py-2.5">
+          <h3 className="text-ui-sm font-medium text-muted-foreground/70">Durable context</h3>
+          <div className="mt-2 grid gap-2 text-ui-sm">
+            <section aria-label="Project summary">
+              <p className="text-ui-xs text-muted-foreground/56">Project summary</p>
+              <p className="whitespace-pre-wrap break-words text-foreground/84">
+                {contextPanels.data.project.current?.text ?? "No project summary recorded."}
+              </p>
+              {contextPanels.data.project.current ? (
+                <p className="mt-1 text-ui-xs text-muted-foreground/56">
+                  Revision {contextPanels.data.project.current.revision} ·{" "}
+                  {contextPanels.data.project.current.sources.length} sources ·{" "}
+                  {new Date(contextPanels.data.project.current.createdAt).toLocaleString()}
+                </p>
+              ) : null}
+            </section>
+            <section aria-label="Chat summary">
+              <p className="text-ui-xs text-muted-foreground/56">Chat summary</p>
+              <p className="whitespace-pre-wrap break-words text-foreground/84">
+                {contextPanels.data.chat.current?.text ?? "No chat summary recorded."}
+              </p>
+              {contextPanels.data.chat.current ? (
+                <p className="mt-1 text-ui-xs text-muted-foreground/56">
+                  Revision {contextPanels.data.chat.current.revision} ·{" "}
+                  {contextPanels.data.chat.current.sources.length} sources ·{" "}
+                  {new Date(contextPanels.data.chat.current.createdAt).toLocaleString()}
+                </p>
+              ) : null}
+            </section>
+            {contextPanels.data.packet && typeof contextPanels.data.packet === "object" ? (
+              <section
+                aria-label="Latest handoff packet"
+                className="border-t border-border/35 pt-2"
+              >
+                <p className="text-ui-xs text-muted-foreground/56">Latest handoff packet</p>
+                <p className="text-ui-xs text-muted-foreground/70">Exact sent provider input</p>
+                <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border/35 p-2 font-chat-code text-chat-code text-foreground/84">
+                  {JSON.stringify(
+                    (contextPanels.data.packet as { readonly dispatchInput?: unknown })
+                      .dispatchInput ?? contextPanels.data.packet,
+                    null,
+                    2,
+                  )}
+                </pre>
+              </section>
+            ) : null}
+          </div>
+        </div>
       ) : null}
 
       {/* Apple-style inset groups: soft tiles float on the panel and spacing, not

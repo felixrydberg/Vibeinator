@@ -7067,6 +7067,7 @@ export default function ChatView({
                 <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
                   <ChatTranscriptPane
                     activeThreadId={activeThread.id}
+                    projectId={activeThread.projectId ?? null}
                     activeTurnId={activeTurnIdForTranscript}
                     agentActivityDetail={openAgentActivityDetail}
                     hasMessages={timelineEntries.length > 0}
@@ -7343,6 +7344,7 @@ export default function ChatView({
               open={projectPanelVisible}
               variant={environmentOverlayVariant}
               projectId={activeProjectId}
+              threadId={threadId}
               projectName={activeProjectDisplayName ?? activeProject?.name ?? "Project"}
               workspacePath={activeProject?.cwd ?? ""}
               // "Use default" must mean the app's default model, not whatever the

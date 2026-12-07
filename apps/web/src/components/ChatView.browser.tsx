@@ -5637,9 +5637,8 @@ describe("ChatView transcript geometry (full app)", () => {
         expect(divider.textContent).toContain("Medium");
         expect(divider.querySelector('[aria-label="Fast mode"]')).not.toBeNull();
         divider.querySelector("button")!.click();
-        await expect.element(page.getByText("Transferred context", { exact: true })).toBeVisible();
-        const context = document.querySelector('[data-provider-handoff-context="true"]');
-        expect(context?.textContent).toContain("Fix the flaky reconnect test");
+        const packet = document.querySelector('[data-provider-handoff-packet="true"]');
+        expect(packet?.textContent).toContain("pending");
         // The transcript before the handoff stays in place.
         await expect.element(page.getByText("assistant filler 21")).toBeInTheDocument();
       } finally {

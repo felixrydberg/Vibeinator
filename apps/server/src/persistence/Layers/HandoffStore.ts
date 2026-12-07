@@ -210,6 +210,34 @@ export const makeHandoffStore = Effect.gen(function* () {
         }),
       )
       .pipe(protectArchive("HandoffStore.get"));
+  const getForActivity: HandoffStoreShape["getForActivity"] = (scope, activityId) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* owner(scope);
+          const rows = yield* sql<{ packetId: HandoffPacketId }>`
+            WITH handoff AS (
+              SELECT sequence FROM orchestration_events
+              WHERE stream_id = ${scope.threadId}
+                AND json_extract(payload_json, '$.activity.id') = ${activityId}
+                AND json_extract(payload_json, '$.activity.kind') IN ('provider.handoff', 'provider.handoff.failed')
+              ORDER BY sequence DESC LIMIT 1
+            ), next_handoff AS (
+              SELECT MIN(sequence) AS sequence FROM orchestration_events
+              WHERE stream_id = ${scope.threadId}
+                AND json_extract(payload_json, '$.activity.kind') IN ('provider.handoff', 'provider.handoff.failed')
+                AND sequence > COALESCE((SELECT sequence FROM handoff), 9223372036854775807)
+            )
+            SELECT packet_id AS "packetId" FROM handoff_packets
+            WHERE project_id = ${scope.projectId} AND thread_id = ${scope.threadId}
+              AND reason = 'handoff'
+              AND event_sequence > COALESCE((SELECT sequence FROM handoff), 9223372036854775807)
+              AND event_sequence < COALESCE((SELECT sequence FROM next_handoff), 9223372036854775807)
+            ORDER BY event_sequence, sequence LIMIT 1`;
+          return rows[0] ? yield* get(scope, rows[0].packetId) : null;
+        }),
+      )
+      .pipe(protectArchive("HandoffStore.getForActivity"));
   const prepareStart: HandoffStoreShape["prepareStart"] = (input) =>
     sql
       .withTransaction(
@@ -233,6 +261,7 @@ export const makeHandoffStore = Effect.gen(function* () {
     prepare,
     recordTurn,
     get,
+    getForActivity,
     prepareStart,
     recordFailure: (packetId) =>
       outcome(packetId, "failed").pipe(protectArchive("HandoffStore.failure")),

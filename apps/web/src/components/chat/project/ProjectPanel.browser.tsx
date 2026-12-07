@@ -148,6 +148,7 @@ function renderPanel() {
         open
         variant="docked"
         projectId={PROJECT_ID}
+        threadId={ThreadId.makeUnsafe("thread-project-panel")}
         projectName="alpha"
         workspacePath="/tmp/group"
         defaultModelSelection={{ provider: "codex", model: "gpt-5-codex" }}
