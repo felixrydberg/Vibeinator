@@ -497,4 +497,46 @@ describe("decider thread goal timing", () => {
     if (pauseEvent?.type !== "thread.meta-updated") return;
     expect(pauseEvent.payload.goalPausedAt).toBe(pauseEvent.occurredAt);
   });
+
+  it("rejects a competing project coding turn at decider admission", async () => {
+    const now = new Date().toISOString();
+    const readModel = await createThreadReadModel(now);
+    const holder = {
+      ...readModel.threads[0]!,
+      id: ThreadId.makeUnsafe("thread-holder"),
+      session: {
+        threadId: ThreadId.makeUnsafe("thread-holder"),
+        providerName: "codex" as const,
+        status: "running" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId: TurnId.makeUnsafe("holder-turn"),
+        lastError: null,
+        updatedAt: now,
+      },
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("holder-turn"),
+        state: "running" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    };
+    await expect(
+      Effect.runPromise(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.turn.start",
+            commandId: CommandId.makeUnsafe("competing-turn"),
+            threadId: THREAD_ID,
+            message: { messageId: "message-1", role: "user", text: "continue", attachments: [] },
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt: now,
+          } as never,
+          readModel: { ...readModel, threads: [readModel.threads[0]!, holder] },
+        }),
+      ),
+    ).rejects.toThrow(/active coding turn/);
+  });
 });

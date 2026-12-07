@@ -1066,6 +1066,11 @@ export const makeAgentGateway = Effect.gen(function* () {
             description:
               "Pass true only after the same external blocker prevents meaningful progress for three consecutive goal turns. Pauses the active goal.",
           },
+          evidence: {
+            type: "string",
+            maxLength: 8000,
+            description: "Agent-reported evidence for achieved or blocked status.",
+          },
         },
         required: [],
         additionalProperties: false,
@@ -1083,9 +1088,15 @@ export const makeAgentGateway = Effect.gen(function* () {
         }
         const achieved = args.achieved === true;
         const blocked = args.blocked === true;
+        const evidence = readStringArg(args, "evidence")?.trim();
         if (achieved && blocked) {
           return yield* Effect.fail(
             new ToolInputError(`Arguments "achieved" and "blocked" are mutually exclusive.`),
+          );
+        }
+        if ((achieved || blocked) && !evidence) {
+          return yield* Effect.fail(
+            new ToolInputError(`Argument "evidence" is required when achieved or blocked is true.`),
           );
         }
         const goal = achieved || blocked ? "" : readThreadGoalArg(args);
@@ -1105,6 +1116,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:goal`),
             threadId: target.id,
             ...(achieved ? { goalAchieved: true } : blocked ? { goalPaused: true } : { goal }),
+            ...(evidence !== undefined ? { goalEvidence: evidence } : {}),
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
         return mcpToolResultJson(

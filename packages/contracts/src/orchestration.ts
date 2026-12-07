@@ -974,6 +974,8 @@ export const ThreadNotes = Schema.String.check(Schema.isMaxLength(THREAD_NOTES_M
 export type ThreadNotes = typeof ThreadNotes.Type;
 export const ThreadGoal = Schema.String.check(Schema.isMaxLength(THREAD_GOAL_MAX_CHARS));
 export type ThreadGoal = typeof ThreadGoal.Type;
+export const ThreadGoalEvidence = Schema.String.check(Schema.isMaxLength(8_000));
+export type ThreadGoalEvidence = typeof ThreadGoalEvidence.Type;
 // The visible start atomically records the goal message and its first turn intent.
 export const ThreadGoalStartBehavior = Schema.Literals([
   "start-if-idle",
@@ -1006,6 +1008,7 @@ export const ThreadGoalTimingFields = {
  */
 export const ThreadGoalAchievement = Schema.Struct({
   goal: ThreadGoal,
+  evidence: Schema.optional(ThreadGoalEvidence),
   achievedAt: IsoDateTime,
   elapsedMs: Schema.NullOr(Schema.Number),
   turnId: Schema.NullOr(TurnId),
@@ -1616,6 +1619,7 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   // Marks the active goal accomplished: the decider records a ThreadGoalAchievement
   // (with pause-adjusted elapsed time) and clears the goal in the same event.
   goalAchieved: Schema.optional(Schema.Boolean),
+  goalEvidence: Schema.optional(ThreadGoalEvidence),
   // Applies `modelSelection` as a same-thread provider handoff: the server starts
   // the target session now and records the handoff (or reverts) in the timeline.
   providerHandoff: Schema.optional(Schema.Boolean),

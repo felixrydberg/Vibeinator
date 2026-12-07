@@ -86,6 +86,7 @@ import {
   threadResumePreconditionDetail,
   threadResumePreconditionViolation,
 } from "./commandInvariants.ts";
+import { activeProjectCodingTurn, projectCodingAdmissionDetail } from "./goalAdmission.ts";
 
 /** A targeted Stop must not inherit ownership from a newer admitted send. */
 function isDifferentUsageLimitStopTarget(
@@ -514,6 +515,7 @@ function resolveThreadGoalPatch(
       achievedAt: occurredAt,
       elapsedMs,
       turnId: currentThread.latestTurn?.turnId ?? null,
+      ...(command.goalEvidence !== undefined ? { evidence: command.goalEvidence } : {}),
     };
     return {
       goal: "",
@@ -2213,6 +2215,26 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command,
         threadId: command.threadId,
       });
+      const targetProject = readModel.projects.find(
+        (project) => project.id === targetThread.projectId,
+      );
+      if (
+        targetProject &&
+        targetThread.parentThreadId === null &&
+        (command.dispatchMode ?? "queue") !== "steer"
+      ) {
+        const holder = activeProjectCodingTurn({
+          readModel,
+          projectId: targetProject.id,
+          excludeThreadId: targetThread.id,
+        });
+        if (holder) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: projectCodingAdmissionDetail(targetProject.id, holder),
+          });
+        }
+      }
       yield* validateSidechatExecutionAvailable(command, targetThread);
       // Native reviews accept only their review target, never prompt attachments.
       // Reject before message acceptance so callers can preserve and resend the draft.
