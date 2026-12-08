@@ -27,11 +27,13 @@ export const ContextHandoffRecord = Schema.Struct({
   dispatchInput: ProviderSendTurnInput,
 });
 export type ContextHandoffRecord = typeof ContextHandoffRecord.Type;
+export const SummaryRefreshState = Schema.Literals(["current", "pending", "failed", "unavailable"]);
+export type SummaryRefreshState = typeof SummaryRefreshState.Type;
 export const ContextPanelsResponse = Schema.Struct({
   project: SummarySnapshot,
   chat: SummarySnapshot,
-  projectRefresh: Schema.Literals(["current", "pending", "unavailable"]),
-  chatRefresh: Schema.Literals(["current", "pending", "unavailable"]),
+  projectRefresh: SummaryRefreshState,
+  chatRefresh: SummaryRefreshState,
   packet: Schema.NullOr(ContextHandoffRecord),
 });
 export type ContextPanelsResponse = typeof ContextPanelsResponse.Type;

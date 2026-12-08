@@ -5,6 +5,7 @@ import { page } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { ProviderHandoffDetails } from "./TimelineWorkEntryRow";
+import { DISCLOSURE_TRANSITION_MS } from "../../lib/disclosureMotion";
 
 const projectId = ProjectId.makeUnsafe("project-handoff-browser");
 const threadId = ThreadId.makeUnsafe("thread-handoff-browser");
@@ -60,6 +61,7 @@ describe("ProviderHandoffDetails", () => {
       );
       await page.getByRole("button", { name: "Exact provider input" }).click();
       await expect.element(page.getByText(/EXACT_SAVED_PROVIDER_INPUT/)).toBeVisible();
+      await new Promise((resolve) => window.setTimeout(resolve, DISCLOSURE_TRANSITION_MS + 50));
       await page.screenshot({ path: "artifacts/provider-handoff-details.png" });
     } finally {
       await screen.unmount();

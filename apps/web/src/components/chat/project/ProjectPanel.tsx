@@ -429,10 +429,12 @@ export function ProjectPanel({
                     <p className="text-ui-xs text-muted-foreground/56">
                       {data[kind === "project" ? "projectRefresh" : "chatRefresh"] === "pending"
                         ? t("chat:contextRefreshPending")
-                        : data[kind === "project" ? "projectRefresh" : "chatRefresh"] ===
-                            "unavailable"
-                          ? t("chat:contextUnavailable")
-                          : null}
+                        : data[kind === "project" ? "projectRefresh" : "chatRefresh"] === "failed"
+                          ? t("chat:contextRefreshFailed")
+                          : data[kind === "project" ? "projectRefresh" : "chatRefresh"] ===
+                              "unavailable"
+                            ? t("chat:contextUnavailable")
+                            : null}
                     </p>
                     <p className="whitespace-pre-wrap break-words text-foreground/84">
                       {summary?.text ?? t("chat:noSummaryRecorded")}

@@ -5639,6 +5639,7 @@ describe("ChatView transcript geometry (full app)", () => {
         divider.querySelector("button")!.click();
         const packet = document.querySelector('[data-provider-handoff-packet="true"]');
         expect(packet?.textContent).toContain("pending");
+        await page.screenshot({ path: "artifacts/context-handoff-transcript.png" });
         // The transcript before the handoff stays in place.
         await expect.element(page.getByText("assistant filler 21")).toBeInTheDocument();
       } finally {

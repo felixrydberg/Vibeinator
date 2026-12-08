@@ -665,11 +665,11 @@ export const authEffectRouteLayer = HttpRouter.add(
           { error: "Context panels unavailable" },
           { status: 503 },
         );
-      const [project, chat, projectPending, chatPending] = yield* Effect.all([
+      const [project, chat, projectRefresh, chatRefresh] = yield* Effect.all([
         summaries.get({ kind: "project", projectId }),
         summaries.get({ kind: "chat", projectId, threadId }),
-        summaries.listPending({ kind: "project", projectId }, 1),
-        summaries.listPending({ kind: "chat", projectId, threadId }, 1),
+        summaries.getRefreshState({ kind: "project", projectId }),
+        summaries.getRefreshState({ kind: "chat", projectId, threadId }),
       ]);
       const scope = { projectId, threadId };
       const handoff =
@@ -704,13 +704,11 @@ export const authEffectRouteLayer = HttpRouter.add(
           packet = { packet: handoff.packet, prepared: handoff.prepared, dispatchInput };
         }
       }
-      const refreshStatus = (current: unknown, pending: ReadonlyArray<unknown>) =>
-        current ? (pending.length > 0 ? "pending" : "current") : "unavailable";
       return HttpServerResponse.jsonUnsafe({
         project,
         chat,
-        projectRefresh: refreshStatus(project.current, projectPending),
-        chatRefresh: refreshStatus(chat.current, chatPending),
+        projectRefresh,
+        chatRefresh,
         packet,
       });
     }

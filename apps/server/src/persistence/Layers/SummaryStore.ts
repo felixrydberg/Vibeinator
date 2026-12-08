@@ -384,8 +384,35 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
         }),
       ),
     );
+  const getRefreshState: SummaryStoreRepositoryShape["getRefreshState"] = (raw) =>
+    protect(
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const scope = yield* decode(InformationScope, raw);
+          const state = yield* ensureScope(scope);
+          const pending = yield* sql<{
+            count: number;
+          }>`SELECT COUNT(*) AS count FROM summary_candidates
+        WHERE scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending'`;
+          if ((pending[0]?.count ?? 0) > 0) {
+            const tables =
+              yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'summary_rewrite_maintenance'`;
+            if (tables.length > 0) {
+              const maintenance = yield* sql<{
+                lastError: string | null;
+              }>`SELECT last_error AS "lastError" FROM summary_rewrite_maintenance
+            WHERE scope_key = ${state.key} AND epoch = ${state.epoch}`;
+              if (maintenance[0]?.lastError) return "failed" as const;
+            }
+            return "pending" as const;
+          }
+          return state.headId ? ("current" as const) : ("unavailable" as const);
+        }),
+      ),
+    );
   return {
     get,
+    getRefreshState,
     appendCandidate,
     getCandidate,
     getRevision,
