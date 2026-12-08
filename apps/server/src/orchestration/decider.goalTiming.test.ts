@@ -235,6 +235,48 @@ describe("decider thread goal timing", () => {
     expect(readModel.threads[0]?.goalPausedAt).toBeNull();
   });
 
+  it("rejects same-text replacement completion with a stale goal generation", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const first = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-first",
+      goal: "Objective",
+    });
+    readModel = await applyEvent(readModel, first, 3);
+    const startedAt = readModel.threads[0]!.goalStartedAt!;
+    const cleared = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-replacement-clear",
+      goal: "",
+    });
+    readModel = await applyEvent(readModel, cleared, 4);
+    const replacement = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-replacement",
+      goal: "Objective",
+    });
+    readModel = await applyEvent(readModel, replacement, 5);
+    const stale = await Effect.runPromise(
+      Effect.flip(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-goal-stale-achieve"),
+            threadId: THREAD_ID,
+            goalAchieved: true,
+            expectedGoalStartedAt: "2020-01-01T00:00:00.000Z",
+          },
+          readModel,
+        }),
+      ),
+    );
+    expect(stale._tag).toBe("OrchestrationCommandInvariantError");
+
+    const current = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-current-achieve",
+      goalAchieved: true,
+    });
+    expect(current.type).toBe("thread.meta-updated");
+  });
+
   it("pauses once and rebases goalStartedAt on resume so paused time never counts", async () => {
     const now = new Date().toISOString();
     let readModel = await createThreadReadModel(now);
