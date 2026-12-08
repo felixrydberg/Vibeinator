@@ -15288,6 +15288,7 @@ describe("ChatView transcript geometry (full app)", () => {
         "Expected the native editor input",
       );
       editorInput.focus();
+      await page.screenshot({ path: "artifacts/context-monaco.png" });
       expect(dispatchConfiguredShortcut(editorInput, { key: "w" }).defaultPrevented).toBe(false);
       expect(mounted.router.state.location.search.view).toBe("editor");
       editorInput.dispatchEvent(
@@ -15299,13 +15300,13 @@ describe("ChatView transcript geometry (full app)", () => {
       );
       await expect.element(page.getByRole("dialog", { name: "Editor commands" })).toBeVisible();
     } finally {
+      await mounted.cleanup();
       if (previousNativeApi)
         Object.defineProperty(window, "nativeApi", {
           configurable: true,
           value: previousNativeApi,
         });
       else Reflect.deleteProperty(window, "nativeApi");
-      await mounted.cleanup();
     }
   });
 

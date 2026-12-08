@@ -394,7 +394,12 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
             count: number;
           }>`SELECT COUNT(*) AS count FROM summary_candidates
         WHERE scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending'`;
-          if ((pending[0]?.count ?? 0) > 0) {
+          const jobs = yield* sql<{ count: number }>`SELECT COUNT(*) AS count
+            FROM retention_jobs AS job
+            JOIN projection_threads AS thread ON thread.thread_id = job.thread_id
+            WHERE job.done = 0 AND thread.project_id = ${scope.projectId}
+              AND (${scope.kind === "chat" ? scope.threadId : null} IS NULL OR job.thread_id = ${scope.kind === "chat" ? scope.threadId : null})`;
+          if ((pending[0]?.count ?? 0) > 0 || (jobs[0]?.count ?? 0) > 0) {
             const tables =
               yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'summary_rewrite_maintenance'`;
             if (tables.length > 0) {
