@@ -86,6 +86,7 @@ import {
   threadResumePreconditionDetail,
   threadResumePreconditionViolation,
 } from "./commandInvariants.ts";
+import { activeProjectCodingTurn, projectCodingAdmissionDetail } from "./goalAdmission.ts";
 
 /** A targeted Stop must not inherit ownership from a newer admitted send. */
 function isDifferentUsageLimitStopTarget(
@@ -496,6 +497,14 @@ function resolveThreadGoalPatch(
   goal?: string;
   goalStartedAt?: string | null;
   goalPausedAt?: string | null;
+  goalBlockedAt?: string | null;
+  goalBlockedEvidence?: string | null;
+  goalProgressEvidence?: {
+    readonly evidence: string;
+    readonly turnId: TurnId | null;
+    readonly reportedAt: string;
+  };
+  goalRevisionId?: CommandId | null;
   goalAchievements?: readonly ThreadGoalAchievement[];
 } {
   const activeGoal = (currentThread.goal ?? "").trim();
@@ -514,11 +523,13 @@ function resolveThreadGoalPatch(
       achievedAt: occurredAt,
       elapsedMs,
       turnId: currentThread.latestTurn?.turnId ?? null,
+      ...(command.goalEvidence !== undefined ? { evidence: command.goalEvidence } : {}),
     };
     return {
       goal: "",
       goalStartedAt: null,
       goalPausedAt: null,
+      goalRevisionId: null,
       goalAchievements: [...(currentThread.goalAchievements ?? []), achievement].slice(
         -THREAD_GOAL_ACHIEVEMENTS_MAX_COUNT,
       ),
@@ -526,12 +537,49 @@ function resolveThreadGoalPatch(
   }
   if (command.goal !== undefined) {
     if (command.goal.trim().length === 0) {
-      return { goal: command.goal, goalStartedAt: null, goalPausedAt: null };
+      return {
+        goal: command.goal,
+        goalStartedAt: null,
+        goalPausedAt: null,
+        goalBlockedAt: null,
+        goalBlockedEvidence: null,
+        goalRevisionId: null,
+      };
     }
     if (activeGoal.length > 0) {
-      return { goal: command.goal };
+      return {
+        goal: command.goal,
+        goalBlockedAt: null,
+        goalBlockedEvidence: null,
+        goalRevisionId: command.commandId,
+      };
     }
-    return { goal: command.goal, goalStartedAt: occurredAt, goalPausedAt: null };
+    return {
+      goal: command.goal,
+      goalStartedAt: occurredAt,
+      goalPausedAt: null,
+      goalBlockedAt: null,
+      goalBlockedEvidence: null,
+      goalRevisionId: command.commandId,
+    };
+  }
+  if (command.goalProgressEvidence !== undefined) {
+    if (activeGoal.length === 0 || !command.goalProgressEvidence.trim()) return {};
+    return {
+      goalProgressEvidence: {
+        evidence: command.goalProgressEvidence,
+        turnId: currentThread.latestTurn?.turnId ?? null,
+        reportedAt: occurredAt,
+      },
+    };
+  }
+  if (command.goalBlocked === true) {
+    if (activeGoal.length === 0 || !command.goalEvidence?.trim()) return {};
+    return {
+      goalPausedAt: occurredAt,
+      goalBlockedAt: occurredAt,
+      goalBlockedEvidence: command.goalEvidence,
+    };
   }
   if (command.goalPaused === undefined || activeGoal.length === 0) {
     return {};
@@ -550,7 +598,12 @@ function resolveThreadGoalPatch(
     Number.isFinite(startedMs) && Number.isFinite(pausedMs) && Number.isFinite(occurredMs)
       ? new Date(occurredMs - Math.max(0, pausedMs - startedMs)).toISOString()
       : occurredAt;
-  return { goalStartedAt: rebasedStartedAt, goalPausedAt: null };
+  return {
+    goalStartedAt: rebasedStartedAt,
+    goalPausedAt: null,
+    goalBlockedAt: null,
+    goalBlockedEvidence: null,
+  };
 }
 
 function resolveThreadWorkspaceMetadataPatch(
@@ -730,6 +783,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
               usageLimitRecovery: null,
               ...(recovery.goalPausedAt !== undefined &&
               thread.goalPausedAt == null &&
+              thread.goalBlockedAt == null &&
               thread.goal?.trim()
                 ? { goalPausedAt: nowIso() }
                 : {}),
@@ -752,6 +806,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
                 thread.session?.activeTurnId ?? thread.latestTurn?.turnId ?? null,
               ...(thread.usageLimitRecovery?.goalPausedAt !== undefined &&
               thread.goalPausedAt == null &&
+              thread.goalBlockedAt == null &&
               thread.goal?.trim()
                 ? { goalPausedAt: nowIso() }
                 : {}),
@@ -1916,6 +1971,16 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           });
         }
       }
+      if (
+        command.goalAchieved === true &&
+        command.expectedGoalStartedAt !== undefined &&
+        command.expectedGoalStartedAt !== thread.goalStartedAt
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' goal changed before completion.`,
+        });
+      }
       const project = readModel.projects.find((candidate) => candidate.id === thread.projectId);
       // Provider-native threads: see thread.create — the selection mirrors the
       // provider's own subagent, so the Auto-mode capability check doesn't apply.
@@ -1931,6 +1996,24 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         });
       }
       const occurredAt = nowIso();
+      if (
+        (command.goalAchieved === true || command.goalBlocked === true) &&
+        !command.goalEvidence?.trim()
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Goal completion or blocked status requires agent-reported evidence.",
+        });
+      }
+      if (
+        command.expectedGoalRevisionId !== undefined &&
+        command.expectedGoalRevisionId !== (thread.goalRevisionId ?? null)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Goal revision changed before completion.",
+        });
+      }
       const goalPatch = resolveThreadGoalPatch(command, thread, occurredAt);
       // Recheck admission inside the serialized command: stale clients may now
       // be editing an existing goal or a thread that has already started work.
@@ -2213,6 +2296,22 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command,
         threadId: command.threadId,
       });
+      const targetProject = readModel.projects.find(
+        (project) => project.id === targetThread.projectId,
+      );
+      if (targetProject) {
+        const holder = activeProjectCodingTurn({
+          readModel,
+          projectId: targetProject.id,
+          excludeThreadId: targetThread.id,
+        });
+        if (holder) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: projectCodingAdmissionDetail(targetProject.id, holder),
+          });
+        }
+      }
       yield* validateSidechatExecutionAvailable(command, targetThread);
       // Native reviews accept only their review target, never prompt attachments.
       // Reject before message acceptance so callers can preserve and resend the draft.
@@ -3557,7 +3656,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommandW
         usageLimitRecoverySource: null,
         usageLimitRecoveryCancelledAt: nowIso(),
         usageLimitRecoveryCancelledTurnId: recovery.resumedTurnId ?? recovery.turnId,
-        ...(thread.goal?.trim() && thread.goalPausedAt == null ? { goalPausedAt: nowIso() } : {}),
+        ...(thread.goal?.trim() && thread.goalPausedAt == null && thread.goalBlockedAt == null
+          ? { goalPausedAt: nowIso() }
+          : {}),
       });
       if (recovery.state !== "resuming" || recovery.resumedTurnId === undefined) return cancel;
       const stop = yield* decideCommand({

@@ -8,6 +8,8 @@ import { ProjectHistoryRepositoryLive } from "./persistence/Layers/ProjectHistor
 import { SummaryStoreRepositoryLive } from "./persistence/Layers/SummaryStore";
 import { DecisionEngineLive } from "./decisionEngine/Layers/DecisionEngine.ts";
 import { RetentionClassificationLive } from "./retention/Layers/RetentionClassification.ts";
+import { SummaryRewriteLive } from "./retention/Layers/SummaryRewrite.ts";
+import { SummaryRewriteMaintenanceLive } from "./retention/Layers/SummaryRewriteMaintenance.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Layer } from "effect";
 
@@ -115,6 +117,12 @@ export function makeServerRuntimeServicesLayer(
     Layer.provide(decisionEngineLayer),
     Layer.provide(SummaryStoreRepositoryLive),
   );
+  const summaryRewriteLayer = SummaryRewriteLive.pipe(Layer.provide(TextGenerationLayerLive));
+  const summaryRewriteMaintenanceLayer = SummaryRewriteMaintenanceLive.pipe(
+    Layer.provideMerge(summaryRewriteLayer),
+    Layer.provideMerge(SummaryStoreRepositoryLive),
+    Layer.provideMerge(serverSettingsLayer),
+  );
   const providerHealthLayer = ProviderHealthLive.pipe(Layer.provideMerge(serverSettingsLayer));
   const checkpointStoreLayer = CheckpointStoreLive.pipe(Layer.provide(GitCoreLive));
 
@@ -164,6 +172,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(runtimeServicesLayer),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
+    Layer.provideMerge(summaryRewriteMaintenanceLayer),
   );
   const providerCommandReactorLayer = ProviderCommandReactorLive.pipe(
     Layer.provideMerge(runtimeServicesLayer),
@@ -175,6 +184,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(AgentGatewayOperationRepositoryLive),
     Layer.provideMerge(projectAgentServiceLayer),
+    Layer.provideMerge(summaryRewriteMaintenanceLayer),
     // Persistence-level only: the reactor must recognize coordinator threads to
     // pre-approve Synara group tools — the same first lookup the project agent
     // service's principal resolver performs, without going through the service.
@@ -327,6 +337,8 @@ export function makeServerRuntimeServicesLayer(
 
   return Layer.mergeAll(
     decisionEngineLayer,
+    summaryRewriteLayer,
+    summaryRewriteMaintenanceLayer,
     SummaryStoreRepositoryLive,
     NativeArchiveRepositoryLive,
     agentGatewayCredentialsLayer,

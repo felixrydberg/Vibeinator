@@ -41,3 +41,20 @@ Additive migration 145 is replay safe. Summary ownership does not use foreign ke
 The focused repository suite covers independent chat/project state, empty summaries, concurrent writers, idempotent ingestion after consumption, transaction failure/cancellation, source/watermark validation, invalidation, explicit purge, exact history paging and file-backed reopen. It replays the full migration lineage from 54 over populated summary state and also exercises atomic candidate consumption with the production Bun SQLite driver. Existing browser catalogue tests cover compatibility of the extracted JSON implementation. These checks are included in Windows CI.
 
 No UI, provider/model choice, automatic rewriting or goal continuation behavior changes in this issue. Live-provider and signed-installer qualification remains under VIB-001/019; Linux CI remains deferred by project decision.
+
+## Automatic summary maintenance
+
+VIB-012 runs isolated summary maintenance after five classified coding turns with pending information. The worker claims a scope in a short SQLite transaction, generates outside that transaction, then checks the claim token, epoch and revision head before committing a revision and its cadence state together.
+
+Codex and Claude reuse their tools-disabled text-generation launch paths with the persisted coding model selection. Each request carries immutable source sections and candidate IDs. The dedicated rewrite operation returns summary text and cited candidate IDs. Invalid or partial output leaves the prior revision and pending candidates intact. The summary text is limited to 8,000 characters.
+
+Candidate IDs control consumption, including when several sections cite the same event. Batches contain at most 100 candidates. The cadence cursor stays behind while further pending batches remain. Failures schedule retries, and expired claims can be reclaimed. Maintenance runs independently of the coding turn and goal continuation loop.
+
+Focused SQLite tests cover the five-turn boundary, independent scope revisions, source material, partial-output rejection and claim takeover. Live authenticated provider behavior remains part of VIB-001/019 qualification.
+Boundary refreshes may force a project and chat scope independently, bypassing
+the background cadence. Handoff assembly records each scope's refresh result;
+on timeout or provider failure it keeps the last committed revision and marks
+the bounded recent raw-message excerpt plus its unsummarized-source count as
+fallback context. Goal completion refreshes both scopes and re-reads the goal
+before dispatch, refusing to complete a replacement goal that arrived during
+refresh.

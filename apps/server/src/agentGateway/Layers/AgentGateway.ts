@@ -64,6 +64,7 @@ import { AgentGatewayOperationRepository } from "../Services/AgentGatewayOperati
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { SummaryRewriteMaintenance } from "../../retention/Services/SummaryRewriteMaintenance.ts";
 import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   resolveAgentGatewayTarget,
@@ -204,6 +205,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig;
   const decisionEngine = Option.getOrUndefined(yield* Effect.serviceOption(DecisionEngine));
   const nativeArchive = Option.getOrUndefined(yield* Effect.serviceOption(NativeArchiveRepository));
+  const summaryMaintenance = yield* Effect.serviceOption(SummaryRewriteMaintenance);
   const browserAutomationHost = Option.getOrElse(
     yield* Effect.serviceOption(BrowserAutomationHost),
     () => makeBrowserAutomationHost({}),
@@ -1071,6 +1073,12 @@ export const makeAgentGateway = Effect.gen(function* () {
             description:
               "Pass true only after the same external blocker prevents meaningful progress for three consecutive goal turns. Pauses the active goal.",
           },
+          evidence: {
+            type: "string",
+            maxLength: 8000,
+            description:
+              "Agent-reported evidence for achieved or blocked status, or a progress report when no status flag is supplied.",
+          },
         },
         required: [],
         additionalProperties: false,
@@ -1088,9 +1096,16 @@ export const makeAgentGateway = Effect.gen(function* () {
         }
         const achieved = args.achieved === true;
         const blocked = args.blocked === true;
+        const evidence = readStringArg(args, "evidence")?.trim();
+        const progressReport = !achieved && !blocked && evidence !== undefined;
         if (achieved && blocked) {
           return yield* Effect.fail(
             new ToolInputError(`Arguments "achieved" and "blocked" are mutually exclusive.`),
+          );
+        }
+        if ((achieved || blocked) && !evidence) {
+          return yield* Effect.fail(
+            new ToolInputError(`Argument "evidence" is required when achieved or blocked is true.`),
           );
         }
         const goal = achieved || blocked ? "" : readThreadGoalArg(args);
@@ -1104,12 +1119,43 @@ export const makeAgentGateway = Effect.gen(function* () {
             ),
           );
         }
+        if (achieved && Option.isSome(summaryMaintenance)) {
+          yield* summaryMaintenance.value.refresh({ kind: "project", projectId: target.projectId });
+          yield* summaryMaintenance.value.refresh({
+            kind: "chat",
+            projectId: target.projectId,
+            threadId: target.id,
+          });
+          const latestTarget = yield* requireThreadShell(target.id);
+          if ((latestTarget.goal ?? "").trim() !== (target.goal ?? "").trim()) {
+            return yield* Effect.fail(
+              new ToolInputError(
+                "The goal changed while its completion refresh was running; retry the latest goal.",
+              ),
+            );
+          }
+        }
         yield* orchestrationEngine
           .dispatch({
             type: "thread.meta.update",
             commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:goal`),
             threadId: target.id,
-            ...(achieved ? { goalAchieved: true } : blocked ? { goalPaused: true } : { goal }),
+            ...(achieved ? { goalAchieved: true } : blocked ? { goalBlocked: true } : { goal }),
+            ...(achieved || blocked
+              ? evidence !== undefined
+                ? { goalEvidence: evidence }
+                : {}
+              : progressReport
+                ? { goalProgressEvidence: evidence }
+                : {}),
+            ...(achieved || blocked || progressReport
+              ? { expectedGoalRevisionId: target.goalRevisionId ?? null }
+              : {}),
+            ...(achieved
+              ? {
+                  expectedGoalStartedAt: target.goalStartedAt,
+                }
+              : {}),
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
         return mcpToolResultJson(
@@ -1117,7 +1163,9 @@ export const makeAgentGateway = Effect.gen(function* () {
             ? { threadId: target.id, goal: null, achieved: true }
             : blocked
               ? { threadId: target.id, goal: target.goal, blocked: true, paused: true }
-              : { threadId: target.id, goal: goal || null },
+              : progressReport
+                ? { threadId: target.id, goal: target.goal, progressReported: true }
+                : { threadId: target.id, goal: goal || null },
         );
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };

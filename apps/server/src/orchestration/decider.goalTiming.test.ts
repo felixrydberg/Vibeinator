@@ -91,6 +91,10 @@ async function decideGoalUpdate(
     goal?: string;
     goalPaused?: boolean;
     goalAchieved?: boolean;
+    goalEvidence?: string;
+    evidence?: string;
+    goalProgressEvidence?: string;
+    expectedGoalRevisionId?: string;
   },
 ) {
   const result = await Effect.runPromise(
@@ -102,6 +106,17 @@ async function decideGoalUpdate(
         ...(input.goal !== undefined ? { goal: input.goal } : {}),
         ...(input.goalPaused !== undefined ? { goalPaused: input.goalPaused } : {}),
         ...(input.goalAchieved !== undefined ? { goalAchieved: input.goalAchieved } : {}),
+        ...((input.goalEvidence ??
+          input.evidence ??
+          (input.goalAchieved ? "test evidence" : undefined)) !== undefined
+          ? { goalEvidence: input.goalEvidence ?? input.evidence ?? "test evidence" }
+          : {}),
+        ...(input.goalProgressEvidence !== undefined
+          ? { goalProgressEvidence: input.goalProgressEvidence }
+          : {}),
+        ...(input.expectedGoalRevisionId !== undefined
+          ? { expectedGoalRevisionId: CommandId.makeUnsafe(input.expectedGoalRevisionId) }
+          : {}),
       },
       readModel,
     }),
@@ -235,6 +250,48 @@ describe("decider thread goal timing", () => {
     expect(readModel.threads[0]?.goalPausedAt).toBeNull();
   });
 
+  it("rejects same-text replacement completion with a stale goal generation", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const first = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-first",
+      goal: "Objective",
+    });
+    readModel = await applyEvent(readModel, first, 3);
+    const startedAt = readModel.threads[0]!.goalStartedAt!;
+    const cleared = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-replacement-clear",
+      goal: "",
+    });
+    readModel = await applyEvent(readModel, cleared, 4);
+    const replacement = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-replacement",
+      goal: "Objective",
+    });
+    readModel = await applyEvent(readModel, replacement, 5);
+    const stale = await Effect.runPromise(
+      Effect.flip(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-goal-stale-achieve"),
+            threadId: THREAD_ID,
+            goalAchieved: true,
+            expectedGoalStartedAt: "2020-01-01T00:00:00.000Z",
+          },
+          readModel,
+        }),
+      ),
+    );
+    expect(stale._tag).toBe("OrchestrationCommandInvariantError");
+
+    const current = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-current-achieve",
+      goalAchieved: true,
+    });
+    expect(current.type).toBe("thread.meta-updated");
+  });
+
   it("pauses once and rebases goalStartedAt on resume so paused time never counts", async () => {
     const now = new Date().toISOString();
     let readModel = await createThreadReadModel(now);
@@ -347,6 +404,7 @@ describe("decider thread goal timing", () => {
       achievedAt: achieveEvent.occurredAt,
       elapsedMs: Date.parse(achieveEvent.occurredAt) - Date.parse(setEvent.occurredAt),
       turnId: null,
+      evidence: "test evidence",
     });
 
     readModel = await applyEvent(readModel, achieveEvent, 4);
@@ -496,5 +554,92 @@ describe("decider thread goal timing", () => {
     expect(pauseEvent?.type).toBe("thread.meta-updated");
     if (pauseEvent?.type !== "thread.meta-updated") return;
     expect(pauseEvent.payload.goalPausedAt).toBe(pauseEvent.occurredAt);
+  });
+
+  it("rejects a competing project coding turn at decider admission", async () => {
+    const now = new Date().toISOString();
+    const readModel = await createThreadReadModel(now);
+    const holder = {
+      ...readModel.threads[0]!,
+      id: ThreadId.makeUnsafe("thread-holder"),
+      session: {
+        threadId: ThreadId.makeUnsafe("thread-holder"),
+        providerName: "codex" as const,
+        status: "running" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId: TurnId.makeUnsafe("holder-turn"),
+        lastError: null,
+        updatedAt: now,
+      },
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("holder-turn"),
+        state: "running" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    };
+    await expect(
+      Effect.runPromise(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.turn.start",
+            commandId: CommandId.makeUnsafe("competing-turn"),
+            threadId: THREAD_ID,
+            message: { messageId: "message-1", role: "user", text: "continue", attachments: [] },
+            runtimeMode: "full-access",
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            createdAt: now,
+          } as never,
+          readModel: { ...readModel, threads: [readModel.threads[0]!, holder] },
+        }),
+      ),
+    ).rejects.toThrow(/active coding turn/);
+  });
+
+  it("rejects stale completion after same-text goal replacement", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const started = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-start",
+      goal: "Ship it",
+    });
+    const firstRevision = started.payload.goalRevisionId;
+    expect(firstRevision).toBe("cmd-goal-start");
+    readModel = await applyEvent(readModel, started, 3);
+    const refreshed = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-refresh",
+      goal: "Ship it",
+    });
+    expect(refreshed.payload.goalRevisionId).toBe("cmd-goal-refresh");
+    readModel = await applyEvent(readModel, refreshed, 4);
+    await expect(
+      decideGoalUpdate(readModel, {
+        commandId: "cmd-goal-stale",
+        goalAchieved: true,
+        goalEvidence: "done",
+        expectedGoalRevisionId: firstRevision as string,
+      }),
+    ).rejects.toThrow("Goal revision changed");
+  });
+
+  it("records event-only progress evidence without changing the goal", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const started = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-progress-start",
+      goal: "Ship it",
+    });
+    readModel = await applyEvent(readModel, started, 3);
+    const event = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-progress",
+      goalProgressEvidence: "changed files and tests now pass",
+    });
+    expect(event.payload.goal).toBeUndefined();
+    expect(event.payload.goalProgressEvidence).toMatchObject({
+      evidence: "changed files and tests now pass",
+      turnId: null,
+    });
   });
 });
