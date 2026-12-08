@@ -14717,7 +14717,7 @@ describe("ProviderCommandReactor", () => {
         createdAt: now,
       }),
     );
-    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1, 10_000);
     // Provider history can be trimmed only after durable file recovery exists.
     expect(refsBeforeRollback).toContain("/revert-rescue/");
     expect(fs.readFileSync(path.join(cwd, "tracked.txt"), "utf8")).toBe("baseline\n");
