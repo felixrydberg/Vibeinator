@@ -166,7 +166,7 @@ const make = Effect.gen(function* () {
         return "skipped" as const;
       }
       const processedThrough = { orchestrationSequence: work.through, captureSequence: 0 };
-    const didCommit = yield* sql.withTransaction(
+      const didCommit = yield* sql.withTransaction(
         Effect.gen(function* () {
           const fresh = yield* sql<{
             epoch: number;
@@ -242,12 +242,12 @@ const make = Effect.gen(function* () {
     lock
       .withPermit(
         Effect.gen(function* () {
-        const result = yield* drainOne(scope, true);
-        return result === "committed"
-          ? ("refreshed" as const)
-          : result === "skipped"
-            ? ("fallback" as const)
-            : ("unchanged" as const);
+          const result = yield* drainOne(scope, true);
+          return result === "committed"
+            ? ("refreshed" as const)
+            : result === "skipped"
+              ? ("fallback" as const)
+              : ("unchanged" as const);
         }).pipe(Effect.catch(() => Effect.succeed("fallback" as const))),
       )
       .pipe(
