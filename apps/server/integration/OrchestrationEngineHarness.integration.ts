@@ -33,6 +33,7 @@ import { OrchestrationEventStoreLive } from "../src/persistence/Layers/Orchestra
 import { ProjectionCheckpointRepositoryLive } from "../src/persistence/Layers/ProjectionCheckpoints.ts";
 import { ProjectionPendingInteractionRepositoryLive } from "../src/persistence/Layers/ProjectionPendingInteractions.ts";
 import { ProviderSessionRuntimeRepositoryLive } from "../src/persistence/Layers/ProviderSessionRuntime.ts";
+import { SummaryStoreRepositoryLive } from "../src/persistence/Layers/SummaryStore.ts";
 import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
 import { ProjectionCheckpointRepository } from "../src/persistence/Services/ProjectionCheckpoints.ts";
 import { ProjectionPendingInteractionRepository } from "../src/persistence/Services/ProjectionPendingInteractions.ts";
@@ -64,6 +65,8 @@ import { AgentGatewayOperationRepositoryLive } from "../src/agentGateway/Layers/
 import { ProviderCommandReactorLive } from "../src/orchestration/Layers/ProviderCommandReactor.ts";
 import { ProviderRuntimeIngestionLive } from "../src/orchestration/Layers/ProviderRuntimeIngestion.ts";
 import { TurnCheckpointCoordinatorLive } from "../src/orchestration/Layers/TurnCheckpointCoordinator.ts";
+import { DecisionEngine } from "../src/decisionEngine/Services/DecisionEngine.ts";
+import { RetentionClassificationLive } from "../src/retention/Layers/RetentionClassification.ts";
 import {
   OrchestrationEngineService,
   type OrchestrationEngineShape,
@@ -81,7 +84,6 @@ import {
   type TestProviderAdapterHarness,
 } from "./TestProviderAdapter.integration.ts";
 import { deriveServerPaths, ServerConfig } from "../src/config.ts";
-import { RetentionClassification } from "../src/retention/Services/RetentionClassification.ts";
 
 function runGit(cwd: string, args: ReadonlyArray<string>) {
   return execFileSync("git", args, {
@@ -366,14 +368,19 @@ export const makeOrchestrationIntegrationHarness = (
     const checkpointReactorLayer = CheckpointReactorLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
     );
+    const retentionClassificationLayer = RetentionClassificationLive.pipe(
+      Layer.provideMerge(SummaryStoreRepositoryLive),
+      Layer.provide(
+        Layer.succeed(DecisionEngine, {
+          decide: () =>
+            Effect.succeed({ status: "fallback", reason: "disabled", retainInformation: true }),
+        }),
+      ),
+    );
     const sidechatExpiryReactorLayer = SidechatExpiryReactorLive.pipe(
       Layer.provideMerge(runtimeServicesLayer),
     );
     const threadGitMetadataReactorLayer = Layer.succeed(ThreadGitMetadataReactor, {
-      start: Effect.void,
-      drain: Effect.void,
-    });
-    const retentionClassificationLayer = Layer.succeed(RetentionClassification, {
       start: Effect.void,
       drain: Effect.void,
     });
