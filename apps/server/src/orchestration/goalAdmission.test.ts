@@ -48,7 +48,7 @@ describe("project coding admission", () => {
     ).toBeUndefined();
   });
 
-  it("does not let maintenance automation claim the coding slot", () => {
+  it("counts automation-origin coding turns as project slot holders", () => {
     const readModel = {
       threads: [
         thread(threadId),
