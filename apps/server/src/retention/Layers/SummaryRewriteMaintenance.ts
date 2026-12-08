@@ -1,4 +1,4 @@
-import { Cause, Effect, Layer, Schema } from "effect";
+import { Cause, Effect, Layer, Option, Schema } from "effect";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
@@ -68,6 +68,7 @@ const make = Effect.gen(function* () {
               AND turn_thread.project_id = scope.project_id
               AND (scope.thread_id IS NULL OR turns.thread_id = scope.thread_id)) >= ${SUMMARY_REWRITE_CADENCE_TURNS})
           AND (${forcedScope?.projectId ?? null} IS NULL OR scope.project_id = ${forcedScope?.projectId ?? null})
+          AND (${forcedScope?.kind === "project" ? 1 : 0} = 0 OR scope.thread_id IS NULL)
           AND (${forcedScope?.kind === "chat" ? forcedScope.threadId : null} IS NULL OR scope.thread_id = ${forcedScope?.kind === "chat" ? forcedScope.threadId : null})
           AND EXISTS (SELECT 1 FROM summary_candidates AS candidate
             WHERE candidate.scope_key = scope.scope_key AND candidate.epoch = scope.epoch AND candidate.state = 'pending')
@@ -237,12 +238,17 @@ const make = Effect.gen(function* () {
     ),
   ).pipe(Effect.asVoid);
   const refresh = (scope: InformationScope) =>
-    lock.withPermit(
-      Effect.gen(function* () {
-        const didWork = yield* drainOne(scope, true);
-        return didWork ? ("refreshed" as const) : ("unchanged" as const);
-      }).pipe(Effect.catch(() => Effect.succeed("fallback" as const))),
-    );
+    lock
+      .withPermit(
+        Effect.gen(function* () {
+          const didWork = yield* drainOne(scope, true);
+          return didWork ? ("refreshed" as const) : ("unchanged" as const);
+        }).pipe(Effect.catch(() => Effect.succeed("fallback" as const))),
+      )
+      .pipe(
+        Effect.timeoutOption("20 seconds"),
+        Effect.map(Option.getOrElse(() => "fallback" as const)),
+      );
   return { start, drain, refresh };
 });
 
