@@ -53,42 +53,91 @@ const append = (id: string, type: string, payload: unknown) =>
     );
   });
 
-const seedFiveTurns = Effect.gen(function* () {
-  yield* runMigrations();
-  const sql = yield* SqlClient.SqlClient;
-  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+const seedTurns = (count: number) =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
     VALUES ('project','Fixture','/work/project','[]',${time},${time})`;
-  yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,created_at,updated_at)
+    yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,created_at,updated_at)
     VALUES ('chat','project','Fixture',${time},${time})`;
-  yield* sql`UPDATE projection_threads SET model_selection_json = ${JSON.stringify({ provider: "codex", instanceId: "codex", model: "test" })}
+    yield* sql`UPDATE projection_threads SET model_selection_json = ${JSON.stringify({ provider: "codex", instanceId: "codex", model: "test" })}
     WHERE thread_id = 'chat'`;
-  for (let turn = 1; turn <= 5; turn++) {
-    yield* append(`message-${turn}`, "thread.message-sent", {
-      threadId: "chat",
-      messageId: `message-${turn}`,
-      role: "assistant",
-      text: `Turn ${turn} durable architecture fact`,
-      turnId: `turn-${turn}`,
-      streaming: false,
-      createdAt: time,
-      updatedAt: time,
-    });
-    yield* append(`terminal-${turn}`, "thread.activity-appended", {
-      threadId: "chat",
-      activity: {
-        id: `terminal-${turn}`,
-        kind: "turn.completed",
-        summary: "Terminal",
-        tone: "info",
+    for (let turn = 1; turn <= count; turn++) {
+      yield* append(`message-${turn}`, "thread.message-sent", {
+        threadId: "chat",
+        messageId: `message-${turn}`,
+        role: "assistant",
+        text: `Turn ${turn} durable architecture fact`,
         turnId: `turn-${turn}`,
-        payload: { state: "completed" },
+        streaming: false,
         createdAt: time,
-      },
-    });
-  }
-});
+        updatedAt: time,
+      });
+      yield* append(`terminal-${turn}`, "thread.activity-appended", {
+        threadId: "chat",
+        activity: {
+          id: `terminal-${turn}`,
+          kind: "turn.completed",
+          summary: "Terminal",
+          tone: "info",
+          turnId: `turn-${turn}`,
+          payload: { state: "completed" },
+          createdAt: time,
+        },
+      });
+    }
+  });
+
+const seedFiveTurns = seedTurns(5);
 
 describe("summary rewrite maintenance", () => {
+  it("drains more than one batch per scope without stranding older pending candidates", async () => {
+    const batches: number[] = [];
+    const program = Effect.gen(function* () {
+      yield* seedTurns(105);
+      yield* (yield* RetentionClassification).drain;
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(210);
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(0);
+      expect(batches.toSorted((a, b) => a - b)).toEqual([5, 5, 100, 100]);
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(4);
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(batches).toHaveLength(4);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(
+        Layer.succeed(SummaryRewrite, {
+          rewrite: (input: SummaryRewriteRequest) => {
+            batches.push(input.candidates.length);
+            return Effect.succeed({
+              text: "Batch summary",
+              sources: input.candidates.flatMap((candidate) => candidate.sources),
+              candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+            });
+          },
+        }),
+      ),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  }, 30_000);
+
   it("drains five classified coding turns into project and chat revisions", async () => {
     const inputs: Array<{ scope: string; material: string }> = [];
     const rewrite = {

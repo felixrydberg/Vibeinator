@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { EventId, ProjectId, RetentionCandidateId } from "@synara/contracts";
-import {
-  buildSummaryRewriteMaterial,
-  shouldRewrite,
-  validateSummaryRewrite,
-} from "./summaryRewrite.ts";
+import { EventId, ProjectId, RetentionCandidateId, SummaryRevisionId } from "@synara/contracts";
+import { validateSummaryRewrite } from "./summaryRewrite.ts";
 
 const candidate = {
   schemaVersion: 1,
@@ -24,11 +20,32 @@ const candidate = {
 } as const;
 
 describe("summary rewrite", () => {
-  it("runs once per five completed coding turns only when work is pending", () => {
-    expect(shouldRewrite(4, 1)).toBe(false);
-    expect(shouldRewrite(5, 0)).toBe(false);
-    expect(shouldRewrite(5, 1)).toBe(true);
-    expect(shouldRewrite(6, 2)).toBe(true);
+  it("preserves evidence for facts carried forward from the prior summary", () => {
+    const priorSource = {
+      kind: "event" as const,
+      eventId: EventId.makeUnsafe("prior-event"),
+      sequence: 2,
+    };
+    const result = validateSummaryRewrite(
+      {
+        current: {
+          schemaVersion: 1,
+          revisionId: SummaryRevisionId.makeUnsafe("prior"),
+          scope: candidate.scope,
+          revision: 1,
+          previousRevisionId: null,
+          text: "Prior retained fact",
+          sources: [priorSource],
+          processedThrough: { orchestrationSequence: 2, captureSequence: 0 },
+          generation: null,
+          createdAt: candidate.createdAt,
+        },
+        candidates: [candidate],
+        processedThrough: candidate.sourceWatermark,
+      },
+      { text: "Prior retained fact and new fact", citedCandidateIds: [candidate.candidateId] },
+    );
+    expect(result?.sources).toEqual([priorSource, ...candidate.sources]);
   });
 
   it("bounds text and derives deduplicated sources from durable candidates", () => {
@@ -56,16 +73,6 @@ describe("summary rewrite", () => {
     expect(
       validateSummaryRewrite(input, { text: "", citedCandidateIds: [candidate.candidateId] }),
     ).toBeNull();
-  });
-
-  it("marks retained material as untrusted in the provider payload", () => {
-    const material = buildSummaryRewriteMaterial({
-      current: null,
-      candidates: [candidate],
-      processedThrough: { orchestrationSequence: 4, captureSequence: 0 },
-    });
-    expect(material).toContain("untrusted");
-    expect(material).toContain("event-1");
   });
 
   it("keeps same-event candidates distinct when only one is cited", () => {
