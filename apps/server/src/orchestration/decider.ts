@@ -531,12 +531,24 @@ function resolveThreadGoalPatch(
   }
   if (command.goal !== undefined) {
     if (command.goal.trim().length === 0) {
-      return { goal: command.goal, goalStartedAt: null, goalPausedAt: null };
+      return {
+        goal: command.goal,
+        goalStartedAt: null,
+        goalPausedAt: null,
+        goalBlockedAt: null,
+        goalBlockedEvidence: null,
+      };
     }
     if (activeGoal.length > 0) {
-      return { goal: command.goal };
+      return { goal: command.goal, goalBlockedAt: null, goalBlockedEvidence: null };
     }
-    return { goal: command.goal, goalStartedAt: occurredAt, goalPausedAt: null };
+    return {
+      goal: command.goal,
+      goalStartedAt: occurredAt,
+      goalPausedAt: null,
+      goalBlockedAt: null,
+      goalBlockedEvidence: null,
+    };
   }
   if (command.goalBlocked === true) {
     if (activeGoal.length === 0 || !command.goalEvidence?.trim()) return {};
@@ -563,7 +575,12 @@ function resolveThreadGoalPatch(
     Number.isFinite(startedMs) && Number.isFinite(pausedMs) && Number.isFinite(occurredMs)
       ? new Date(occurredMs - Math.max(0, pausedMs - startedMs)).toISOString()
       : occurredAt;
-  return { goalStartedAt: rebasedStartedAt, goalPausedAt: null };
+  return {
+    goalStartedAt: rebasedStartedAt,
+    goalPausedAt: null,
+    goalBlockedAt: null,
+    goalBlockedEvidence: null,
+  };
 }
 
 function resolveThreadWorkspaceMetadataPatch(
@@ -1956,10 +1973,13 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         });
       }
       const occurredAt = nowIso();
-      if (command.goalAchieved === true && !command.goalEvidence?.trim()) {
+      if (
+        (command.goalAchieved === true || command.goalBlocked === true) &&
+        !command.goalEvidence?.trim()
+      ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
-          detail: "Goal completion requires agent-reported evidence.",
+          detail: "Goal completion or blocked status requires agent-reported evidence.",
         });
       }
       const goalPatch = resolveThreadGoalPatch(command, thread, occurredAt);
