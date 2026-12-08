@@ -41,11 +41,3 @@ Additive migration 145 is replay safe. Summary ownership does not use foreign ke
 The focused repository suite covers independent chat/project state, empty summaries, concurrent writers, idempotent ingestion after consumption, transaction failure/cancellation, source/watermark validation, invalidation, explicit purge, exact history paging and file-backed reopen. It replays the full migration lineage from 54 over populated summary state and also exercises atomic candidate consumption with the production Bun SQLite driver. Existing browser catalogue tests cover compatibility of the extracted JSON implementation. These checks are included in Windows CI.
 
 No UI, provider/model choice, automatic rewriting or goal continuation behavior changes in this issue. Live-provider and signed-installer qualification remains under VIB-001/019; Linux CI remains deferred by project decision.
-
-## Context panels
-
-VIB-016 exposes separate project and chat summaries through the authenticated context-panel read. The server verifies project/thread ownership. Panels show revision timestamps, source IDs, pending work and durable maintenance failures. Hosts without maintenance records report the available revision and candidate state. The panels share the existing project scroll region and UI typography.
-
-Each handoff disclosure reads its own immutable packet and archived provider input. Before dispatch it shows pending state. Recovery/start packets are excluded from switch lookups, and missing legacy records are shown as unavailable. The open disclosure refreshes until saved input is available. The switch-time preview is superseded by recorded input.
-
-Focused Chromium tests cover pending-to-saved input, project/chat isolation and source display. Example screenshots are saved with the browser fixtures.
