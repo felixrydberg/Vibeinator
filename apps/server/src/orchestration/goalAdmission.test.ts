@@ -55,9 +55,9 @@ describe("project coding admission", () => {
         thread(otherThreadId, { running: true, dispatchOrigin: "automation" }),
       ],
     } as never;
-    expect(
-      activeProjectCodingTurn({ readModel, projectId, excludeThreadId: threadId }),
-    )?.id).toBe(otherThreadId);
+    expect(activeProjectCodingTurn({ readModel, projectId, excludeThreadId: threadId })?.id).toBe(
+      otherThreadId,
+    );
   });
 
   it("explains the authoritative holder", () => {
