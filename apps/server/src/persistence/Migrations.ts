@@ -160,6 +160,7 @@ import Migration0145 from "./Migrations/145_DurableSummaryRevisions.ts";
 import Migration0146 from "./Migrations/146_DurableHandoffDispatch.ts";
 import Migration0147 from "./Migrations/147_RetentionClassification.ts";
 import Migration0148 from "./Migrations/148_SummaryRewriteMaintenance.ts";
+import Migration0149 from "./Migrations/149_ProjectionThreadsGoalBlocked.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -319,6 +320,7 @@ export const migrationEntries = [
   [146, "DurableHandoffDispatch", Migration0146],
   [147, "RetentionClassification", Migration0147],
   [148, "SummaryRewriteMaintenance", Migration0148],
+  [149, "ProjectionThreadsGoalBlocked", Migration0149],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
