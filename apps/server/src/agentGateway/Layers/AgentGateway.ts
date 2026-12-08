@@ -1123,6 +1123,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:goal`),
             threadId: target.id,
             ...(achieved ? { goalAchieved: true } : blocked ? { goalPaused: true } : { goal }),
+            ...(achieved ? { expectedGoalStartedAt: target.goalStartedAt } : {}),
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
         return mcpToolResultJson(
