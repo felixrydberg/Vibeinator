@@ -398,70 +398,74 @@ export function ProjectPanel({
         </p>
       ) : null}
 
-      {contextPanels.error ? (
-        <p className="px-3 text-ui-sm text-destructive" role="alert">
-          {contextPanels.error}
-        </p>
-      ) : null}
-      {contextPanels.pending && !contextPanels.data ? (
-        <p className="px-3 text-ui-sm text-muted-foreground" role="status">
-          Loading context…
-        </p>
-      ) : null}
-      {contextPanels.data ? (
-        <div className="mx-2 mt-1 rounded-lg border border-border/45 bg-background/60 px-3 py-2.5">
-          <h3 className="text-ui-sm font-medium text-muted-foreground/70">Durable context</h3>
-          <div className="mt-2 grid gap-2 text-ui-sm">
-            <section aria-label="Project summary">
-              <p className="text-ui-xs text-muted-foreground/56">Project summary</p>
-              <p className="whitespace-pre-wrap break-words text-foreground/84">
-                {contextPanels.data.project.current?.text ?? "No project summary recorded."}
-              </p>
-              {contextPanels.data.project.current ? (
-                <p className="mt-1 text-ui-xs text-muted-foreground/56">
-                  Revision {contextPanels.data.project.current.revision} ·{" "}
-                  {contextPanels.data.project.current.sources.length} sources ·{" "}
-                  {new Date(contextPanels.data.project.current.createdAt).toLocaleString()}
-                </p>
-              ) : null}
-            </section>
-            <section aria-label="Chat summary">
-              <p className="text-ui-xs text-muted-foreground/56">Chat summary</p>
-              <p className="whitespace-pre-wrap break-words text-foreground/84">
-                {contextPanels.data.chat.current?.text ?? "No chat summary recorded."}
-              </p>
-              {contextPanels.data.chat.current ? (
-                <p className="mt-1 text-ui-xs text-muted-foreground/56">
-                  Revision {contextPanels.data.chat.current.revision} ·{" "}
-                  {contextPanels.data.chat.current.sources.length} sources ·{" "}
-                  {new Date(contextPanels.data.chat.current.createdAt).toLocaleString()}
-                </p>
-              ) : null}
-            </section>
-            {contextPanels.data.packet && typeof contextPanels.data.packet === "object" ? (
-              <section
-                aria-label="Latest handoff packet"
-                className="border-t border-border/35 pt-2"
-              >
-                <p className="text-ui-xs text-muted-foreground/56">Latest handoff packet</p>
-                <p className="text-ui-xs text-muted-foreground/70">Exact sent provider input</p>
-                <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border/35 p-2 font-chat-code text-chat-code text-foreground/84">
-                  {JSON.stringify(
-                    (contextPanels.data.packet as { readonly dispatchInput?: unknown })
-                      .dispatchInput ?? contextPanels.data.packet,
-                    null,
-                    2,
-                  )}
-                </pre>
-              </section>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
       {/* Apple-style inset groups: soft tiles float on the panel and spacing, not
           rules, separates them. The header stays pinned; everything else scrolls. */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pb-2 pt-1">
+        {contextPanels.error ? (
+          <p className="text-ui-sm text-destructive" role="alert">
+            {contextPanels.error}
+          </p>
+        ) : null}
+        {contextPanels.pending && !contextPanels.data ? (
+          <p className="text-ui-sm text-muted-foreground" role="status">
+            {t("chat:contextLoading")}
+          </p>
+        ) : null}
+        {contextPanels.data ? (
+          <div className="rounded-lg border border-border/45 bg-background/60 px-3 py-2.5">
+            <h3 className="text-ui-sm font-medium text-muted-foreground/70">
+              {t("chat:durableContext")}
+            </h3>
+            <div className="mt-2 grid gap-2 text-ui-sm">
+              {(["project", "chat"] as const).map((kind) => {
+                const data = contextPanels.data!;
+                const summary = data[kind].current;
+                const summaryLabel = t(
+                  kind === "project" ? "chat:projectSummary" : "chat:chatSummary",
+                );
+                return (
+                  <section key={kind} aria-label={summaryLabel}>
+                    <p className="text-ui-xs text-muted-foreground/56">{summaryLabel}</p>
+                    <p className="text-ui-xs text-muted-foreground/56">
+                      {data[kind === "project" ? "projectRefresh" : "chatRefresh"] === "pending"
+                        ? t("chat:contextRefreshPending")
+                        : data[kind === "project" ? "projectRefresh" : "chatRefresh"] ===
+                            "unavailable"
+                          ? t("chat:contextUnavailable")
+                          : null}
+                    </p>
+                    <p className="whitespace-pre-wrap break-words text-foreground/84">
+                      {summary?.text ?? t("chat:noSummaryRecorded")}
+                    </p>
+                    {summary ? (
+                      <>
+                        <p className="mt-1 text-ui-xs text-muted-foreground/56">
+                          {t("chat:summaryRevisionSources", {
+                            value0: summary.revision,
+                            value1: summary.sources.length,
+                            value2: new Date(summary.createdAt).toLocaleString(),
+                          })}
+                        </p>
+                        <ul className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 text-ui-xs text-muted-foreground/56">
+                          {summary.sources.map((source) => (
+                            <li key={JSON.stringify(source)}>
+                              {source.kind}:{" "}
+                              {"captureId" in source
+                                ? source.captureId
+                                : "eventId" in source
+                                  ? source.eventId
+                                  : source.revisionId}
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : null}
+                  </section>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         {configured ? (
           <div className={GROUP_PANEL_TILE_CLASS_NAME}>
             <EnvironmentRow

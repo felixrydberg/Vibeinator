@@ -1291,7 +1291,7 @@ export function ProviderHandoffDetails(props: {
   projectId?: string | null | undefined;
   threadId?: string | null | undefined;
 }) {
-  const { t, formatLocale } = useTranslation();
+  const { t } = useTranslation();
 
   const { info, projectId = null, threadId = null } = props;
   const [packetOpen, setPacketOpen] = useState(false);
@@ -1324,11 +1324,11 @@ export function ProviderHandoffDetails(props: {
           <>
             <dt className="text-muted-foreground/56">{t("chat:traitsPicker_context")}</dt>
             <dd className="text-foreground/84">
-              {info.contextText
+              {contextPanels.data?.packet?.dispatchInput.input
                 ? t("chat:characters", {
-                    value0: info.contextText.length.toLocaleString(formatLocale),
+                    value0: contextPanels.data.packet.dispatchInput.input.length.toLocaleString(),
                   })
-                : t("chat:none")}
+                : t("chat:pending")}
             </dd>
           </>
         )}
@@ -1372,7 +1372,7 @@ export function ProviderHandoffDetails(props: {
             </>
           ) : (
             <p className="text-ui-sm text-muted-foreground" role="status">
-              {t("chat:handoffPacket")} · {t("chat:pending")}
+              {t("chat:handoffPacket")} · {t("chat:contextUnavailable")}
             </p>
           )}
         </section>

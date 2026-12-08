@@ -30,6 +30,8 @@ export type ContextHandoffRecord = typeof ContextHandoffRecord.Type;
 export const ContextPanelsResponse = Schema.Struct({
   project: SummarySnapshot,
   chat: SummarySnapshot,
+  projectRefresh: Schema.Literals(["current", "pending", "unavailable"]),
+  chatRefresh: Schema.Literals(["current", "pending", "unavailable"]),
   packet: Schema.NullOr(ContextHandoffRecord),
 });
 export type ContextPanelsResponse = typeof ContextPanelsResponse.Type;

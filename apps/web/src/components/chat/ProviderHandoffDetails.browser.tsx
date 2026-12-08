@@ -47,14 +47,22 @@ describe("ProviderHandoffDetails", () => {
         { status: 200, headers: { "content-type": "application/json" } },
       );
     });
-    render(<ProviderHandoffDetails info={info} projectId={projectId} threadId={threadId} />);
-    await expect.element(page.getByText(/pending/i)).toBeVisible();
-    await vi.waitFor(
-      () => expect(document.body.textContent).toContain("EXACT_SAVED_PROVIDER_INPUT"),
-      {
-        timeout: 3000,
-      },
+    const screen = await render(
+      <ProviderHandoffDetails info={info} projectId={projectId} threadId={threadId} />,
     );
-    await page.screenshot({ path: "artifacts/provider-handoff-details.png" });
+    try {
+      await expect.element(page.getByText(/pending/i)).toBeVisible();
+      await vi.waitFor(
+        () => expect(document.body.textContent).toContain("EXACT_SAVED_PROVIDER_INPUT"),
+        {
+          timeout: 3000,
+        },
+      );
+      await page.getByRole("button", { name: "Exact provider input" }).click();
+      await expect.element(page.getByText(/EXACT_SAVED_PROVIDER_INPUT/)).toBeVisible();
+      await page.screenshot({ path: "artifacts/provider-handoff-details.png" });
+    } finally {
+      await screen.unmount();
+    }
   });
 });
