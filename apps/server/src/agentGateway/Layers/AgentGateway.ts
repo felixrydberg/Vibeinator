@@ -1143,10 +1143,12 @@ export const makeAgentGateway = Effect.gen(function* () {
               : progressReport
                 ? { goalProgressEvidence: evidence }
                 : {}),
+            ...(achieved || blocked || progressReport
+              ? { expectedGoalRevisionId: target.goalRevisionId ?? null }
+              : {}),
             ...(achieved
               ? {
                   expectedGoalStartedAt: target.goalStartedAt,
-                  expectedGoalRevisionId: target.goalRevisionId,
                 }
               : {}),
           })
