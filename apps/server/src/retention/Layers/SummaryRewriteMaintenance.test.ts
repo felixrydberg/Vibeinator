@@ -1,0 +1,273 @@
+import { describe, expect, it } from "vitest";
+import { Effect, Layer, Schema } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { OrchestrationEvent, DurableSummaryRevision, type DecisionResult } from "@synara/contracts";
+import { DecisionEngine } from "../../decisionEngine/Services/DecisionEngine.ts";
+import * as NodeSqliteClient from "../../persistence/NodeSqliteClient.ts";
+import { runMigrations } from "../../persistence/Migrations.ts";
+import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
+import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
+import { SummaryStoreRepositoryLive } from "../../persistence/Layers/SummaryStore.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import {
+  SummaryRewrite,
+  type SummaryRewriteRequest,
+  type SummaryRewriteShape,
+} from "../Services/SummaryRewrite.ts";
+import { SummaryRewriteMaintenance } from "../Services/SummaryRewriteMaintenance.ts";
+import { RetentionClassificationLive } from "./RetentionClassification.ts";
+import { RetentionClassification } from "../Services/RetentionClassification.ts";
+import { SummaryRewriteMaintenanceLive } from "./SummaryRewriteMaintenance.ts";
+
+const time = "2026-11-10T12:00:00.000Z";
+const fallback: DecisionResult = {
+  status: "fallback",
+  reason: "unavailable",
+  retainInformation: true,
+};
+
+const append = (id: string, type: string, payload: unknown) =>
+  Effect.gen(function* () {
+    const events = yield* OrchestrationEventStore;
+    return yield* events.append(
+      Schema.decodeUnknownSync(OrchestrationEvent)({
+        sequence: 0,
+        eventId: id,
+        aggregateKind: "thread",
+        aggregateId: "chat",
+        occurredAt: time,
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type,
+        payload,
+      }),
+    );
+  });
+
+const seedTurns = (count: number) =>
+  Effect.gen(function* () {
+    yield* runMigrations();
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES ('project','Fixture','/work/project','[]',${time},${time})`;
+    yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,created_at,updated_at)
+    VALUES ('chat','project','Fixture',${time},${time})`;
+    yield* sql`UPDATE projection_threads SET model_selection_json = ${JSON.stringify({ provider: "codex", instanceId: "codex", model: "test" })}
+    WHERE thread_id = 'chat'`;
+    for (let turn = 1; turn <= count; turn++) {
+      yield* append(`message-${turn}`, "thread.message-sent", {
+        threadId: "chat",
+        messageId: `message-${turn}`,
+        role: "assistant",
+        text: `Turn ${turn} durable architecture fact`,
+        turnId: `turn-${turn}`,
+        streaming: false,
+        createdAt: time,
+        updatedAt: time,
+      });
+      yield* append(`terminal-${turn}`, "thread.activity-appended", {
+        threadId: "chat",
+        activity: {
+          id: `terminal-${turn}`,
+          kind: "turn.completed",
+          summary: "Terminal",
+          tone: "info",
+          turnId: `turn-${turn}`,
+          payload: { state: "completed" },
+          createdAt: time,
+        },
+      });
+    }
+  });
+
+const seedFiveTurns = seedTurns(5);
+
+describe("summary rewrite maintenance", () => {
+  it("drains more than one batch per scope without stranding older pending candidates", async () => {
+    const batches: number[] = [];
+    const program = Effect.gen(function* () {
+      yield* seedTurns(105);
+      yield* (yield* RetentionClassification).drain;
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(210);
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(0);
+      expect(batches.toSorted((a, b) => a - b)).toEqual([5, 5, 100, 100]);
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(4);
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(batches).toHaveLength(4);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(
+        Layer.succeed(SummaryRewrite, {
+          rewrite: (input: SummaryRewriteRequest) => {
+            batches.push(input.candidates.length);
+            return Effect.succeed({
+              text: "Batch summary",
+              sources: input.candidates.flatMap((candidate) => candidate.sources),
+              candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+            });
+          },
+        }),
+      ),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  }, 30_000);
+
+  it("drains five classified coding turns into project and chat revisions", async () => {
+    const inputs: Array<{ scope: string; material: string }> = [];
+    const rewrite = {
+      rewrite: (input: SummaryRewriteRequest) => {
+        inputs.push({
+          scope: input.candidates[0]?.scope.kind ?? "unknown",
+          material: JSON.stringify(input.candidates),
+        });
+        return Effect.succeed({
+          text: `Summary for ${input.candidates[0]?.scope.kind}`,
+          sources: input.candidates.flatMap((candidate) => candidate.sources),
+          candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+        });
+      },
+    };
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      const sql = yield* SqlClient.SqlClient;
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(inputs).toHaveLength(0);
+      yield* (yield* RetentionClassification).drain;
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM retention_jobs WHERE done = 1`)[0]!.count,
+      ).toBe(5);
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      const revisions = yield* sql<{ scopeKey: string; json: string }>`
+        SELECT scope_key AS scopeKey, record_json AS json FROM summary_revisions ORDER BY sequence`;
+      const candidates = yield* sql<{
+        state: string;
+      }>`SELECT state FROM summary_candidates ORDER BY candidate_id`;
+      expect(revisions).toHaveLength(2);
+      expect(
+        revisions
+          .map(
+            (row) =>
+              Schema.decodeUnknownSync(DurableSummaryRevision)(JSON.parse(row.json)).scope.kind,
+          )
+          .sort(),
+      ).toEqual(["chat", "project"]);
+      expect(candidates).toHaveLength(10);
+      expect(candidates.every((row) => row.state === "consumed")).toBe(true);
+      expect(inputs).toHaveLength(2);
+      expect(inputs.map((input) => input.scope).sort()).toEqual(["chat", "project"]);
+      expect(
+        inputs.every((input) => input.material.includes("Turn 1 durable architecture fact")),
+      ).toBe(true);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+
+  it("keeps a newer claim when generation fails after claim takeover", async () => {
+    let takeOverClaim = true;
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      yield* (yield* RetentionClassification).drain;
+      yield* Effect.result((yield* SummaryRewriteMaintenance).drain);
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{ claimedAt: string | null; retryAfter: string | null }>`
+        SELECT claimed_at AS claimedAt, retry_after AS retryAfter FROM summary_rewrite_maintenance`;
+      expect(rows.filter((row) => row.claimedAt === "newer-claim")).toHaveLength(1);
+      expect(rows.filter((row) => row.retryAfter !== null)).toHaveLength(0);
+      yield* sql`UPDATE summary_rewrite_maintenance SET claimed_at = NULL, retry_after = NULL`;
+      yield* Effect.result((yield* SummaryRewriteMaintenance).drain);
+      const retried = yield* sql<{ retryAfter: string | null }>`
+        SELECT retry_after AS retryAfter FROM summary_rewrite_maintenance`;
+      expect(retried.filter((row) => row.retryAfter !== null)).toHaveLength(1);
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(0);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(
+        Layer.succeed(SummaryRewrite, {
+          rewrite: (input: SummaryRewriteRequest) =>
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              if (takeOverClaim) {
+                takeOverClaim = false;
+                yield* sql`UPDATE summary_rewrite_maintenance SET claimed_at = 'newer-claim' WHERE claimed_at IS NOT NULL`;
+              }
+              return yield* Effect.fail(new Error("provider unavailable") as never);
+            }),
+        } as unknown as SummaryRewriteShape),
+      ),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+
+  it("rejects a partial provider batch without consuming candidates or advancing revisions", async () => {
+    const rewrite = {
+      rewrite: (input: SummaryRewriteRequest) =>
+        Effect.succeed({
+          text: "partial",
+          sources: input.candidates[0]?.sources ?? [],
+          candidateIds: input.candidates.slice(0, 1).map((candidate) => candidate.candidateId),
+        }),
+    } satisfies SummaryRewriteShape;
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      yield* (yield* RetentionClassification).drain;
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(0);
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(10);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+});

@@ -71,6 +71,7 @@ import { ServerSettingsService } from "./serverSettings";
 import { formatHostForUrl, isLoopbackHost, isWildcardHost } from "./startupAccess";
 import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine";
 import { startThreadRetentionJob } from "./threadRetention";
+import { SummaryRewriteMaintenance } from "./retention/Services/SummaryRewriteMaintenance.ts";
 import {
   discoverServerRuntime,
   pairExternalMcpClient,
@@ -474,6 +475,8 @@ const makeServerProgram = (input: CliInput) =>
     // Start the retention loop after the server is live so startup can serve
     // existing history first, then hide inactive threads from the app in the background.
     yield* startThreadRetentionJob(orchestrationEngine, projectionSnapshotQuery);
+    const summaryRewriteMaintenance = yield* SummaryRewriteMaintenance;
+    yield* summaryRewriteMaintenance.start;
     // Beta only: anonymous 24h usage snapshot for diagnostics. Same gate as the
     // stable→beta import; failures are logged inside and never break startup.
     if (process.env[SYNARA_DESKTOP_BUNDLE_ID_ENV] === SYNARA_BETA_BUNDLE_ID) {

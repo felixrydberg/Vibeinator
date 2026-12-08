@@ -143,6 +143,20 @@ export interface ThreadRecapGenerationResult {
   recap: string;
 }
 
+export interface SummaryRewriteGenerationInput {
+  cwd: string;
+  previousSummary?: string | undefined;
+  sections: ReadonlyArray<{ readonly candidateId: string; readonly text: string }>;
+  model?: string;
+  modelSelection?: ModelSelection;
+  providerOptions?: ProviderStartOptions;
+}
+
+export interface SummaryRewriteGenerationResult {
+  text: string;
+  citedCandidateIds: ReadonlyArray<string>;
+}
+
 export interface AutomationIntentGenerationInput {
   cwd: string;
   message: string;
@@ -210,6 +224,7 @@ export type TextGenerationOperation =
   | "generateBranchName"
   | "generateThreadTitle"
   | "generateThreadRecap"
+  | "rewriteSummary"
   | "generateProjectDigest"
   | "generateAutomationIntent"
   | "evaluateAutomationCompletion";
@@ -259,6 +274,9 @@ export interface TextGenerationShape {
   readonly generateThreadRecap: (
     input: ThreadRecapGenerationInput,
   ) => Effect.Effect<ThreadRecapGenerationResult, TextGenerationError>;
+  readonly rewriteSummary?: (
+    input: SummaryRewriteGenerationInput,
+  ) => Effect.Effect<SummaryRewriteGenerationResult, TextGenerationError>;
   readonly generateProjectDigest: (
     input: ProjectDigestGenerationInput,
   ) => Effect.Effect<ProjectDigestGenerationResult, TextGenerationError>;
