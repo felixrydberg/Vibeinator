@@ -689,6 +689,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [145, "DurableSummaryRevisions"],
         [146, "DurableHandoffDispatch"],
         [147, "RetentionClassification"],
+        [148, "SummaryRewriteMaintenance"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -783,6 +784,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 145, name: "DurableSummaryRevisions" },
           { migration_id: 146, name: "DurableHandoffDispatch" },
           { migration_id: 147, name: "RetentionClassification" },
+          { migration_id: 148, name: "SummaryRewriteMaintenance" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -957,6 +959,7 @@ agentGatewayRetentionLegacyLayer(
           [145, "DurableSummaryRevisions"],
           [146, "DurableHandoffDispatch"],
           [147, "RetentionClassification"],
+          [148, "SummaryRewriteMaintenance"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1094,6 +1097,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [145, "DurableSummaryRevisions"],
         [146, "DurableHandoffDispatch"],
         [147, "RetentionClassification"],
+        [148, "SummaryRewriteMaintenance"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1172,6 +1176,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [145, "DurableSummaryRevisions"],
           [146, "DurableHandoffDispatch"],
           [147, "RetentionClassification"],
+          [148, "SummaryRewriteMaintenance"],
         ],
       );
 
@@ -1304,6 +1309,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [145, "DurableSummaryRevisions"],
         [146, "DurableHandoffDispatch"],
         [147, "RetentionClassification"],
+        [148, "SummaryRewriteMaintenance"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1378,6 +1384,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [145, "DurableSummaryRevisions"],
           [146, "DurableHandoffDispatch"],
           [147, "RetentionClassification"],
+          [148, "SummaryRewriteMaintenance"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
