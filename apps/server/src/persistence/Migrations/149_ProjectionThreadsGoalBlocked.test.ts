@@ -17,8 +17,8 @@ it.effect("reloads blocked evidence distinctly from a user pause", () =>
           Effect.gen(function* () {
             const sql = yield* SqlClient.SqlClient;
             yield* runMigrations({ toMigrationInclusive: 149 });
-            yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, goal, goal_paused_at, goal_blocked_at, goal_blocked_evidence, created_at, updated_at) VALUES ("blocked", "project", "Blocked", "objective", "2026-12-08T10:00:00.000Z", "2026-12-08T10:00:00.000Z", "same blocker observed three times", "2026-12-08T09:00:00.000Z", "2026-12-08T10:00:00.000Z")`;
-            yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, goal, goal_paused_at, created_at, updated_at) VALUES ("paused", "project", "Paused", "objective", "2026-12-08T10:00:00.000Z", "2026-12-08T09:00:00.000Z", "2026-12-08T10:00:00.000Z")`;
+            yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, goal, goal_paused_at, goal_blocked_at, goal_blocked_evidence, created_at, updated_at) VALUES ('blocked', 'project', 'Blocked', 'objective', '2026-12-08T10:00:00.000Z', '2026-12-08T10:00:00.000Z', 'same blocker observed three times', '2026-12-08T09:00:00.000Z', '2026-12-08T10:00:00.000Z')`;
+            yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, goal, goal_paused_at, created_at, updated_at) VALUES ('paused', 'project', 'Paused', 'objective', '2026-12-08T10:00:00.000Z', '2026-12-08T09:00:00.000Z', '2026-12-08T10:00:00.000Z')`;
           }).pipe(Effect.provide(NodeSqliteClient.layer({ filename }))),
         );
         yield* Effect.scoped(
@@ -29,18 +29,18 @@ it.effect("reloads blocked evidence distinctly from a user pause", () =>
               paused: string | null;
               blocked: string | null;
               evidence: string | null;
-            }>`SELECT thread_id AS "threadId", goal_paused_at AS paused, goal_blocked_at AS blocked, goal_blocked_evidence AS evidence FROM projection_threads WHERE thread_id IN ('blocked', 'paused') ORDER BY thread_id`;
+            }>`SELECT thread_id AS "threadId", goal_paused_at AS paused, goal_blocked_at AS "blockedAt", goal_blocked_evidence AS "evidence" FROM projection_threads WHERE thread_id IN ('blocked', 'paused') ORDER BY thread_id`;
             assert.deepStrictEqual(rows, [
               {
                 threadId: "blocked",
                 paused: "2026-12-08T10:00:00.000Z",
-                blocked: "2026-12-08T10:00:00.000Z",
+                blockedAt: "2026-12-08T10:00:00.000Z",
                 evidence: "same blocker observed three times",
               },
               {
                 threadId: "paused",
                 paused: "2026-12-08T10:00:00.000Z",
-                blocked: null,
+                blockedAt: null,
                 evidence: null,
               },
             ]);
