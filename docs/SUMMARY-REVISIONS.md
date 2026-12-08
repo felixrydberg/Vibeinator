@@ -51,3 +51,7 @@ Codex and Claude reuse their tools-disabled text-generation launch paths with th
 Candidate IDs control consumption, including when several sections cite the same event. Batches contain at most 100 candidates. The cadence cursor stays behind while further pending batches remain. Failures schedule retries, and expired claims can be reclaimed. Maintenance runs independently of the coding turn and goal continuation loop.
 
 Focused SQLite tests cover the five-turn boundary, independent scope revisions, source material, partial-output rejection and claim takeover. Live authenticated provider behavior remains part of VIB-001/019 qualification.
+
+### Live tools-off qualification (2026-12-08)
+
+The production `SummaryRewriteLive` + `TextGenerationLayerLive` path was exercised with the authenticated Claude CLI in a disposable project and isolated `VIBEINATOR_HOME`. The normal app default Claude selection (`claudeAgent` / `claude-sonnet-5`) was used; the launch included safe mode, strict MCP configuration, no session persistence and an empty tools set. A benign standalone request returned `READY`, followed by the rewrite fixture. The validated output was 113 characters, cited the immutable candidate `qualification-candidate`, and preserved the event source `qualification-event` at sequence 1. No files or tool invocations were produced. The fixture therefore passed the 8,000-character limit and candidate/source validation. Codex remains fail-closed on Windows because its auxiliary launcher cannot guarantee descendant containment.
