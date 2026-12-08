@@ -13,7 +13,7 @@ Run date: 2026-12-07. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used
 
 ## Dependent lifecycle checks
 
-The orchestration harness originally failed during construction because it did not provide the required `RetentionClassification` service after the retention work landed. The harness now supplies a no-op service shape; retention classification itself remains covered by its dedicated tests. This keeps lifecycle tests focused on provider/session receipts without invoking Clef.
+The original lifecycle measurement used a temporary no-op retention classifier to reach runtime receipt assertions. That temporary change is excluded from this branch. PR #34 supplies the production classifier with an offline decision engine.
 
 Command: `bun run --cwd apps/server test integration/orchestrationEngine.integration.test.ts`
 
@@ -23,7 +23,9 @@ Result: the harness reaches the real orchestration engine, but runtime-receipt w
 
 Command: `bun run dist:desktop:win`
 
-The bounded run completed JavaScript build (`34s`) and staged production dependency verification (`88s`), then entered Electron NSIS packaging. It produced no installer or startup proof before the qualification timeout and was interrupted. This is an unqualified packaging result, not a pass.
+The first bounded run stopped during Electron packaging. A follow-up on 8 December completed the cached JavaScript build in 3.35 seconds, dependency staging in 101.65 seconds, and reached native dependency preparation and Electron extraction. Electron packaging failed after 194.75 seconds while opening the staged `rookie_cookies.win32-x64-msvc.node` binary.
+
+A read-only SHA-256 check of the installed source binary independently failed with the Windows message “Operation did not complete successfully because the file contains a virus or potentially unwanted software.” Packaging remains blocked by host security. No installer or packaged startup pass is claimed.
 
 ## Release workflow limitation
 
