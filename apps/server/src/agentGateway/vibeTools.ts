@@ -1,5 +1,5 @@
 import { readFile, readdir } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { Effect } from "effect";
 
@@ -7,22 +7,33 @@ import type { GitCoreShape } from "../git/Services/GitCore.ts";
 import { resolveRealPathWithinRoot } from "../workspace/realPathContainment.ts";
 import { mcpToolResultError, mcpToolResultJson, type McpToolCallResult } from "./protocol.ts";
 import { errorText, readNumberArg, readStringArg, ToolInputError } from "./toolInput.ts";
-import {
-  gatewayToolErrorResult,
-  READ_ONLY_TOOL_ANNOTATIONS,
-  type ToolContext,
-  type ToolEntry,
-} from "./toolRuntime.ts";
+import { READ_ONLY_TOOL_ANNOTATIONS, type ToolContext, type ToolEntry } from "./toolRuntime.ts";
 
 export const VIBE_RESULT_CHAR_LIMIT = 12_000;
 
 type FacadeName = "vibe.files" | "vibe.repo" | "vibe.history" | "vibe.browser";
+type RetainedSource = Readonly<{
+  threadId: string;
+  sourceKind: "payload";
+  sourceId: string;
+  sourceVersion: string;
+}>;
 
 interface VibeFacadeToolsInput {
   readonly git: GitCoreShape;
   readonly historyTools: ReadonlyArray<ToolEntry>;
   readonly browserTools: ReadonlyArray<ToolEntry>;
   readonly resolveWorkspaceRoot: (context: ToolContext) => Effect.Effect<string | null>;
+  /** Optional Clef selector supplied by a future decision layer. Never overrides explicit operations. */
+  readonly routeIntent?: (input: {
+    readonly facade: FacadeName;
+    readonly intent: string;
+    readonly operations: ReadonlyArray<string>;
+  }) => Effect.Effect<string | null>;
+  readonly captureOutput?: (
+    context: ToolContext,
+    value: unknown,
+  ) => Effect.Effect<RetainedSource | null, unknown>;
 }
 
 const operationByIntent: Record<FacadeName, ReadonlyArray<readonly [RegExp, string]>> = {
@@ -51,33 +62,66 @@ const operations: Record<FacadeName, ReadonlySet<string>> = {
   "vibe.browser": new Set(["snapshot", "navigate"]),
 };
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function bounded(value: unknown, operation: string): McpToolCallResult {
+function bounded(
+  value: unknown,
+  operation: string,
+  retrieval: Readonly<{
+    threadId: string;
+    sourceKind: "payload";
+    sourceId: string;
+    sourceVersion: string;
+  }> | null = null,
+): McpToolCallResult {
   const json = JSON.stringify(value) ?? "null";
-  if (json.length <= VIBE_RESULT_CHAR_LIMIT) return mcpToolResultJson(value);
-  const text = json.slice(0, VIBE_RESULT_CHAR_LIMIT - 240);
-  return mcpToolResultJson({
+  const rendered = JSON.stringify(value, null, 2);
+  if (Buffer.byteLength(rendered, "utf8") <= VIBE_RESULT_CHAR_LIMIT)
+    return mcpToolResultJson(value);
+  const envelope = (preview: string) => ({
     operation,
-    result: text,
+    preview,
     truncated: true,
     omissions: {
       count: 1,
       reason: "result-exceeds-default-budget",
-      retrieve: { operation, arguments: { offset: VIBE_RESULT_CHAR_LIMIT - 240 } },
+      ...(retrieval
+        ? {
+            retrieve: {
+              operation: "synara_read_history_source",
+              arguments: {
+                threadId: retrieval.threadId,
+                sourceKind: retrieval.sourceKind,
+                sourceId: retrieval.sourceId,
+                sourceVersion: retrieval.sourceVersion,
+                byteOffset: Buffer.byteLength(preview, "utf8"),
+              },
+            },
+          }
+        : {}),
     },
   });
+  const scalarPrefix = (length: number) => {
+    const prefix = json.slice(0, length);
+    return prefix.length > 0 && /[\uD800-\uDBFF]$/.test(prefix) ? prefix.slice(0, -1) : prefix;
+  };
+  let low = 0;
+  let high = json.length;
+  while (low < high) {
+    const midpoint = Math.ceil((low + high) / 2);
+    const candidate = scalarPrefix(midpoint);
+    if (
+      Buffer.byteLength(JSON.stringify(envelope(candidate), null, 2), "utf8") <=
+      VIBE_RESULT_CHAR_LIMIT
+    )
+      low = midpoint;
+    else high = midpoint - 1;
+  }
+  const preview = scalarPrefix(low);
+  return mcpToolResultJson(envelope(preview));
 }
 
 function clarification(name: FacadeName, intent: string | undefined) {
-  return gatewayToolErrorResult(
-    new ToolInputError(
-      `Clarification required for ${name}: provide operation (${[...operations[name]].join(", ")})${intent ? `; intent did not identify one operation: ${JSON.stringify(intent)}` : "."}`,
-    ),
+  return mcpToolResultError(
+    `Clarification required for ${name}: provide operation (${[...operations[name]].join(", ")})${intent ? `; intent did not identify one operation: ${JSON.stringify(intent)}` : "."}`,
   );
 }
 
@@ -97,12 +141,31 @@ function delegate(
   toolName: string,
   args: Record<string, unknown>,
   context: ToolContext,
+  capture: VibeFacadeToolsInput["captureOutput"],
+  requireCapture = false,
 ): Effect.Effect<McpToolCallResult, never> {
   const entry = entries.find((candidate) => candidate.definition.name === toolName);
-  if (!entry) return Effect.succeed(mcpToolResultError(`Unsupported routed operation: ${toolName}.`));
+  if (!entry)
+    return Effect.succeed(mcpToolResultError(`Unsupported routed operation: ${toolName}.`));
   const { operation: _operation, intent: _intent, ...forwarded } = args;
-  return entry.handler(forwarded, context).pipe(
-    Effect.map((result) => bounded(result.structuredContent ?? result, toolName)),
+  return Effect.gen(function* () {
+    if (entry.requiresActiveTurn) yield* context.assertCallerTurnActive();
+    if (!context.callerCapabilities.has(entry.requiredCapability))
+      return mcpToolResultError(
+        `This provider session is not authorized for ${entry.requiredCapability}.`,
+      );
+    return yield* entry.handler(forwarded, context);
+  }).pipe(
+    Effect.flatMap((result) => {
+      if (result.isError) return Effect.succeed(result);
+      const value = result.structuredContent ?? result;
+      const retained: Effect.Effect<RetainedSource | null, unknown> = capture
+        ? capture(context, value)
+        : requireCapture
+          ? Effect.fail(new ToolInputError("Durable facade output storage is unavailable."))
+          : Effect.succeed(null);
+      return retained.pipe(Effect.map((retrieval) => bounded(value, toolName, retrieval)));
+    }),
     Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error)))),
   );
 }
@@ -112,6 +175,13 @@ async function workspacePath(root: string, requested: string | undefined): Promi
   const canonical = await resolveRealPathWithinRoot(root, candidate);
   if (!canonical) throw new ToolInputError("Path must resolve inside the caller workspace.");
   return canonical;
+}
+
+function textFromUtf8Offset(value: string, byteOffset: number): string {
+  const bytes = Buffer.from(value, "utf8");
+  if (!Number.isSafeInteger(byteOffset) || byteOffset < 0 || byteOffset > bytes.byteLength)
+    throw new ToolInputError("byteOffset must be a valid UTF-8 byte offset.");
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(byteOffset));
 }
 
 export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<ToolEntry> {
@@ -138,11 +208,34 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
         },
         additionalProperties: true,
       },
-      annotations: { title: name, ...READ_ONLY_TOOL_ANNOTATIONS },
+      annotations: {
+        title: name,
+        ...(name === "vibe.browser" ? {} : READ_ONLY_TOOL_ANNOTATIONS),
+      },
     },
     handler: (args, context) =>
       Effect.gen(function* () {
-        const operation = routeOperation(name, args);
+        const explicit = readStringArg(args, "operation")?.trim();
+        const intent = readStringArg(args, "intent")?.trim();
+        const routed =
+          !explicit && intent && input.routeIntent
+            ? yield* input
+                .routeIntent({
+                  facade: name,
+                  intent,
+                  operations: [...operations[name]],
+                })
+                .pipe(Effect.orElseSucceed(() => null))
+            : null;
+        const operation = explicit
+          ? operations[name].has(explicit)
+            ? explicit
+            : null
+          : routed && operations[name].has(routed)
+            ? routed
+            : routed === null
+              ? routeOperation(name, args)
+              : null;
         if (!operation) return clarification(name, readStringArg(args, "intent"));
 
         if (name === "vibe.history") {
@@ -151,11 +244,20 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
             operation === "search" ? "synara_search_history" : "synara_read_history_source",
             args,
             context,
+            undefined,
+            false,
           );
         }
         if (name === "vibe.browser") {
           const browserName = `browser_${operation}`;
-          return yield* delegate(input.browserTools, browserName, args, context);
+          return yield* delegate(
+            input.browserTools,
+            browserName,
+            args,
+            context,
+            input.captureOutput,
+            true,
+          );
         }
         const root = yield* input.resolveWorkspaceRoot(context);
         if (!root) return mcpToolResultError("Caller workspace is unavailable.");
@@ -166,17 +268,42 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
           });
           if (operation === "read") {
             const content = yield* Effect.tryPromise(() => readFile(path, "utf8"));
-            return bounded({ sourceId: path, content }, operation);
+            const byteOffset = readNumberArg(args, "byteOffset") ?? 0;
+            const value = {
+              sourceId: path,
+              byteOffset,
+              content: textFromUtf8Offset(content, byteOffset),
+            };
+            const retrieval = input.captureOutput
+              ? yield* input.captureOutput(context, value)
+              : yield* Effect.fail(
+                  new ToolInputError("Durable facade output storage is unavailable."),
+                );
+            return bounded(value, operation, retrieval);
           }
           const entries = yield* Effect.tryPromise(() => readdir(path, { withFileTypes: true }));
-          return bounded(
-            { sourceId: path, entries: entries.map((entry) => ({ name: entry.name, kind: entry.isDirectory() ? "directory" : "file" })) },
-            operation,
-          );
+          const value = {
+            sourceId: path,
+            entries: entries.map((entry) => ({
+              name: entry.name,
+              kind: entry.isDirectory() ? "directory" : "file",
+            })),
+          };
+          const retrieval = input.captureOutput
+            ? yield* input.captureOutput(context, value)
+            : yield* Effect.fail(
+                new ToolInputError("Durable facade output storage is unavailable."),
+              );
+          return bounded(value, operation, retrieval);
         }
-        if (operation === "status") return bounded(yield* input.git.statusDetails(root), operation);
-        const patch = yield* input.git.readWorkingTreePatch(root, readStringArg(args, "path"));
-        return bounded(patch, operation);
+        const value =
+          operation === "status"
+            ? yield* input.git.statusDetails(root)
+            : yield* input.git.readWorkingTreePatch(root, readStringArg(args, "path"));
+        const retrieval = input.captureOutput
+          ? yield* input.captureOutput(context, value)
+          : yield* Effect.fail(new ToolInputError("Durable facade output storage is unavailable."));
+        return bounded(value, operation, retrieval);
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   });
   return [make("vibe.files"), make("vibe.repo"), make("vibe.history"), make("vibe.browser")];

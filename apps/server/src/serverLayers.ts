@@ -276,6 +276,8 @@ export function makeServerRuntimeServicesLayer(
         ProjectHistoryRepositoryLive.pipe(Layer.provideMerge(NativeArchiveRepositoryLive)),
         ProjectionThreadMessageRepositoryLive,
         OrchestrationCommandReceiptRepositoryLive,
+        decisionEngineLayer,
+        NativeArchiveRepositoryLive,
         // The same instance the todo.* RPCs use, so a to-do an agent adds reaches open windows.
         todoServiceLayer,
       ),

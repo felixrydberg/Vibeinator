@@ -1,0 +1,243 @@
+import { mkdtemp, mkdir, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+import { describe, expect, it, vi } from "vitest";
+
+import { mcpToolResultJson } from "./protocol.ts";
+import { makeVibeFacadeTools } from "./vibeTools.ts";
+import type { ToolContext, ToolEntry } from "./toolRuntime.ts";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { ProjectId, ThreadId } from "@synara/contracts";
+import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
+import { NativeArchiveRepository } from "../persistence/Services/NativeArchive.ts";
+import { NativeArchiveRepositoryLive } from "../persistence/Layers/NativeArchive.ts";
+import { ProjectHistoryRepository } from "../persistence/Services/ProjectHistory.ts";
+import { ProjectHistoryRepositoryLive } from "../persistence/Layers/ProjectHistory.ts";
+
+const context = {
+  callerCapabilities: new Set(["thread:read", "browser:control"]),
+  assertCallerTurnActive: () => Effect.void,
+} as unknown as ToolContext;
+const entry = (name: string, value: unknown): ToolEntry => ({
+  requiredCapability: name.startsWith("browser_") ? "browser:control" : "thread:read",
+  definition: { name, description: name, inputSchema: { type: "object" } },
+  handler: vi.fn(() => Effect.succeed(mcpToolResultJson(value))),
+});
+
+describe("vibe facade tools", () => {
+  it("routes explicit and unambiguous intents while preserving caller arguments", async () => {
+    const search = entry("synara_search_history", { matches: [] });
+    const tools = makeVibeFacadeTools({
+      git: { statusDetails: vi.fn(), readWorkingTreePatch: vi.fn() } as never,
+      historyTools: [search],
+      browserTools: [],
+      resolveWorkspaceRoot: () => Effect.succeed(null),
+      captureOutput: () =>
+        Effect.succeed({
+          threadId: "thread",
+          sourceKind: "payload",
+          sourceId: "payload",
+          sourceVersion: "version",
+        }),
+    });
+
+    const explicit = await Effect.runPromise(
+      tools[2]!.handler({ operation: "search", query: "needle", intent: "ignored" }, context),
+    );
+    expect(explicit.isError).not.toBe(true);
+    expect(search.handler).toHaveBeenCalledWith({ query: "needle" }, context);
+
+    const intent = await Effect.runPromise(
+      tools[2]!.handler({ intent: "find matching events" }, context),
+    );
+    expect(intent.isError).not.toBe(true);
+    expect(search.handler).toHaveBeenCalledTimes(2);
+  });
+
+  it("clarifies ambiguous or unsupported routing without calling a service", async () => {
+    const search = entry("synara_search_history", { matches: [] });
+    const tools = makeVibeFacadeTools({
+      git: {} as never,
+      historyTools: [search],
+      browserTools: [],
+      resolveWorkspaceRoot: () => Effect.succeed(null),
+    });
+    const result = await Effect.runPromise(
+      tools[2]!.handler({ intent: "read and search history" }, context),
+    );
+    expect(result.isError).toBe(true);
+    expect(search.handler).not.toHaveBeenCalled();
+  });
+
+  it("enforces workspace containment and bounds large file results", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vibe-facade-"));
+    await mkdir(join(root, "nested"));
+    await writeFile(join(root, "nested", "large.txt"), "x".repeat(20_000));
+    const outside = await mkdtemp(join(tmpdir(), "vibe-facade-outside-"));
+    await writeFile(join(outside, "secret.txt"), "outside");
+    await symlink(
+      outside,
+      join(root, "nested", "link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const tools = makeVibeFacadeTools({
+      git: {} as never,
+      historyTools: [],
+      browserTools: [],
+      resolveWorkspaceRoot: () => Effect.succeed(root),
+      captureOutput: () =>
+        Effect.succeed({
+          threadId: "thread",
+          sourceKind: "payload",
+          sourceId: "payload",
+          sourceVersion: "version",
+        }),
+    });
+    const large = await Effect.runPromise(
+      tools[0]!.handler({ operation: "read", path: "nested/large.txt" }, context),
+    );
+    const largeText = large.content[0]!.type === "text" ? large.content[0]!.text : "{}";
+    const largeJson = JSON.parse(largeText);
+    expect(largeJson.truncated).toBe(true);
+    expect(largeJson.omissions.retrieve).toBeDefined();
+    const resumed = await Effect.runPromise(
+      tools[0]!.handler(
+        { operation: "read", path: "nested/large.txt", byteOffset: 11_700 },
+        context,
+      ),
+    );
+    const resumedText = resumed.content[0]!.type === "text" ? resumed.content[0]!.text : "{}";
+    expect(JSON.parse(resumedText).content).toContain("x");
+
+    const escape = await Effect.runPromise(
+      tools[0]!.handler({ operation: "read", path: "../outside" }, context),
+    );
+    expect(escape.isError).toBe(true);
+    const symlinkEscape = await Effect.runPromise(
+      tools[0]!.handler({ operation: "read", path: "nested/link/secret.txt" }, context),
+    );
+    expect(symlinkEscape.isError).toBe(true);
+  });
+
+  it("keeps browser approval/turn metadata on the facade entry", () => {
+    const browser = entry("browser_navigate", { ok: true });
+    const facade = makeVibeFacadeTools({
+      git: {} as never,
+      historyTools: [],
+      browserTools: [browser],
+      resolveWorkspaceRoot: () => Effect.succeed(null),
+    }).at(-1)!;
+    expect(facade.requiredCapability).toBe("browser:control");
+    expect(facade.requiresActiveTurn).toBe(true);
+    expect(facade.definition.annotations?.readOnlyHint).not.toBe(true);
+  });
+
+  it("rechecks delegated browser capability before invoking the native handler", async () => {
+    const browser = entry("browser_navigate", { ok: true });
+    const facade = makeVibeFacadeTools({
+      git: {} as never,
+      historyTools: [],
+      browserTools: [browser],
+      resolveWorkspaceRoot: () => Effect.succeed(null),
+    }).at(-1)!;
+    const deniedContext = { ...context, callerCapabilities: new Set() } as unknown as ToolContext;
+    const result = await Effect.runPromise(
+      facade.handler({ operation: "navigate", url: "https://example.test" }, deniedContext),
+    );
+    expect(result.isError).toBe(true);
+    expect(browser.handler).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when durable output capture fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vibe-facade-archive-failure-"));
+    await writeFile(join(root, "unicode.txt"), "prefix🙂suffix");
+    const tools = makeVibeFacadeTools({
+      git: {} as never,
+      historyTools: [],
+      browserTools: [],
+      resolveWorkspaceRoot: () => Effect.succeed(root),
+      captureOutput: () => Effect.fail(new Error("archive unavailable")),
+    });
+    const result = await Effect.runPromise(
+      tools[0]!.handler({ operation: "read", path: "unicode.txt" }, context),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.type).toBe("text");
+    expect(result.content[0]!.type === "text" ? result.content[0]!.text : "").toContain(
+      "archive unavailable",
+    );
+  });
+
+  it("round-trips bounded Unicode output through real NativeArchive and ProjectHistory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vibe-facade-archive-roundtrip-"));
+    await writeFile(join(root, "unicode.txt"), "🙂".repeat(10_000));
+    const threadId = ThreadId.makeUnsafe("facade-thread");
+    const projectId = ProjectId.makeUnsafe("facade-project");
+    let originalValue: unknown;
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* runMigrations();
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO projection_projects(project_id, title, workspace_root, scripts_json, created_at, updated_at)
+          VALUES (${projectId}, 'Facade', ${root}, '[]', '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')`;
+        yield* sql`INSERT INTO projection_threads(thread_id, project_id, title, created_at, updated_at)
+          VALUES (${threadId}, ${projectId}, 'Facade', '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')`;
+        const archive = yield* NativeArchiveRepository;
+        const history = yield* ProjectHistoryRepository;
+        const tools = makeVibeFacadeTools({
+          git: {} as never,
+          historyTools: [],
+          browserTools: [],
+          resolveWorkspaceRoot: () => Effect.succeed(root),
+          captureOutput: (_context, value) => {
+            originalValue = value;
+            return archive
+              .appendPayload({
+                projectId,
+                threadId,
+                payloadKey: "vibe-facade-test",
+                content: { encoding: "utf8-json", text: JSON.stringify(value) },
+              })
+              .pipe(
+                Effect.map((descriptor) => ({
+                  threadId,
+                  sourceKind: "payload" as const,
+                  sourceId: descriptor.payloadId,
+                  sourceVersion: descriptor.sha256,
+                })),
+              );
+          },
+        });
+        const response = yield* tools[0]!.handler(
+          { operation: "read", path: "unicode.txt" },
+          context,
+        );
+        const text = response.content[0]!.type === "text" ? response.content[0]!.text : "{}";
+        expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(12_000);
+        const envelope = JSON.parse(text);
+        expect(envelope.preview.length).toBeGreaterThan(0);
+        const retrieval = envelope.omissions.retrieve.arguments;
+        const pages: string[] = [];
+        let page = yield* history.read(threadId, retrieval);
+        pages.push(page.text);
+        while (page.nextByteOffset !== null) {
+          page = yield* history.read(threadId, {
+            ...retrieval,
+            byteOffset: page.nextByteOffset,
+          });
+          pages.push(page.text);
+        }
+        return { envelope, pages };
+      }).pipe(
+        Effect.provide(ProjectHistoryRepositoryLive),
+        Effect.provide(NativeArchiveRepositoryLive),
+        Effect.provide(NodeSqliteClient.layerMemory()),
+      ),
+    );
+    expect(result.envelope.truncated).toBe(true);
+    expect(result.envelope.preview + result.pages.join("")).toBe(JSON.stringify(originalValue));
+  });
+});
