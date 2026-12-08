@@ -1102,11 +1102,20 @@ export const makeAgentGateway = Effect.gen(function* () {
           );
         }
         if (achieved && Option.isSome(summaryMaintenance)) {
+          yield* summaryMaintenance.value.refresh({ kind: "project", projectId: target.projectId });
           yield* summaryMaintenance.value.refresh({
             kind: "chat",
             projectId: target.projectId,
             threadId: target.id,
           });
+          const latestTarget = yield* requireThreadShell(target.id);
+          if ((latestTarget.goal ?? "").trim() !== (target.goal ?? "").trim()) {
+            return yield* Effect.fail(
+              new ToolInputError(
+                "The goal changed while its completion refresh was running; retry the latest goal.",
+              ),
+            );
+          }
         }
         yield* orchestrationEngine
           .dispatch({

@@ -51,3 +51,10 @@ Codex and Claude reuse their tools-disabled text-generation launch paths with th
 Candidate IDs control consumption, including when several sections cite the same event. Batches contain at most 100 candidates. The cadence cursor stays behind while further pending batches remain. Failures schedule retries, and expired claims can be reclaimed. Maintenance runs independently of the coding turn and goal continuation loop.
 
 Focused SQLite tests cover the five-turn boundary, independent scope revisions, source material, partial-output rejection and claim takeover. Live authenticated provider behavior remains part of VIB-001/019 qualification.
+Boundary refreshes may force a project and chat scope independently, bypassing
+the background cadence. Handoff assembly records each scope's refresh result;
+on timeout or provider failure it keeps the last committed revision and marks
+the bounded recent raw-message excerpt plus its unsummarized-source count as
+fallback context. Goal completion refreshes both scopes and re-reads the goal
+before dispatch, refusing to complete a replacement goal that arrived during
+refresh.
