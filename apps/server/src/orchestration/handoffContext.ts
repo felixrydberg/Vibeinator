@@ -20,12 +20,12 @@ export const makeHandoffContextLoader = Effect.gen(function* () {
     readonly reservedChars: number;
   }) =>
     Option.match(maintenance, {
-      onNone: () => Effect.succeed(true),
+      onNone: () =>
+        Effect.succeed<"refreshed" | "unchanged" | "fallback">("unchanged"),
       onSome: (service) =>
         service.refresh({ kind: "chat", projectId: input.thread.projectId, threadId: input.thread.id }),
     })
-      .pipe(Effect.andThen(sql
-      .withTransaction(
+      .pipe(Effect.andThen((refreshStatus) => sql.withTransaction(
         Effect.gen(function* () {
           const { thread } = input;
           const projectSummary = yield* summaries.get({
@@ -59,11 +59,25 @@ export const makeHandoffContextLoader = Effect.gen(function* () {
                 sourceWatermark: watermarks[0]!,
                 projectSummary: {
                   revision: projectSummary.current,
-                  refresh: projectSummary.current ? "stale" : "unavailable",
+                  refresh:
+                    refreshStatus === "fallback"
+                      ? "failed"
+                      : projectSummary.current
+                        ? refreshStatus === "refreshed"
+                          ? "current"
+                          : "stale"
+                        : "unavailable",
                 },
                 chatSummary: {
                   revision: chatSummary.current,
-                  refresh: chatSummary.current ? "stale" : "unavailable",
+                  refresh:
+                    refreshStatus === "fallback"
+                      ? "failed"
+                      : chatSummary.current
+                        ? refreshStatus === "refreshed"
+                          ? "current"
+                          : "stale"
+                        : "unavailable",
                 },
                 objective: thread.goal?.trim()
                   ? {
@@ -88,6 +102,5 @@ export const makeHandoffContextLoader = Effect.gen(function* () {
           });
           return packet;
         }),
-      )))
-      .pipe(protectArchive("HandoffContext.load"));
+      ).pipe(protectArchive("HandoffContext.load"))));
 });
