@@ -15,7 +15,7 @@ import {
   PendingClaudeCacheReview,
   ThreadNotes,
   ThreadGoal,
-  ThreadGoalEvidence,
+  CommandId,
   ThreadGoalEvidence,
   ThreadGoalAchievements,
   ThreadPinnedMessages,
@@ -101,6 +101,9 @@ export const ProjectionThread = Schema.Struct({
     Schema.withDecodingDefault(() => null),
   ),
   goalBlockedEvidence: Schema.optional(Schema.NullOr(ThreadGoalEvidence)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
+  goalRevisionId: Schema.optional(Schema.NullOr(CommandId)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
   goalAchievements: Schema.optional(Schema.NullOr(ThreadGoalAchievements)).pipe(

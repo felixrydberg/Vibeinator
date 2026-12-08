@@ -1071,7 +1071,8 @@ export const makeAgentGateway = Effect.gen(function* () {
           evidence: {
             type: "string",
             maxLength: 8000,
-            description: "Agent-reported evidence for achieved or blocked status.",
+            description:
+              "Agent-reported evidence for achieved or blocked status, or a progress report when no status flag is supplied.",
           },
         },
         required: [],
@@ -1091,6 +1092,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const achieved = args.achieved === true;
         const blocked = args.blocked === true;
         const evidence = readStringArg(args, "evidence")?.trim();
+        const progressReport = !achieved && !blocked && evidence !== undefined;
         if (achieved && blocked) {
           return yield* Effect.fail(
             new ToolInputError(`Arguments "achieved" and "blocked" are mutually exclusive.`),
@@ -1134,8 +1136,19 @@ export const makeAgentGateway = Effect.gen(function* () {
             commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:goal`),
             threadId: target.id,
             ...(achieved ? { goalAchieved: true } : blocked ? { goalBlocked: true } : { goal }),
-            ...(evidence !== undefined ? { goalEvidence: evidence } : {}),
-            ...(achieved ? { expectedGoalStartedAt: target.goalStartedAt } : {}),
+            ...(achieved || blocked
+              ? evidence !== undefined
+                ? { goalEvidence: evidence }
+                : {}
+              : progressReport
+                ? { goalProgressEvidence: evidence }
+                : {}),
+            ...(achieved
+              ? {
+                  expectedGoalStartedAt: target.goalStartedAt,
+                  expectedGoalRevisionId: target.goalRevisionId,
+                }
+              : {}),
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
         return mcpToolResultJson(
@@ -1143,7 +1156,9 @@ export const makeAgentGateway = Effect.gen(function* () {
             ? { threadId: target.id, goal: null, achieved: true }
             : blocked
               ? { threadId: target.id, goal: target.goal, blocked: true, paused: true }
-              : { threadId: target.id, goal: goal || null },
+              : progressReport
+                ? { threadId: target.id, goal: target.goal, progressReported: true }
+                : { threadId: target.id, goal: goal || null },
         );
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };

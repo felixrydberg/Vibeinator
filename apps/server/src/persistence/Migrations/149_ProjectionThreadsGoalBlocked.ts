@@ -10,4 +10,7 @@ export default Effect.gen(function* () {
   if (!(yield* columnExists(sql, "projection_threads", "goal_blocked_evidence"))) {
     yield* sql`ALTER TABLE projection_threads ADD COLUMN goal_blocked_evidence TEXT`;
   }
+  if (!(yield* columnExists(sql, "projection_threads", "goal_revision_id"))) {
+    yield* sql`ALTER TABLE projection_threads ADD COLUMN goal_revision_id TEXT`;
+  }
 });

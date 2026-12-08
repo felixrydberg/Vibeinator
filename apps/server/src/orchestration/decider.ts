@@ -499,6 +499,12 @@ function resolveThreadGoalPatch(
   goalPausedAt?: string | null;
   goalBlockedAt?: string | null;
   goalBlockedEvidence?: string | null;
+  goalProgressEvidence?: {
+    readonly evidence: string;
+    readonly turnId: TurnId | null;
+    readonly reportedAt: string;
+  };
+  goalRevisionId?: CommandId | null;
   goalAchievements?: readonly ThreadGoalAchievement[];
 } {
   const activeGoal = (currentThread.goal ?? "").trim();
@@ -518,12 +524,12 @@ function resolveThreadGoalPatch(
       elapsedMs,
       turnId: currentThread.latestTurn?.turnId ?? null,
       ...(command.goalEvidence !== undefined ? { evidence: command.goalEvidence } : {}),
-      ...(command.goalEvidence !== undefined ? { evidence: command.goalEvidence } : {}),
     };
     return {
       goal: "",
       goalStartedAt: null,
       goalPausedAt: null,
+      goalRevisionId: null,
       goalAchievements: [...(currentThread.goalAchievements ?? []), achievement].slice(
         -THREAD_GOAL_ACHIEVEMENTS_MAX_COUNT,
       ),
@@ -537,10 +543,16 @@ function resolveThreadGoalPatch(
         goalPausedAt: null,
         goalBlockedAt: null,
         goalBlockedEvidence: null,
+        goalRevisionId: null,
       };
     }
     if (activeGoal.length > 0) {
-      return { goal: command.goal, goalBlockedAt: null, goalBlockedEvidence: null };
+      return {
+        goal: command.goal,
+        goalBlockedAt: null,
+        goalBlockedEvidence: null,
+        goalRevisionId: command.commandId,
+      };
     }
     return {
       goal: command.goal,
@@ -548,6 +560,17 @@ function resolveThreadGoalPatch(
       goalPausedAt: null,
       goalBlockedAt: null,
       goalBlockedEvidence: null,
+      goalRevisionId: command.commandId,
+    };
+  }
+  if (command.goalProgressEvidence !== undefined) {
+    if (activeGoal.length === 0 || !command.goalProgressEvidence.trim()) return {};
+    return {
+      goalProgressEvidence: {
+        evidence: command.goalProgressEvidence,
+        turnId: currentThread.latestTurn?.turnId ?? null,
+        reportedAt: occurredAt,
+      },
     };
   }
   if (command.goalBlocked === true) {
@@ -1980,6 +2003,15 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
           detail: "Goal completion or blocked status requires agent-reported evidence.",
+        });
+      }
+      if (
+        command.expectedGoalRevisionId !== undefined &&
+        command.expectedGoalRevisionId !== (thread.goalRevisionId ?? null)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Goal revision changed before completion.",
         });
       }
       const goalPatch = resolveThreadGoalPatch(command, thread, occurredAt);

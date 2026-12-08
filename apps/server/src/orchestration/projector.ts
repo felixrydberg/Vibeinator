@@ -831,6 +831,9 @@ export function projectEvent(
               ...(payload.goalBlockedEvidence !== undefined
                 ? { goalBlockedEvidence: payload.goalBlockedEvidence }
                 : {}),
+              ...(payload.goalRevisionId !== undefined
+                ? { goalRevisionId: payload.goalRevisionId }
+                : {}),
               ...(payload.goalAchievements !== undefined
                 ? { goalAchievements: payload.goalAchievements }
                 : {}),

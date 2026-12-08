@@ -92,6 +92,9 @@ async function decideGoalUpdate(
     goalPaused?: boolean;
     goalAchieved?: boolean;
     goalEvidence?: string;
+    evidence?: string;
+    goalProgressEvidence?: string;
+    expectedGoalRevisionId?: string;
   },
 ) {
   const result = await Effect.runPromise(
@@ -103,11 +106,17 @@ async function decideGoalUpdate(
         ...(input.goal !== undefined ? { goal: input.goal } : {}),
         ...(input.goalPaused !== undefined ? { goalPaused: input.goalPaused } : {}),
         ...(input.goalAchieved !== undefined ? { goalAchieved: input.goalAchieved } : {}),
-        ...(input.goalEvidence !== undefined
-          ? { goalEvidence: input.goalEvidence }
-          : input.goalAchieved
-            ? { goalEvidence: "verified completion" }
-            : {}),
+        ...((input.goalEvidence ??
+          input.evidence ??
+          (input.goalAchieved ? "test evidence" : undefined)) !== undefined
+          ? { goalEvidence: input.goalEvidence ?? input.evidence ?? "test evidence" }
+          : {}),
+        ...(input.goalProgressEvidence !== undefined
+          ? { goalProgressEvidence: input.goalProgressEvidence }
+          : {}),
+        ...(input.expectedGoalRevisionId !== undefined
+          ? { expectedGoalRevisionId: CommandId.makeUnsafe(input.expectedGoalRevisionId) }
+          : {}),
       },
       readModel,
     }),
@@ -201,7 +210,6 @@ describe("decider thread goal timing", () => {
     const setEvent = await decideGoalUpdate(readModel, {
       commandId: "cmd-goal-set",
       goal: "Ship the feature",
-      evidence: "verified completion",
     });
     expect(setEvent.payload.goalStartedAt).toBe(setEvent.occurredAt);
     expect(setEvent.payload.goalPausedAt).toBeNull();
@@ -379,7 +387,6 @@ describe("decider thread goal timing", () => {
     const setEvent = await decideGoalUpdate(readModel, {
       commandId: "cmd-goal-set",
       goal: "Ship the feature",
-      evidence: "verified completion",
     });
     readModel = await applyEvent(readModel, setEvent, 3);
 
@@ -394,10 +401,10 @@ describe("decider thread goal timing", () => {
     expect(achievements).toHaveLength(1);
     expect(achievements?.[0]).toEqual({
       goal: "Ship the feature",
-      evidence: "verified completion",
       achievedAt: achieveEvent.occurredAt,
       elapsedMs: Date.parse(achieveEvent.occurredAt) - Date.parse(setEvent.occurredAt),
       turnId: null,
+      evidence: "test evidence",
     });
 
     readModel = await applyEvent(readModel, achieveEvent, 4);
@@ -589,5 +596,50 @@ describe("decider thread goal timing", () => {
         }),
       ),
     ).rejects.toThrow(/active coding turn/);
+  });
+
+  it("rejects stale completion after same-text goal replacement", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const started = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-start",
+      goal: "Ship it",
+    });
+    const firstRevision = started.payload.goalRevisionId;
+    expect(firstRevision).toBe("cmd-goal-start");
+    readModel = await applyEvent(readModel, started, 3);
+    const refreshed = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-refresh",
+      goal: "Ship it",
+    });
+    expect(refreshed.payload.goalRevisionId).toBe("cmd-goal-refresh");
+    readModel = await applyEvent(readModel, refreshed, 4);
+    await expect(
+      decideGoalUpdate(readModel, {
+        commandId: "cmd-goal-stale",
+        goalAchieved: true,
+        goalEvidence: "done",
+        expectedGoalRevisionId: firstRevision as string,
+      }),
+    ).rejects.toThrow("Goal revision changed");
+  });
+
+  it("records event-only progress evidence without changing the goal", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const started = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-progress-start",
+      goal: "Ship it",
+    });
+    readModel = await applyEvent(readModel, started, 3);
+    const event = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-progress",
+      goalProgressEvidence: "changed files and tests now pass",
+    });
+    expect(event.payload.goal).toBeUndefined();
+    expect(event.payload.goalProgressEvidence).toMatchObject({
+      evidence: "changed files and tests now pass",
+      turnId: null,
+    });
   });
 });
