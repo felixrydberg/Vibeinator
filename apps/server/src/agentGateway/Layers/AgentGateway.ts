@@ -1115,7 +1115,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             type: "thread.meta.update",
             commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:goal`),
             threadId: target.id,
-            ...(achieved ? { goalAchieved: true } : blocked ? { goalPaused: true } : { goal }),
+            ...(achieved ? { goalAchieved: true } : blocked ? { goalBlocked: true } : { goal }),
             ...(evidence !== undefined ? { goalEvidence: evidence } : {}),
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));

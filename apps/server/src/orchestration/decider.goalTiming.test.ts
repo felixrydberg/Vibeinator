@@ -91,6 +91,7 @@ async function decideGoalUpdate(
     goal?: string;
     goalPaused?: boolean;
     goalAchieved?: boolean;
+    goalEvidence?: string;
   },
 ) {
   const result = await Effect.runPromise(
@@ -102,6 +103,11 @@ async function decideGoalUpdate(
         ...(input.goal !== undefined ? { goal: input.goal } : {}),
         ...(input.goalPaused !== undefined ? { goalPaused: input.goalPaused } : {}),
         ...(input.goalAchieved !== undefined ? { goalAchieved: input.goalAchieved } : {}),
+        ...(input.goalEvidence !== undefined
+          ? { goalEvidence: input.goalEvidence }
+          : input.goalAchieved
+            ? { goalEvidence: "verified completion" }
+            : {}),
       },
       readModel,
     }),
@@ -195,6 +201,7 @@ describe("decider thread goal timing", () => {
     const setEvent = await decideGoalUpdate(readModel, {
       commandId: "cmd-goal-set",
       goal: "Ship the feature",
+      evidence: "verified completion",
     });
     expect(setEvent.payload.goalStartedAt).toBe(setEvent.occurredAt);
     expect(setEvent.payload.goalPausedAt).toBeNull();
@@ -330,6 +337,7 @@ describe("decider thread goal timing", () => {
     const setEvent = await decideGoalUpdate(readModel, {
       commandId: "cmd-goal-set",
       goal: "Ship the feature",
+      evidence: "verified completion",
     });
     readModel = await applyEvent(readModel, setEvent, 3);
 
@@ -344,6 +352,7 @@ describe("decider thread goal timing", () => {
     expect(achievements).toHaveLength(1);
     expect(achievements?.[0]).toEqual({
       goal: "Ship the feature",
+      evidence: "verified completion",
       achievedAt: achieveEvent.occurredAt,
       elapsedMs: Date.parse(achieveEvent.occurredAt) - Date.parse(setEvent.occurredAt),
       turnId: null,

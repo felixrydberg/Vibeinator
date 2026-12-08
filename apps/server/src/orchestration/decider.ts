@@ -497,6 +497,8 @@ function resolveThreadGoalPatch(
   goal?: string;
   goalStartedAt?: string | null;
   goalPausedAt?: string | null;
+  goalBlockedAt?: string | null;
+  goalBlockedEvidence?: string | null;
   goalAchievements?: readonly ThreadGoalAchievement[];
 } {
   const activeGoal = (currentThread.goal ?? "").trim();
@@ -516,6 +518,7 @@ function resolveThreadGoalPatch(
       elapsedMs,
       turnId: currentThread.latestTurn?.turnId ?? null,
       ...(command.goalEvidence !== undefined ? { evidence: command.goalEvidence } : {}),
+      ...(command.goalEvidence !== undefined ? { evidence: command.goalEvidence } : {}),
     };
     return {
       goal: "",
@@ -534,6 +537,14 @@ function resolveThreadGoalPatch(
       return { goal: command.goal };
     }
     return { goal: command.goal, goalStartedAt: occurredAt, goalPausedAt: null };
+  }
+  if (command.goalBlocked === true) {
+    if (activeGoal.length === 0 || !command.goalEvidence?.trim()) return {};
+    return {
+      goalPausedAt: occurredAt,
+      goalBlockedAt: occurredAt,
+      goalBlockedEvidence: command.goalEvidence,
+    };
   }
   if (command.goalPaused === undefined || activeGoal.length === 0) {
     return {};
@@ -1933,6 +1944,12 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         });
       }
       const occurredAt = nowIso();
+      if (command.goalAchieved === true && !command.goalEvidence?.trim()) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "Goal completion requires agent-reported evidence.",
+        });
+      }
       const goalPatch = resolveThreadGoalPatch(command, thread, occurredAt);
       // Recheck admission inside the serialized command: stale clients may now
       // be editing an existing goal or a thread that has already started work.
@@ -2218,11 +2235,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       const targetProject = readModel.projects.find(
         (project) => project.id === targetThread.projectId,
       );
-      if (
-        targetProject &&
-        targetThread.parentThreadId === null &&
-        (command.dispatchMode ?? "queue") !== "steer"
-      ) {
+      if (targetProject && targetThread.parentThreadId === null) {
         const holder = activeProjectCodingTurn({
           readModel,
           projectId: targetProject.id,

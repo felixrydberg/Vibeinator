@@ -825,6 +825,12 @@ export function projectEvent(
                 ? { goalStartedAt: payload.goalStartedAt }
                 : {}),
               ...(payload.goalPausedAt !== undefined ? { goalPausedAt: payload.goalPausedAt } : {}),
+              ...(payload.goalBlockedAt !== undefined
+                ? { goalBlockedAt: payload.goalBlockedAt }
+                : {}),
+              ...(payload.goalBlockedEvidence !== undefined
+                ? { goalBlockedEvidence: payload.goalBlockedEvidence }
+                : {}),
               ...(payload.goalAchievements !== undefined
                 ? { goalAchievements: payload.goalAchievements }
                 : {}),

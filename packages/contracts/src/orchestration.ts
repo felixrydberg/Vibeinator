@@ -999,6 +999,8 @@ export type ThreadGoalContinuationTrigger = typeof ThreadGoalContinuationTrigger
 export const ThreadGoalTimingFields = {
   goalStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   goalPausedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedEvidence: Schema.optional(Schema.NullOr(ThreadGoalEvidence)),
 };
 /**
  * A completed goal, recorded when the decider processes a `goalAchieved` intent.
@@ -1616,6 +1618,7 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   goalStartBehavior: Schema.optional(ThreadGoalStartBehavior),
   // Desired paused state; the decider stamps the authoritative goal timestamps.
   goalPaused: Schema.optional(Schema.Boolean),
+  goalBlocked: Schema.optional(Schema.Boolean),
   // Marks the active goal accomplished: the decider records a ThreadGoalAchievement
   // (with pause-adjusted elapsed time) and clears the goal in the same event.
   goalAchieved: Schema.optional(Schema.Boolean),
@@ -2466,6 +2469,8 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   goalStartBehavior: Schema.optional(ThreadGoalStartBehavior),
   goalStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   goalPausedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedEvidence: Schema.optional(Schema.NullOr(ThreadGoalEvidence)),
   goalAchievements: Schema.optional(ThreadGoalAchievements),
   providerHandoff: Schema.optional(ThreadProviderHandoff),
   updatedAt: IsoDateTime,
