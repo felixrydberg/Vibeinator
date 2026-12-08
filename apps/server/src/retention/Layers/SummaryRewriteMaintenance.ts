@@ -108,7 +108,7 @@ const make = Effect.gen(function* () {
       if (candidates.length === 0) {
         claimedWork = null;
         yield* release(work);
-        return true;
+        return "skipped" as const;
       }
       const candidateIds = candidates.map((candidate) => candidate.candidateId);
       const sourceRows = yield* sql<{ candidateId: string; text: string }>`
@@ -133,7 +133,7 @@ const make = Effect.gen(function* () {
       if (enriched.length === 0) {
         claimedWork = null;
         yield* release(work, "Pending candidates have no immutable source sections");
-        return true;
+        return "skipped" as const;
       }
       const pendingCountRows = yield* sql<{ count: number }>`
       SELECT COUNT(*) AS count FROM summary_candidates
@@ -142,7 +142,7 @@ const make = Effect.gen(function* () {
       if (!work.modelSelectionJson) {
         claimedWork = null;
         yield* release(work, "No coding-turn model selection available");
-        return true;
+        return "skipped" as const;
       }
       const selection = Schema.decodeUnknownSync(ModelSelection)(
         JSON.parse(work.modelSelectionJson),
@@ -150,7 +150,7 @@ const make = Effect.gen(function* () {
       if (!hasToolsOffTextGenerationProvider(selection.provider)) {
         claimedWork = null;
         yield* release(work, `Unsupported summary rewrite provider: ${selection.provider}`);
-        return true;
+        return "skipped" as const;
       }
       const generated = yield* rewrite.rewrite({
         current: snapshot.current,
@@ -163,10 +163,10 @@ const make = Effect.gen(function* () {
       if (consumedCandidateIds.length === 0 || consumedCandidateIds.length < enriched.length) {
         claimedWork = null;
         yield* release(work, "Provider did not cite the complete rewrite batch");
-        return true;
+        return "skipped" as const;
       }
       const processedThrough = { orchestrationSequence: work.through, captureSequence: 0 };
-      yield* sql.withTransaction(
+    const didCommit = yield* sql.withTransaction(
         Effect.gen(function* () {
           const fresh = yield* sql<{
             epoch: number;
@@ -182,7 +182,7 @@ const make = Effect.gen(function* () {
             fresh[0].headId !== work.headId ||
             fresh[0].claimedAt !== work.claimToken
           )
-            return;
+            return false;
           yield* store.commit({
             scope,
             expectedEpoch: work.epoch,
@@ -203,10 +203,11 @@ const make = Effect.gen(function* () {
             : processedThrough.orchestrationSequence;
           yield* sql`UPDATE summary_rewrite_maintenance SET completed_turn_cursor = ${cadenceCursor}, claimed_at = NULL,
           retry_after = NULL, last_error = NULL WHERE scope_key = ${work.key} AND claimed_at = ${work.claimToken}`;
+          return true;
         }),
       );
       claimedWork = null;
-      return true;
+      return didCommit ? ("committed" as const) : ("skipped" as const);
     }).pipe(
       Effect.catchCause((cause) => {
         const work = claimedWork;
@@ -222,7 +223,7 @@ const make = Effect.gen(function* () {
 
   const drain = lock.withPermit(
     Effect.gen(function* () {
-      while (yield* drainOne()) yield* Effect.yieldNow;
+      while ((yield* drainOne()) !== false) yield* Effect.yieldNow;
     }),
   );
   const start = Effect.forkScoped(
@@ -241,8 +242,12 @@ const make = Effect.gen(function* () {
     lock
       .withPermit(
         Effect.gen(function* () {
-          const didWork = yield* drainOne(scope, true);
-          return didWork ? ("refreshed" as const) : ("unchanged" as const);
+        const result = yield* drainOne(scope, true);
+        return result === "committed"
+          ? ("refreshed" as const)
+          : result === "skipped"
+            ? ("fallback" as const)
+            : ("unchanged" as const);
         }).pipe(Effect.catch(() => Effect.succeed("fallback" as const))),
       )
       .pipe(
