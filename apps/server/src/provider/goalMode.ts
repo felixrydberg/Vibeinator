@@ -18,8 +18,9 @@ function escapeXmlText(value: string): string {
 export function activeThreadGoal(thread: {
   readonly goal?: string | undefined;
   readonly goalPausedAt?: string | null | undefined;
+  readonly goalBlockedAt?: string | null | undefined;
 }): string | undefined {
-  return thread.goalPausedAt == null ? thread.goal : undefined;
+  return thread.goalPausedAt == null && thread.goalBlockedAt == null ? thread.goal : undefined;
 }
 
 function buildProviderGoalPrompt(goal: string | undefined): string | null {

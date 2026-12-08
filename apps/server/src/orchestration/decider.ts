@@ -743,6 +743,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
               usageLimitRecovery: null,
               ...(recovery.goalPausedAt !== undefined &&
               thread.goalPausedAt == null &&
+              thread.goalBlockedAt == null &&
               thread.goal?.trim()
                 ? { goalPausedAt: nowIso() }
                 : {}),
@@ -765,6 +766,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
                 thread.session?.activeTurnId ?? thread.latestTurn?.turnId ?? null,
               ...(thread.usageLimitRecovery?.goalPausedAt !== undefined &&
               thread.goalPausedAt == null &&
+              thread.goalBlockedAt == null &&
               thread.goal?.trim()
                 ? { goalPausedAt: nowIso() }
                 : {}),
@@ -2235,7 +2237,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       const targetProject = readModel.projects.find(
         (project) => project.id === targetThread.projectId,
       );
-      if (targetProject && targetThread.parentThreadId === null) {
+      if (targetProject) {
         const holder = activeProjectCodingTurn({
           readModel,
           projectId: targetProject.id,
@@ -3592,7 +3594,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommandW
         usageLimitRecoverySource: null,
         usageLimitRecoveryCancelledAt: nowIso(),
         usageLimitRecoveryCancelledTurnId: recovery.resumedTurnId ?? recovery.turnId,
-        ...(thread.goal?.trim() && thread.goalPausedAt == null ? { goalPausedAt: nowIso() } : {}),
+        ...(thread.goal?.trim() && thread.goalPausedAt == null && thread.goalBlockedAt == null
+          ? { goalPausedAt: nowIso() }
+          : {}),
       });
       if (recovery.state !== "resuming" || recovery.resumedTurnId === undefined) return cancel;
       const stop = yield* decideCommand({

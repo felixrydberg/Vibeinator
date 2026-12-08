@@ -800,6 +800,7 @@ function canContinueGoalPursuit(
     thread.interactionMode !== "plan" &&
     Boolean(activeThreadGoal(thread)?.trim()) &&
     thread.goalPausedAt == null &&
+    thread.goalBlockedAt == null &&
     thread.usageLimitRecovery == null &&
     (thread.goalStartedAt ?? null) === goalStartedAt
   );
@@ -8742,7 +8743,8 @@ const make = Effect.gen(function* () {
             !isExpiredSidechat(thread) &&
             thread.parentThreadId == null &&
             activeThreadGoal(thread)?.trim() &&
-            thread.goalPausedAt == null
+            thread.goalPausedAt == null &&
+            thread.goalBlockedAt == null
           ) {
             yield* orchestrationEngine.dispatch({
               type: "thread.goal.continue",
@@ -10974,7 +10976,8 @@ const make = Effect.gen(function* () {
           !isExpiredSidechat(thread) &&
           thread.parentThreadId == null &&
           Boolean(activeThreadGoal(thread)?.trim()) &&
-          thread.goalPausedAt == null,
+          thread.goalPausedAt == null &&
+          thread.goalBlockedAt == null,
       ),
       (thread) =>
         orchestrationEngine.dispatch({
