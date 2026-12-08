@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { Effect, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { OrchestrationEvent, DurableSummaryRevision, type DecisionResult } from "@synara/contracts";
+import {
+  OrchestrationEvent,
+  DurableSummaryRevision,
+  ProjectId,
+  ThreadId,
+  type DecisionResult,
+} from "@synara/contracts";
 import { DecisionEngine } from "../../decisionEngine/Services/DecisionEngine.ts";
 import * as NodeSqliteClient from "../../persistence/NodeSqliteClient.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
@@ -18,6 +24,7 @@ import { SummaryRewriteMaintenance } from "../Services/SummaryRewriteMaintenance
 import { RetentionClassificationLive } from "./RetentionClassification.ts";
 import { RetentionClassification } from "../Services/RetentionClassification.ts";
 import { SummaryRewriteMaintenanceLive } from "./SummaryRewriteMaintenance.ts";
+import { TextGenerationError } from "../../git/Errors.ts";
 
 const time = "2026-11-10T12:00:00.000Z";
 const fallback: DecisionResult = {
@@ -249,6 +256,89 @@ describe("summary rewrite maintenance", () => {
       yield* seedFiveTurns;
       yield* (yield* RetentionClassification).drain;
       yield* (yield* SummaryRewriteMaintenance).drain;
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(0);
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(10);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+
+  it("forces only the requested chat scope despite the cadence gate", async () => {
+    const scopes: string[] = [];
+    const rewrite = {
+      rewrite: (input: SummaryRewriteRequest) => {
+        scopes.push(input.candidates[0]?.scope.kind ?? "unknown");
+        return Effect.succeed({
+          text: "forced chat summary",
+          sources: input.candidates.flatMap((candidate) => candidate.sources),
+          candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+        });
+      },
+    } satisfies SummaryRewriteShape;
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      yield* (yield* RetentionClassification).drain;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE summary_rewrite_maintenance SET completed_turn_cursor = 999`;
+      const result = yield* (yield* SummaryRewriteMaintenance).refresh({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      expect(result).toBe("refreshed");
+      expect(scopes).toEqual(["chat"]);
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(1);
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(5);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+
+  it("returns fallback and preserves pending state when forced refresh fails", async () => {
+    const rewrite = {
+      rewrite: () =>
+        Effect.fail(
+          new TextGenerationError({ operation: "rewriteSummary", detail: "provider unavailable" }),
+        ),
+    } satisfies SummaryRewriteShape;
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      yield* (yield* RetentionClassification).drain;
+      const result = yield* (yield* SummaryRewriteMaintenance).refresh({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      expect(result).toBe("fallback");
       const sql = yield* SqlClient.SqlClient;
       expect(
         (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,

@@ -1931,6 +1931,16 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           });
         }
       }
+      if (
+        command.goalAchieved === true &&
+        command.expectedGoalStartedAt !== undefined &&
+        command.expectedGoalStartedAt !== thread.goalStartedAt
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' goal changed before completion.`,
+        });
+      }
       const project = readModel.projects.find((candidate) => candidate.id === thread.projectId);
       // Provider-native threads: see thread.create — the selection mirrors the
       // provider's own subagent, so the Auto-mode capability check doesn't apply.
