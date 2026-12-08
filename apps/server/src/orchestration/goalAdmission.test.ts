@@ -57,7 +57,7 @@ describe("project coding admission", () => {
     } as never;
     expect(
       activeProjectCodingTurn({ readModel, projectId, excludeThreadId: threadId }),
-    ).toBeUndefined();
+    )?.id).toBe(otherThreadId);
   });
 
   it("explains the authoritative holder", () => {
