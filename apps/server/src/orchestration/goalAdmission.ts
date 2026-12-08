@@ -21,8 +21,6 @@ export function activeProjectCodingTurn(input: {
     (thread) =>
       thread.id !== input.excludeThreadId &&
       thread.projectId === input.projectId &&
-      thread.parentThreadId === null &&
-      thread.messages?.at(-1)?.dispatchOrigin !== "automation" &&
       threadHasInFlightTurn(thread),
   );
 }
