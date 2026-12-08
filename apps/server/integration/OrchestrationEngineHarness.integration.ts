@@ -81,6 +81,7 @@ import {
   type TestProviderAdapterHarness,
 } from "./TestProviderAdapter.integration.ts";
 import { deriveServerPaths, ServerConfig } from "../src/config.ts";
+import { RetentionClassification } from "../src/retention/Services/RetentionClassification.ts";
 
 function runGit(cwd: string, args: ReadonlyArray<string>) {
   return execFileSync("git", args, {
@@ -372,6 +373,10 @@ export const makeOrchestrationIntegrationHarness = (
       start: Effect.void,
       drain: Effect.void,
     });
+    const retentionClassificationLayer = Layer.succeed(RetentionClassification, {
+      start: Effect.void,
+      drain: Effect.void,
+    });
     const orchestrationReactorLayer = OrchestrationReactorLive.pipe(
       Layer.provideMerge(runtimeIngestionLayer),
       Layer.provideMerge(providerCommandReactorLayer),
@@ -379,6 +384,7 @@ export const makeOrchestrationIntegrationHarness = (
       Layer.provideMerge(hubOutputReactorLayer),
       Layer.provideMerge(threadGitMetadataReactorLayer),
       Layer.provideMerge(sidechatExpiryReactorLayer),
+      Layer.provideMerge(retentionClassificationLayer),
     );
     const layer = makeProviderRuntimeReconcilerLive(options?.runtimeReconcilerOptions).pipe(
       Layer.provideMerge(orchestrationReactorLayer),
