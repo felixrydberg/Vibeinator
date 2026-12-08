@@ -441,6 +441,9 @@ export const makeOrchestrationIntegrationHarness = (
     yield* tryRuntimePromise("start OrchestrationReactor", () =>
       runtime.runPromise(reactor.start.pipe(Scope.provide(scope))),
     ).pipe(Effect.orDie);
+    yield* tryRuntimePromise("start ProviderCommandReactor", () =>
+      runtime.runPromise(reactor.startProviderCommands.pipe(Scope.provide(scope))),
+    ).pipe(Effect.orDie);
     const receiptHistory = yield* Ref.make<ReadonlyArray<OrchestrationRuntimeReceipt>>([]);
     yield* Stream.runForEach(runtimeReceiptBus.stream, (receipt) =>
       Ref.update(receiptHistory, (history) => [...history, receipt]).pipe(Effect.asVoid),
