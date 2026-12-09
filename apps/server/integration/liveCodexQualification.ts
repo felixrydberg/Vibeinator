@@ -28,8 +28,7 @@ if (process.env.VIBEINATOR_LIVE_CODEX !== "1") {
 }
 if (!process.env.CODEX_BINARY_PATH) throw new Error("CODEX_BINARY_PATH is required.");
 
-const approvalDecision =
-  process.env.VIBEINATOR_LIVE_APPROVAL === "accept" ? "acceptForSession" : "cancel";
+const approvalDecision = process.env.VIBEINATOR_LIVE_APPROVAL === "accept" ? "accept" : "cancel";
 const workspaceDir = mkdtempSync(join(tmpdir(), "vibe-live-codex-"));
 const disposableHome = mkdtempSync(join(tmpdir(), "vibe-live-codex-home-"));
 const previousVibeinatorHome = process.env.VIBEINATOR_HOME;
@@ -55,7 +54,7 @@ const classifyNativeMessage = (value: unknown): ReadonlyArray<string> => {
   const message = value.toLowerCase();
   const patterns: ReadonlyArray<readonly [string, RegExp]> = [
     ["sandbox-setup", /sandbox|windows.?sandbox/],
-    ["helper-missing", /not found|missing|runner|helper/],
+    ["helper-related-message", /not found|missing|runner|helper/],
     ["permission", /permission|access denied|unauthorized/],
     ["shell", /shell|command/],
   ];
@@ -206,6 +205,11 @@ try {
   }
   if (!approvalRequest) throw new Error("Timed out waiting for a typed approval request.");
   if (approvalRequest.approvalSafe !== true) {
+    await manager.respondToRequest(
+      approvalThreadId,
+      ApprovalRequestId.makeUnsafe(approvalRequest.requestId as string),
+      "cancel",
+    );
     throw new Error(
       `Refusing unexpected approval command: ${JSON.stringify({
         requestKind: approvalRequest.requestKind,
@@ -233,6 +237,16 @@ try {
     if (nextRequest) {
       const requestId = nextRequest.requestId as string;
       handledRequestIds.add(requestId);
+      if (nextRequest.approvalSafe !== true) {
+        await manager.respondToRequest(
+          approvalThreadId,
+          ApprovalRequestId.makeUnsafe(requestId),
+          "cancel",
+        );
+        throw new Error(
+          `Refusing unexpected follow-up approval request: ${JSON.stringify(nextRequest)}`,
+        );
+      }
       await manager.respondToRequest(
         approvalThreadId,
         ApprovalRequestId.makeUnsafe(requestId),
@@ -241,7 +255,7 @@ try {
       if (approvalDecision === "cancel") break;
     }
     if (
-      approvalDecision === "acceptForSession" &&
+      approvalDecision === "accept" &&
       existsSync(qualificationFile) &&
       readFileSync(qualificationFile, "utf8").trimEnd() === "LIVE_QUALIFIED"
     ) {
@@ -249,7 +263,7 @@ try {
     }
     await sleep(250);
   }
-  if (approvalDecision === "acceptForSession") {
+  if (approvalDecision === "accept") {
     if (
       !existsSync(qualificationFile) ||
       readFileSync(qualificationFile, "utf8").trimEnd() !== "LIVE_QUALIFIED"
@@ -284,12 +298,22 @@ try {
     }),
   );
 } finally {
-  await manager.stopAll();
-  const sessionsRemaining = manager.listSessions().length;
-  rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-  rmSync(disposableHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-  if (previousVibeinatorHome === undefined) delete process.env.VIBEINATOR_HOME;
-  else process.env.VIBEINATOR_HOME = previousVibeinatorHome;
+  let sessionsRemaining = manager.listSessions().length;
+  try {
+    await manager.stopAll();
+  } finally {
+    sessionsRemaining = manager.listSessions().length;
+    try {
+      rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+    } finally {
+      try {
+        rmSync(disposableHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+      } finally {
+        if (previousVibeinatorHome === undefined) delete process.env.VIBEINATOR_HOME;
+        else process.env.VIBEINATOR_HOME = previousVibeinatorHome;
+      }
+    }
+  }
   console.log(
     JSON.stringify({
       teardownSessionsRemaining: sessionsRemaining,
