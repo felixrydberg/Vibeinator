@@ -45,7 +45,7 @@ The unchanged upstream desktop suite reproduced 212 failures on this host, inclu
 
 The unchanged upstream shared/scripts suites reproduced the login-shell path assertion and ten remaining build-tool fixture failures. Two inherited macOS path assertions were fixed to use the host path separator. The upstream renderer timestamp/profile formatting subset reproduced the same six failures as the adopted subset; the adopted locale-gate tests now pass. A process-priority assertion failed under the broad concurrent load but passed in the smaller upstream run; it remains unqualified.
 
-`ProviderCommandReactor.test.ts` still reports the previously audited edit-replay snapshot timeout. The broad run also reported a `ProviderService` timeout before the later checkpoint stall. These require diagnosis in the VIB-001 qualification follow-up; no tests were silently skipped or changed to accept those failures.
+The initial broad run reported edit-replay and provider-service timeouts before the checkpoint stall. The December follow-up below resolves the scoped edit-replay deadline and missing retention-classifier services. Full workspace qualification remains open; no broad passing-suite claim is made.
 
 ## Windows qualification follow-up, 6–7 December 2026
 
@@ -53,7 +53,17 @@ The edit-replay fixture uses a real Git repository. On this host it retained the
 
 The provider integration harness now supplies the retention classifier with the decision engine offline. Its three provider-service tests passed. The Codex environment fixtures passed 54 tests, including a simulated Windows link-denial case. Fourteen shared login-shell tests passed.
 
-A fresh standalone Codex CLI conversation reached turn completion. Claude Code reported that its OAuth session had expired and could not refresh. A separate Codex application integration attempt in a disposable Vibeinator home produced SQLite initialization output and timed out before an assistant turn. Live application approvals, denials, interruption, and restart remain open for both providers. The broader Windows checkpoint harness stall also remains open.
+At this checkpoint a fresh standalone Codex CLI conversation reached turn completion, but Claude OAuth was expired and the application integration attempt timed out. These observations were superseded by the live checks below. The broad Windows suite remains unqualified.
+
+## Live provider qualification, 8 December 2026
+
+The opt-in production manager harness used an internally-created disposable home and workspace. It completed a benign streamed turn, resumed the same native thread using the returned cursor and verified continuation generation, captured a thread-scoped typed `command` approval request, and completed an explicit denial. The denial left the sentinel file absent. Manager teardown reported zero sessions and removed both disposable targets.
+
+An explicit approval attempt reached the typed request, but the native `commandExecution` item settled `failed` with exit code `-1`; the sentinel file was absent. The native turn still emitted `turn/completed`, so approval remains unqualified pending a Windows command-execution diagnosis. This is production manager/app-server evidence, not full Electron UI evidence. No auth, account, model, or personal conversation data was copied or recorded. Native Windows packaging remains blocked by a security-rejected optional cookie-import binary; the approved Windows feature exclusion is tracked in VIB-020.
+
+The diagnosis found the PATH-selected Codex installation lacks the command-runner and Windows-sandbox helper binaries. A bounded rerun against the separately installed complete package still produced `commandExecution` failure with exit code `-1`; sanitized native output classified it as `helper-missing`. The turn completed, but the sentinel was absent, so accepted command execution remains unqualified. The evidence identifies a host runtime failure but does not prove that every application approval path is correct. The reusable opt-in harnesses and ongoing durable handoff checks are delivered in [qualification PR #36](https://github.com/felixrydberg/Vibeinator/pull/36).
+
+The production Claude adapter and SDK completed streaming, explicit denial with the sentinel absent, explicit approval with the exact disposable sentinel contents, interruption, and resume with the same native session identity. These are native adapter checks, not a full Electron handoff or installer pass. The tools-disabled Claude summary-rewrite path also passed candidate/source validation in VIB-012. The Codex auxiliary summary launcher remains unavailable on Windows because descendant containment is not guaranteed.
 
 ## Review and delivery
 
