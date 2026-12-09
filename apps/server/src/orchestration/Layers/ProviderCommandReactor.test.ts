@@ -5206,10 +5206,21 @@ describe("ProviderCommandReactor", () => {
           const threadId = ThreadId.makeUnsafe("thread-during-compaction");
           await Effect.runPromise(
             harness.engine.dispatch({
+              type: "project.create",
+              commandId: CommandId.makeUnsafe("cmd-create-during-compaction-project"),
+              projectId: asProjectId("project-during-compaction"),
+              title: "Independent chat project",
+              workspaceRoot: "/tmp/provider-project-during-compaction",
+              defaultModelSelection: { provider: "codex", model: "gpt-5-codex" },
+              createdAt: new Date().toISOString(),
+            }),
+          );
+          await Effect.runPromise(
+            harness.engine.dispatch({
               type: "thread.create",
               commandId: CommandId.makeUnsafe("cmd-create-during-compaction"),
               threadId,
-              projectId: asProjectId("project-1"),
+              projectId: asProjectId("project-during-compaction"),
               title: "Independent chat",
               modelSelection: { provider: "codex", model: "gpt-5-codex" },
               interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -6273,10 +6284,21 @@ describe("ProviderCommandReactor", () => {
           const nextTurnId = asTurnId("next-native-compaction-turn");
           await Effect.runPromise(
             harness.engine.dispatch({
+              type: "project.create",
+              commandId: CommandId.makeUnsafe("cmd-next-cache-project"),
+              projectId: asProjectId("project-2"),
+              title: "Next recovered project",
+              workspaceRoot: "/tmp/provider-project-2",
+              defaultModelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
+              createdAt: now,
+            }),
+          );
+          await Effect.runPromise(
+            harness.engine.dispatch({
               type: "thread.create",
               commandId: CommandId.makeUnsafe("cmd-next-cache-thread"),
               threadId: nextThreadId,
-              projectId: asProjectId("project-1"),
+              projectId: asProjectId("project-2"),
               title: "Next recovered task",
               modelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
               interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -8451,10 +8473,21 @@ describe("ProviderCommandReactor", () => {
     const now = new Date().toISOString();
     await Effect.runPromise(
       harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.makeUnsafe("cmd-recovery-independent-project"),
+        projectId: asProjectId("project-recovery-independent"),
+        title: "Recovered independent project",
+        workspaceRoot: "/tmp/provider-project-recovery-independent",
+        defaultModelSelection: { provider: "codex", model: "gpt-5-codex" },
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
         type: "thread.create",
         commandId: CommandId.makeUnsafe("cmd-recovery-independent-create"),
         threadId: ThreadId.makeUnsafe("thread-recovery-independent"),
-        projectId: asProjectId("project-1"),
+        projectId: asProjectId("project-recovery-independent"),
         title: "Recovered independent thread",
         modelSelection: { provider: "codex", model: "gpt-5-codex" },
         interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -16277,12 +16310,24 @@ describe("ProviderCommandReactor", () => {
       ThreadId.makeUnsafe(`ack-independent-${index}`),
     );
     for (const [index, threadId] of independent.entries()) {
+      const projectId = asProjectId(`project-ack-independent-${index}`);
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.makeUnsafe(`ack-independent-project-${index}`),
+          projectId,
+          title: `Independent ${index}`,
+          workspaceRoot: `/tmp/provider-project-ack-independent-${index}`,
+          defaultModelSelection: { provider: "codex", model: "gpt-5-codex" },
+          createdAt: now,
+        }),
+      );
       await Effect.runPromise(
         harness.engine.dispatch({
           type: "thread.create",
           commandId: CommandId.makeUnsafe(`ack-independent-create-${index}`),
           threadId,
-          projectId: asProjectId("project-1"),
+          projectId,
           title: "Independent",
           modelSelection: { provider: "codex", model: "gpt-5-codex" },
           interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -17954,10 +17999,21 @@ describe("ProviderCommandReactor", () => {
     const other = ThreadId.makeUnsafe("gateway-other-thread");
     await Effect.runPromise(
       harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.makeUnsafe("gateway-other-project-create"),
+        projectId: asProjectId("project-gateway-other"),
+        title: "Other gateway project",
+        workspaceRoot: "/tmp/provider-project-gateway-other",
+        defaultModelSelection: { provider: "codex", model: "gpt-5-codex" },
+        createdAt,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
         type: "thread.create",
         commandId: CommandId.makeUnsafe("gateway-other-create"),
         threadId: other,
-        projectId: asProjectId("project-1"),
+        projectId: asProjectId("project-gateway-other"),
         title: "Other gateway child",
         modelSelection: { provider: "codex", model: "gpt-5-codex" },
         interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -29199,10 +29255,21 @@ describe("ProviderCommandReactor", () => {
         const now = new Date().toISOString();
         await Effect.runPromise(
           harness.engine.dispatch({
+            type: "project.create",
+            commandId: CommandId.makeUnsafe("cmd-create-cleanup-healthy-project"),
+            projectId: asProjectId("project-healthy-after-cleanup"),
+            title: "Healthy cleanup recovery project",
+            workspaceRoot: "/tmp/provider-project-healthy-after-cleanup",
+            defaultModelSelection: { provider: "codex", model: "gpt-5.4" },
+            createdAt: now,
+          }),
+        );
+        await Effect.runPromise(
+          harness.engine.dispatch({
             type: "thread.create",
             commandId: CommandId.makeUnsafe("cmd-create-cleanup-failure"),
             threadId,
-            projectId: asProjectId("project-1"),
+            projectId: asProjectId("project-healthy-after-cleanup"),
             title: "Healthy thread",
             modelSelection: { provider: "codex", model: "gpt-5.4" },
             runtimeMode: "approval-required",
@@ -29248,6 +29315,43 @@ describe("ProviderCommandReactor", () => {
       }
     },
   );
+
+  it("retires a deleted active provider session before releasing project admission", async () => {
+    const harness = await createHarness();
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const now = new Date().toISOString();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("cmd-seed-deleted-active-session"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: asTurnId("turn-deleted-active"),
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.makeUnsafe("cmd-delete-active-session"),
+        threadId,
+      }),
+    );
+    await waitFor(async () => {
+      const readModel = await Effect.runPromise(harness.engine.getReadModel());
+      return (
+        readModel.threads.find((thread) => thread.id === threadId)?.session?.status === "stopped"
+      );
+    });
+    expect(harness.stopRuntimeSession).toHaveBeenCalledWith({ threadId });
+  });
 
   it("serializes archive cleanup through the durable provider intent source", async () => {
     const harness = await createHarness();

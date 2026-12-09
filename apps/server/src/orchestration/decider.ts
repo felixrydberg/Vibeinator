@@ -3210,11 +3210,28 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
     }
 
     case "thread.session.set": {
-      const thread = yield* requireThread({
-        readModel,
-        command,
-        threadId: command.threadId,
-      });
+      const thread = readModel.threads.find((entry) => entry.id === command.threadId);
+      if (!thread) {
+        yield* requireThread({
+          readModel,
+          command,
+          threadId: command.threadId,
+        });
+        return yield* Effect.die("thread.session.set requireThread unexpectedly returned");
+      }
+      const deletedRetirement =
+        thread.deletedAt !== null &&
+        command.commandId.startsWith("server:") &&
+        command.session.status === "stopped" &&
+        command.expectedSessionStatus !== undefined &&
+        command.expectedSessionUpdatedAt !== undefined;
+      if (thread.deletedAt !== null && !deletedRetirement) {
+        yield* requireThread({
+          readModel,
+          command,
+          threadId: command.threadId,
+        });
+      }
       const sessionChanged =
         (command.expectedSessionStatus !== undefined &&
           thread.session?.status !== command.expectedSessionStatus) ||

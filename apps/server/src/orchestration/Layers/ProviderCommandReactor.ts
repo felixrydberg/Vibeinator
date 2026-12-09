@@ -7931,6 +7931,52 @@ const make = Effect.gen(function* () {
       processMessageEditResendRequestedWithoutLease(event),
     );
 
+  const stopDeletedThreadProviderSession = Effect.fnUntraced(function* (input: {
+    readonly thread: OrchestrationThread;
+    readonly createdAt: string;
+  }) {
+    const session = input.thread.session;
+    if (input.thread.parentThreadId !== null) {
+      yield* Effect.logWarning("provider command reactor deferred deleted child retirement", {
+        threadId: input.thread.id,
+        parentThreadId: input.thread.parentThreadId,
+      });
+      return false;
+    }
+    if (!session || session.status === "stopped") return true;
+    if (!providerService.stopRuntimeSession) {
+      yield* Effect.logWarning("provider command reactor cannot retire deleted thread session", {
+        threadId: input.thread.id,
+        detail: "stopRuntimeSession is unavailable",
+      });
+      return false;
+    }
+    const stopped = yield* runBoundedProviderCall({
+      label: "The deleted provider session stop",
+      timeout: PROVIDER_COMMAND_STOP_TIMEOUT,
+      call: providerService.stopRuntimeSession({ threadId: input.thread.id }),
+    });
+    if (stopped._tag !== "ok") {
+      yield* Effect.logWarning("provider command reactor could not retire deleted thread session", {
+        threadId: input.thread.id,
+        detail: stopped._tag === "timeout" ? stopped.detail : stopped.outcome.detail,
+      });
+      return false;
+    }
+    yield* setThreadSession({
+      threadId: input.thread.id,
+      session: {
+        ...session,
+        status: "stopped",
+        activeTurnId: null,
+        updatedAt: input.createdAt,
+      },
+      expectedSession: session,
+      createdAt: input.createdAt,
+    });
+    return true;
+  });
+
   const processThreadSessionStop = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId;
     readonly createdAt: string;
@@ -8641,6 +8687,20 @@ const make = Effect.gen(function* () {
             updatedAt: event.payload.deletedAt,
           });
           yield* clearThreadRuntimeCaches(event.payload.threadId);
+          const deletedThread = (yield* orchestrationEngine.getReadModel()).threads.find(
+            (thread) => thread.id === event.payload.threadId,
+          );
+          if (
+            deletedThread &&
+            !(yield* stopDeletedThreadProviderSession({
+              thread: deletedThread,
+              createdAt: event.payload.deletedAt,
+            }))
+          ) {
+            return yield* Effect.fail(
+              new Error(`Could not retire deleted provider session '${event.payload.threadId}'`),
+            );
+          }
           // Finish local cleanup before computer teardown, which can reject or
           // time out independently of the durable queue and runtime caches.
           if (Option.isSome(computerService))
