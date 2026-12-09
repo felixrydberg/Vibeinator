@@ -1291,7 +1291,7 @@ export function ProviderHandoffDetails(props: {
   projectId?: string | null | undefined;
   threadId?: string | null | undefined;
 }) {
-  const { t } = useTranslation();
+  const { t, formatLocale } = useTranslation();
 
   const { info, projectId: projectIdProp, threadId: threadIdProp } = props;
   const projectId = projectIdProp ?? null;
@@ -1328,7 +1328,10 @@ export function ProviderHandoffDetails(props: {
             <dd className="text-foreground/84">
               {contextPanels.data?.packet?.dispatchInput.input
                 ? t("chat:characters", {
-                    value0: contextPanels.data.packet.dispatchInput.input.length.toLocaleString(),
+                    value0:
+                      contextPanels.data.packet.dispatchInput.input.length.toLocaleString(
+                        formatLocale,
+                      ),
                   })
                 : t("chat:pending")}
             </dd>
