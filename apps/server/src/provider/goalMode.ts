@@ -18,8 +18,9 @@ function escapeXmlText(value: string): string {
 export function activeThreadGoal(thread: {
   readonly goal?: string | undefined;
   readonly goalPausedAt?: string | null | undefined;
+  readonly goalBlockedAt?: string | null | undefined;
 }): string | undefined {
-  return thread.goalPausedAt == null ? thread.goal : undefined;
+  return thread.goalPausedAt == null && thread.goalBlockedAt == null ? thread.goal : undefined;
 }
 
 function buildProviderGoalPrompt(goal: string | undefined): string | null {
@@ -61,7 +62,7 @@ export function buildGoalContinuationInput(): string {
 
 The goal persists across turns. Make concrete progress toward the full objective and do not redefine success around a smaller task that fits this turn.
 
-Before claiming completion, inspect the current state and verify every requirement against authoritative evidence. When the full objective is complete, call synara_set_thread_goal with achieved: true before ending the turn so Synara can stop the continuation loop and record the achievement.
+Before claiming completion, inspect the current state and verify every requirement against authoritative evidence. When the full objective is complete, call synara_set_thread_goal with achieved: true and concise evidence describing what was verified before ending the turn so Synara can stop the continuation loop and record the achievement.
 
-If the same external blocker prevents meaningful progress for three consecutive goal turns, call synara_set_thread_goal with blocked: true so Synara pauses the goal instead of looping. Do not mark the goal blocked merely because the work is difficult, incomplete, or would benefit from clarification.`;
+If the same external blocker prevents meaningful progress for three consecutive real coding goal turns, excluding turns spent waiting for approval or user input and excluding maintenance-only work, call synara_set_thread_goal with blocked: true and concise evidence describing the repeated blocker so Synara pauses the goal instead of looping. Do not mark the goal blocked merely because the work is difficult, incomplete, or would benefit from clarification.`;
 }

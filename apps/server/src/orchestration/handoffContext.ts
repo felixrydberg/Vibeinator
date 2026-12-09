@@ -115,7 +115,11 @@ export const makeHandoffContextLoader = Effect.gen(function* () {
                       ? {
                           revisionId: null,
                           text: thread.goal,
-                          status: thread.goalPausedAt ? "paused" : "active",
+                          status: thread.goalBlockedAt
+                            ? "blocked"
+                            : thread.goalPausedAt
+                              ? "paused"
+                              : "active",
                         }
                       : null,
                     recentMessages: messages.slice(-12).map((message) => ({

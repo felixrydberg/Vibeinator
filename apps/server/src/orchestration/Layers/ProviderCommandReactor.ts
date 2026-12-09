@@ -800,6 +800,7 @@ function canContinueGoalPursuit(
     thread.interactionMode !== "plan" &&
     Boolean(activeThreadGoal(thread)?.trim()) &&
     thread.goalPausedAt == null &&
+    thread.goalBlockedAt == null &&
     thread.usageLimitRecovery == null &&
     (thread.goalStartedAt ?? null) === goalStartedAt
   );
@@ -6260,10 +6261,16 @@ const make = Effect.gen(function* () {
 
   const drainQueuedTurnsForSession = Effect.fnUntraced(function* (threadId: ThreadId) {
     const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    const sessionOwner = yield* resolveThreadShell(sessionThreadId);
     const queuedThreadIds = new Set<ThreadId>([threadId]);
     for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
       if (restoredQueuedThreads.has(queuedThreadId)) continue;
       const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const queuedShell = yield* resolveThreadShell(queuedThread);
+      if (queuedShell?.projectId === sessionOwner?.projectId) {
+        queuedThreadIds.add(queuedThread);
+        continue;
+      }
       const providerThread = yield* resolveProviderSessionThread(queuedThread);
       const queuedSessionThreadId = providerThread?.id ?? queuedThread;
       if (queuedSessionThreadId === sessionThreadId) {
@@ -6277,12 +6284,18 @@ const make = Effect.gen(function* () {
 
   const hasPendingQueuedTurnForSession = Effect.fnUntraced(function* (threadId: ThreadId) {
     const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    const sessionOwner = yield* resolveThreadShell(sessionThreadId);
+    const sessionProjectId = sessionOwner?.projectId;
     if (pendingQueuedDispatchBySessionThread.has(sessionThreadId)) {
       return true;
     }
     for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
       if (restoredQueuedThreads.has(queuedThreadId)) continue;
       const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const queuedShell = yield* resolveThreadShell(queuedThread);
+      if (sessionProjectId !== undefined && queuedShell?.projectId === sessionProjectId) {
+        return true;
+      }
       const providerThread = yield* resolveProviderSessionThread(queuedThread);
       if ((providerThread?.id ?? queuedThread) === sessionThreadId) {
         return true;
@@ -7918,6 +7931,52 @@ const make = Effect.gen(function* () {
       processMessageEditResendRequestedWithoutLease(event),
     );
 
+  const stopDeletedThreadProviderSession = Effect.fnUntraced(function* (input: {
+    readonly thread: OrchestrationThread;
+    readonly createdAt: string;
+  }) {
+    const session = input.thread.session;
+    if (input.thread.parentThreadId !== null) {
+      yield* Effect.logWarning("provider command reactor deferred deleted child retirement", {
+        threadId: input.thread.id,
+        parentThreadId: input.thread.parentThreadId,
+      });
+      return false;
+    }
+    if (!session || session.status === "stopped") return true;
+    if (!providerService.stopRuntimeSession) {
+      yield* Effect.logWarning("provider command reactor cannot retire deleted thread session", {
+        threadId: input.thread.id,
+        detail: "stopRuntimeSession is unavailable",
+      });
+      return false;
+    }
+    const stopped = yield* runBoundedProviderCall({
+      label: "The deleted provider session stop",
+      timeout: PROVIDER_COMMAND_STOP_TIMEOUT,
+      call: providerService.stopRuntimeSession({ threadId: input.thread.id }),
+    });
+    if (stopped._tag !== "ok") {
+      yield* Effect.logWarning("provider command reactor could not retire deleted thread session", {
+        threadId: input.thread.id,
+        detail: stopped._tag === "timeout" ? stopped.detail : stopped.outcome.detail,
+      });
+      return false;
+    }
+    yield* setThreadSession({
+      threadId: input.thread.id,
+      session: {
+        ...session,
+        status: "stopped",
+        activeTurnId: null,
+        updatedAt: input.createdAt,
+      },
+      expectedSession: session,
+      createdAt: input.createdAt,
+    });
+    return true;
+  });
+
   const processThreadSessionStop = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId;
     readonly createdAt: string;
@@ -8628,6 +8687,20 @@ const make = Effect.gen(function* () {
             updatedAt: event.payload.deletedAt,
           });
           yield* clearThreadRuntimeCaches(event.payload.threadId);
+          const deletedThread = (yield* orchestrationEngine.getReadModel()).threads.find(
+            (thread) => thread.id === event.payload.threadId,
+          );
+          if (
+            deletedThread &&
+            !(yield* stopDeletedThreadProviderSession({
+              thread: deletedThread,
+              createdAt: event.payload.deletedAt,
+            }))
+          ) {
+            return yield* Effect.fail(
+              new Error(`Could not retire deleted provider session '${event.payload.threadId}'`),
+            );
+          }
           // Finish local cleanup before computer teardown, which can reject or
           // time out independently of the durable queue and runtime caches.
           if (Option.isSome(computerService))
@@ -8742,7 +8815,8 @@ const make = Effect.gen(function* () {
             !isExpiredSidechat(thread) &&
             thread.parentThreadId == null &&
             activeThreadGoal(thread)?.trim() &&
-            thread.goalPausedAt == null
+            thread.goalPausedAt == null &&
+            thread.goalBlockedAt == null
           ) {
             yield* orchestrationEngine.dispatch({
               type: "thread.goal.continue",
@@ -10974,7 +11048,8 @@ const make = Effect.gen(function* () {
           !isExpiredSidechat(thread) &&
           thread.parentThreadId == null &&
           Boolean(activeThreadGoal(thread)?.trim()) &&
-          thread.goalPausedAt == null,
+          thread.goalPausedAt == null &&
+          thread.goalBlockedAt == null,
       ),
       (thread) =>
         orchestrationEngine.dispatch({

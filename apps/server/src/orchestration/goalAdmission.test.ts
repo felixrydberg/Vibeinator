@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import { ProjectId, ThreadId, TurnId } from "@synara/contracts";
+
+import { activeProjectCodingTurn, projectCodingAdmissionDetail } from "./goalAdmission.ts";
+
+const projectId = ProjectId.makeUnsafe("project-1");
+const threadId = ThreadId.makeUnsafe("thread-1");
+const otherThreadId = ThreadId.makeUnsafe("thread-2");
+
+function thread(
+  id: ThreadId,
+  input: { dispatchOrigin?: "user" | "agent" | "automation"; running?: boolean } = {},
+) {
+  return {
+    id,
+    projectId,
+    parentThreadId: null,
+    latestTurn: input.running
+      ? {
+          state: "running",
+          turnId: TurnId.makeUnsafe(`turn-${id}`),
+          dispatchOrigin: input.dispatchOrigin ?? "user",
+        }
+      : null,
+    session: input.running
+      ? { status: "running", activeTurnId: TurnId.makeUnsafe(`turn-${id}`) }
+      : null,
+    messages: input.running ? [{ dispatchOrigin: input.dispatchOrigin ?? "user" }] : [],
+  } as never;
+}
+
+describe("project coding admission", () => {
+  it("finds one active coding turn and excludes the requesting thread", () => {
+    const holder = thread(otherThreadId, { running: true });
+    const readModel = { threads: [thread(threadId), holder] } as never;
+    expect(activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId })?.id).toBe(
+      otherThreadId,
+    );
+    expect(
+      activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId })?.id,
+    ).toBeUndefined();
+  });
+
+  it("releases admission after interruption or failure", () => {
+    const readModel = { threads: [thread(threadId), thread(otherThreadId)] } as never;
+    expect(
+      activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId }),
+    ).toBeUndefined();
+  });
+
+  it("counts automation-origin coding turns as project slot holders", () => {
+    const readModel = {
+      threads: [
+        thread(threadId),
+        thread(otherThreadId, { running: true, dispatchOrigin: "automation" }),
+      ],
+    } as never;
+    expect(activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId })?.id).toBe(
+      otherThreadId,
+    );
+  });
+
+  it("allows a child turn owned by the active parent session", () => {
+    const parent = thread(threadId, { running: true });
+    const child = Object.assign(thread(otherThreadId), { parentThreadId: threadId });
+    const readModel = { threads: [parent, child] } as never;
+    expect(
+      activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId }),
+    ).toBeUndefined();
+  });
+
+  it("explains the authoritative holder", () => {
+    expect(projectCodingAdmissionDetail(projectId, thread(otherThreadId))).toContain("thread-2");
+  });
+});

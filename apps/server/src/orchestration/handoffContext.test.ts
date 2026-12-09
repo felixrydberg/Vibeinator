@@ -91,8 +91,9 @@ describe("handoff context refresh gate", () => {
               source: "native",
             },
           ],
-          goal: null,
+          goal: "Finish the durable handoff",
           goalPausedAt: null,
+          goalBlockedAt: "2026-01-02T00:00:00.000Z",
         } as unknown as Omit<OrchestrationThread, "activities">,
         boundaryMessageId: undefined,
         currentRequest: "latest request wins",
@@ -111,5 +112,10 @@ describe("handoff context refresh gate", () => {
     expect(packet.projectSummary.revisionId).toBeNull();
     expect(packet.chatSummary.revisionId).toBe("chat-summary-1");
     expect(packet.omissions.unsummarizedSources).toBe(2);
+    expect(packet.objective).toMatchObject({
+      revisionId: null,
+      text: "Finish the durable handoff",
+      status: "blocked",
+    });
   });
 });

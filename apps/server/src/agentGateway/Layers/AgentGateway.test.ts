@@ -6446,7 +6446,11 @@ describe("AgentGateway", () => {
       const response = yield* harness.callTool({
         token: "token-parent",
         name: "synara_set_thread_goal",
-        args: { threadId: "thread-child", achieved: true },
+        args: {
+          threadId: "thread-child",
+          achieved: true,
+          evidence: "Gateway feature is implemented and its checks pass.",
+        },
       });
 
       assert.isFalse(isToolError(response.result), toolErrorText(response.result));
@@ -6460,6 +6464,7 @@ describe("AgentGateway", () => {
         type: "thread.meta.update",
         threadId: "thread-child",
         goalAchieved: true,
+        goalEvidence: "Gateway feature is implemented and its checks pass.",
       });
       assert.notProperty(dispatched, "goal");
     }).pipe(Effect.provide(gatewayLayer));
@@ -6472,7 +6477,7 @@ describe("AgentGateway", () => {
       const response = yield* harness.callTool({
         token: "token-parent",
         name: "synara_set_thread_goal",
-        args: { achieved: true },
+        args: { achieved: true, evidence: "No active goal exists to complete." },
       });
 
       assert.isTrue(isToolError(response.result));
@@ -6491,7 +6496,11 @@ describe("AgentGateway", () => {
       const response = yield* harness.callTool({
         token: "token-parent",
         name: "synara_set_thread_goal",
-        args: { threadId: "thread-child", blocked: true },
+        args: {
+          threadId: "thread-child",
+          blocked: true,
+          evidence: "The same external blocker persisted across three goal turns.",
+        },
       });
 
       assert.isFalse(isToolError(response.result), toolErrorText(response.result));
@@ -6504,7 +6513,8 @@ describe("AgentGateway", () => {
       assert.deepInclude(harness.dispatched[0] as unknown as Record<string, unknown>, {
         type: "thread.meta.update",
         threadId: "thread-child",
-        goalPaused: true,
+        goalBlocked: true,
+        goalEvidence: "The same external blocker persisted across three goal turns.",
       });
     }).pipe(Effect.provide(gatewayLayer));
   });
