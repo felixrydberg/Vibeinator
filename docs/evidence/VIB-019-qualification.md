@@ -1,0 +1,42 @@
+# VIB-019 qualification
+
+Run dates: 2026-12-07–09. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used Bun 1.4.4 and disposable test state. No provider credentials, auth state, or global provider configuration was changed.
+
+## Independent checks
+
+| Boundary                                                                 | Command                                                                                                                             | Result                                                                                                                                                                            |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Real SQLite retained payload pruning/reopen and migration backup/restore | `bun run --cwd apps/server test src/persistence/Layers/NativeArchive.test.ts src/persistence/MigrationSchemaTooNewRecovery.test.ts` | PASS: 2 files, 30 tests; includes file-backed large payload retrieval after operational pruning/reopen, compressed backup verification, restore, and crash-stranded swap recovery |
+| Migration lineage                                                        | `bun run migrations:check`                                                                                                          | PASS: 103 shared release tags, `v0.0.16..v1.1.0`                                                                                                                                  |
+| Windows process/runtime boundary                                         | `bun run windows-runtime:check`                                                                                                     | PASS: 322 source files, 122 boundary files, 4 dependency patches, 7 manifests                                                                                                     |
+| Desktop identity isolation                                               | `bun run --cwd apps/desktop test src/migrationBundleIdentity.test.ts src/desktopIdentity.test.ts`                                   | PASS: 1 file, 3 tests                                                                                                                                                             |
+
+## Dependent lifecycle checks
+
+Command: `bun run --cwd apps/server test integration/orchestrationEngine.integration.test.ts`
+
+Result after `ae0126698` (`reactor.startProviderCommands`): 10 passed, 1 skipped. The harness uses the production retention classifier from PR #34; no classifier stub is used. The checkpoint assertion normalizes Windows CRLF restored by Git.
+
+## Opt-in live qualification
+
+The live scripts are opt-in and use disposable workspace/home directories. They do not copy credentials, modify provider configuration, or choose models outside the explicit script inputs.
+
+| Script                          | Result                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `live-claude-qualification.ts`  | PASS: streaming, denied disposable file operation, approved exact disposable file operation, interrupt, and resume/native identity preservation                                                                                                                                                                                                                                                                               |
+| `liveCodexQualification.ts`     | PASS: streaming, deny, interrupt, and resume. Approved shell/file operation is **not** a pass: both installed CLI variants returned exit `-1` with helper-related diagnostic text (a classification hint, not a proven root cause). The guard accepts only `requestKind: command`, the exact disposable cwd, and the exact sentinel command; every request is independently checked, and no session-wide approval is granted. |
+| `live-handoff-qualification.ts` | Narrow manual-transfer harness: the production HandoffStore row was read back, its archived dispatch input decoded, and that exact input was used for provider sends. The Codex source turn remained pending until the 90-second bound; all approval requests are cancelled with bounded retries and never auto-approved. Cross-provider completion is not claimed.                                                           |
+
+## Windows packaging
+
+Command: `bun run dist:desktop:win`
+
+The first bounded run stopped during Electron packaging. A follow-up on 8 December completed the cached JavaScript build in 3.35 seconds, dependency staging in 101.65 seconds, and reached native dependency preparation and Electron extraction. Electron packaging failed after 194.75 seconds while opening the staged `rookie_cookies.win32-x64-msvc.node` binary.
+
+A read-only SHA-256 check of the installed source binary independently failed with the Windows message “Operation did not complete successfully because the file contains a virus or potentially unwanted software.” That attempt was blocked by host security. The explicitly approved VIB-020 Windows cookie-import exclusion subsequently cleared the blocker: on 9 December, issue-20 source `4b079a546` produced an unsigned 257,999,008-byte installer and passed extracted packaged runtime-dependency and desktop-startup checks in disposable state. Actual ASAR inspection found no entries for the excluded package and retained BetterWright. See [PR #42](https://github.com/felixrydberg/Vibeinator/pull/42). No installer was installed or published. A separate combined-feature qualification is still pending.
+
+## Release workflow limitation
+
+`bun run release:smoke` is blocked because this branch does not contain `.github/workflows/release.yml`; no release workflow claim is made.
+
+No credentials, auth state, or global provider configuration was changed during these checks. The successful packaged-startup result above applies to the recorded issue-20 source. Complete combined-feature delivery and live cross-provider handoff remain unqualified.
