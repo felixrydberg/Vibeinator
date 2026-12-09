@@ -31,6 +31,8 @@ export function createDesktopBundleFilePatterns(
   // interchangeable; retain both same-platform architectures for universal Mac.
   if (platform !== "mac") files.push("!node_modules/node-pty/prebuilds/darwin-*/**");
   if (platform !== "win") files.push("!node_modules/node-pty/prebuilds/win32-*/**");
+  // Windows does not expose browser-cookie import, so omit its optional native reader.
+  if (platform === "win") files.push("!node_modules/rookie-cookies-win32-x64-msvc/**");
   files.push("!node_modules/node-pty/lib/*.test.js");
   // MSVC leaves incremental-link inputs and build logs next to the rebuilt
   // addon. These are build products, not DLLs, executables, or native addons.

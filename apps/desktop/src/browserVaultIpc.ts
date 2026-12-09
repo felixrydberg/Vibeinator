@@ -51,6 +51,7 @@ export function registerBrowserVaultIpc(
   handle(channels.lock, () => vault.lock());
   handle(channels.reveal, (input) => vault.reveal(Schema.decodeUnknownSync(Reveal)(input)));
   const requireCookies = () => {
+    if (process.platform === "win32") throw new Error("Cookie import is unavailable on Windows.");
     if (!cookies) throw new Error("Cookie import is unavailable.");
     return cookies;
   };
