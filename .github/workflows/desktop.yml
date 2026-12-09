@@ -41,7 +41,7 @@ jobs:
       - name: Project history search and exact reads
         run: bun run --cwd apps/server test src/persistence/Layers/ProjectHistory.test.ts src/threadSearch.test.ts
       - name: Durable summary revisions
-        run: bun run --cwd apps/server test src/persistence/Layers/SummaryStore.test.ts
+        run: bun run --cwd apps/server test src/persistence/Layers/SummaryStore.test.ts src/retention/summaryRewrite.test.ts src/retention/Layers/SummaryRewriteMaintenance.test.ts src/git/Layers/ProviderTextGeneration.test.ts
       - name: Decision engine and private settings
         run: bun run --cwd apps/server test src/decisionEngine/Layers/DecisionEngine.test.ts src/serverSettings.test.ts
       - name: Durable retention classification and startup
