@@ -6290,6 +6290,10 @@ const make = Effect.gen(function* () {
     for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
       if (restoredQueuedThreads.has(queuedThreadId)) continue;
       const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const queuedShell = yield* resolveThreadShell(queuedThread);
+      if (queuedShell?.projectId === sessionOwner?.projectId) {
+        return true;
+      }
       const providerThread = yield* resolveProviderSessionThread(queuedThread);
       if ((providerThread?.id ?? queuedThread) === sessionThreadId) {
         return true;
