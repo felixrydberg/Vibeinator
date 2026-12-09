@@ -47,7 +47,9 @@ jobs:
       - name: Durable retention classification and startup
         run: bun run --cwd apps/server test src/retention/Layers/RetentionClassification.test.ts src/orchestration/Layers/OrchestrationReactor.test.ts
       - name: Project admission and goal evidence
-        run: bun run --cwd apps/server test src/orchestration/goalAdmission.test.ts src/orchestration/decider.goalTiming.test.ts src/orchestration/Layers/ProviderCommandReactor.test.ts -t 'rejects queued promotion while another project owner is active|queues a child-thread turn|discards queued child turns|drains sibling child queues|drains a shared child queue|steers attachment-only turns|re-queues a direct turn start|goal revision|goal evidence'
+        run: bun run --cwd apps/server test src/orchestration/goalAdmission.test.ts src/orchestration/decider.goalTiming.test.ts
+      - name: Project admission queue regressions
+        run: bun run --cwd apps/server test src/orchestration/Layers/ProviderCommandReactor.test.ts -t 'rejects queued promotion while another project owner is active|queues a child-thread turn|discards queued child turns|drains sibling child queues|drains a shared child queue|steers attachment-only turns|re-queues a direct turn start'
       - name: Embedded settings transport
         run: bun run test:web:focused src/providerUpdates.test.ts src/wsNativeApi.test.ts
       - name: Bounded handoff packets

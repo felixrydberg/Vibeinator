@@ -6284,6 +6284,8 @@ const make = Effect.gen(function* () {
 
   const hasPendingQueuedTurnForSession = Effect.fnUntraced(function* (threadId: ThreadId) {
     const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    const sessionOwner = yield* resolveThreadShell(sessionThreadId);
+    const sessionProjectId = sessionOwner?.projectId;
     if (pendingQueuedDispatchBySessionThread.has(sessionThreadId)) {
       return true;
     }
@@ -6291,7 +6293,7 @@ const make = Effect.gen(function* () {
       if (restoredQueuedThreads.has(queuedThreadId)) continue;
       const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
       const queuedShell = yield* resolveThreadShell(queuedThread);
-      if (queuedShell?.projectId === sessionOwner?.projectId) {
+      if (sessionProjectId !== undefined && queuedShell?.projectId === sessionProjectId) {
         return true;
       }
       const providerThread = yield* resolveProviderSessionThread(queuedThread);
