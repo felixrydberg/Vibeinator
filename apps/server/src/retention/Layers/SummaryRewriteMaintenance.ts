@@ -207,7 +207,11 @@ const make = Effect.gen(function* () {
         }),
       );
       claimedWork = null;
-      return didCommit ? ("committed" as const) : ("skipped" as const);
+      return didCommit
+        ? hasUnbatchedPending
+          ? ("partial" as const)
+          : ("committed" as const)
+        : ("skipped" as const);
     }).pipe(
       Effect.catchCause((cause) => {
         const work = claimedWork;
@@ -245,7 +249,7 @@ const make = Effect.gen(function* () {
           const result = yield* drainOne(scope, true);
           return result === "committed"
             ? ("refreshed" as const)
-            : result === "skipped"
+            : result === "partial" || result === "skipped"
               ? ("fallback" as const)
               : ("unchanged" as const);
         }).pipe(Effect.catch(() => Effect.succeed("fallback" as const))),

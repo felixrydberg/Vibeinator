@@ -92,6 +92,52 @@ const seedTurns = (count: number) =>
 const seedFiveTurns = seedTurns(5);
 
 describe("summary rewrite maintenance", () => {
+  it("reports fallback after a partial forced refresh and leaves the next batch pending", async () => {
+    const program = Effect.gen(function* () {
+      yield* seedTurns(105);
+      yield* (yield* RetentionClassification).drain;
+      const result = yield* (yield* SummaryRewriteMaintenance).refresh({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      const sql = yield* SqlClient.SqlClient;
+      expect(result).toBe("fallback");
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(1);
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(110);
+      expect(
+        (yield* sql<{
+          cursor: number;
+        }>`SELECT completed_turn_cursor AS cursor FROM summary_rewrite_maintenance WHERE scope_key = (SELECT scope_key FROM summary_scopes WHERE thread_id = 'chat')`)[0]!
+          .cursor,
+      ).toBe(0);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(
+        Layer.succeed(SummaryRewrite, {
+          rewrite: (input: SummaryRewriteRequest) =>
+            Effect.succeed({
+              text: "Batch summary",
+              sources: input.candidates.flatMap((candidate) => candidate.sources),
+              candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+            }),
+        }),
+      ),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  }, 30_000);
+
   it("drains more than one batch per scope without stranding older pending candidates", async () => {
     const batches: number[] = [];
     const program = Effect.gen(function* () {
