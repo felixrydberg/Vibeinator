@@ -143,6 +143,7 @@ function delegate(
   context: ToolContext,
   capture: VibeFacadeToolsInput["captureOutput"],
   requireCapture = false,
+  preserveNativeResult = false,
 ): Effect.Effect<McpToolCallResult, never> {
   const entry = entries.find((candidate) => candidate.definition.name === toolName);
   if (!entry)
@@ -158,6 +159,7 @@ function delegate(
   }).pipe(
     Effect.flatMap((result) => {
       if (result.isError) return Effect.succeed(result);
+      if (preserveNativeResult) return Effect.succeed(result);
       const value = result.structuredContent ?? result;
       const retained: Effect.Effect<RetainedSource | null, unknown> = capture
         ? capture(context, value)
@@ -246,6 +248,7 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
             context,
             undefined,
             false,
+            true,
           );
         }
         if (name === "vibe.browser") {

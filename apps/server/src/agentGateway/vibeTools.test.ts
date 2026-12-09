@@ -16,8 +16,10 @@ import { NativeArchiveRepository } from "../persistence/Services/NativeArchive.t
 import { NativeArchiveRepositoryLive } from "../persistence/Layers/NativeArchive.ts";
 import { ProjectHistoryRepository } from "../persistence/Services/ProjectHistory.ts";
 import { ProjectHistoryRepositoryLive } from "../persistence/Layers/ProjectHistory.ts";
+import { makeHistoryTools } from "./historyTools.ts";
 
 const context = {
+  callerThreadId: "facade-thread",
   callerCapabilities: new Set(["thread:read", "browser:control"]),
   assertCallerTurnActive: () => Effect.void,
 } as unknown as ToolContext;
@@ -189,7 +191,7 @@ describe("vibe facade tools", () => {
         const history = yield* ProjectHistoryRepository;
         const tools = makeVibeFacadeTools({
           git: {} as never,
-          historyTools: [],
+          historyTools: makeHistoryTools(history),
           browserTools: [],
           resolveWorkspaceRoot: () => Effect.succeed(root),
           captureOutput: (_context, value) => {
@@ -221,10 +223,24 @@ describe("vibe facade tools", () => {
         expect(envelope.preview.length).toBeGreaterThan(0);
         const retrieval = envelope.omissions.retrieve.arguments;
         const pages: string[] = [];
-        let page = yield* history.read(threadId, retrieval);
+        const readFacadePage = (input: Record<string, unknown>) =>
+          Effect.gen(function* () {
+            const pageResult = yield* tools[2]!.handler({ operation: "read", ...input }, {
+              ...context,
+              callerThreadId: threadId,
+            } as ToolContext);
+            const pageText = pageResult.content[0];
+            if (pageText?.type !== "text") throw new Error("History facade returned no text page");
+            return JSON.parse(pageText.text) as {
+              text: string;
+              nextByteOffset: number | null;
+              nextCursor: string | null;
+            };
+          });
+        let page = yield* readFacadePage(retrieval);
         pages.push(page.text);
         while (page.nextByteOffset !== null) {
-          page = yield* history.read(threadId, {
+          page = yield* readFacadePage({
             ...retrieval,
             byteOffset: page.nextByteOffset,
           });
