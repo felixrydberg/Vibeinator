@@ -413,7 +413,12 @@ describe("buildCodexProcessEnv", () => {
   });
 
   it("pins app-server continuation and credential-store config at CLI precedence", async () => {
-    const codexHome = mkdtempSync(path.join(os.tmpdir(), 'synara-codex-home-"quoted"-'));
+    const codexHome = mkdtempSync(
+      path.join(
+        os.tmpdir(),
+        process.platform === "win32" ? "synara-codex-home-quoted-" : 'synara-codex-home-"quoted"-',
+      ),
+    );
     const runtimeHome = mkdtempSync(path.join(os.tmpdir(), "synara-runtime-home-"));
     writeFileSync(path.join(codexHome, "config.toml"), "", "utf8");
 
@@ -1121,6 +1126,31 @@ describe("buildCodexProcessEnv account overlays", () => {
       throw new Error("Expected Codex overlay home path.");
     }
     unlinkSync(path.join(overlayHomePath, "auth.json"));
+    if (process.platform === "win32") {
+      const failLinker = {
+        symlink: async () => {
+          throw Object.assign(new Error("EACCES: link denied"), { code: "EACCES" });
+        },
+        copyFile: async () => {
+          throw Object.assign(new Error("EACCES: copy denied"), { code: "EACCES" });
+        },
+      } as unknown as CodexOverlayEntryLinker;
+      try {
+        await expect(
+          buildCodexProcessEnv({
+            env: fixture.env,
+            homePath: fixture.homePath,
+            shadowHomePath: fixture.shadowHomePath,
+            accountId: "work",
+            platform: "win32",
+            overlayEntryLinker: failLinker,
+          }),
+        ).rejects.toThrow(/EACCES|EEXIST|EPERM/);
+      } finally {
+        rmSync(fixture.root, { recursive: true, force: true });
+      }
+      return;
+    }
     chmodSync(overlayHomePath, 0o500);
     try {
       await expect(
