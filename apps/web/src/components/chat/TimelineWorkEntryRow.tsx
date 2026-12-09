@@ -535,9 +535,8 @@ export function renderWorkEntrySentence(parts: WorkEntryDisplayParts): ReactNode
 // Shared with the live tool-group line, which wears its newest call's sentence.
 export function workEntryDisplayParts(
   workEntry: TimelineWorkEntry,
-  translateOverride?: typeof t,
+  translate: typeof t = t,
 ): WorkEntryDisplayParts {
-  const translate = translateOverride ?? t;
   const commandDisplay = commandRowDisplay(workEntry);
   if (commandDisplay) {
     const heading = translate(commandDisplay.heading, { context: "command" });
@@ -1294,7 +1293,9 @@ export function ProviderHandoffDetails(props: {
 }) {
   const { t } = useTranslation();
 
-  const { info, projectId = null, threadId = null } = props;
+  const { info, projectId: projectIdProp, threadId: threadIdProp } = props;
+  const projectId = projectIdProp ?? null;
+  const threadId = threadIdProp ?? null;
   const [packetOpen, setPacketOpen] = useState(false);
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const contextPanels = useContextPanels({
