@@ -37,11 +37,11 @@ jobs:
       - name: Provider capture boundaries
         run: bun run --cwd apps/server test src/codexAppServerManager.test.ts src/provider/Layers/ClaudeAdapter.test.ts -t 'Codex durable native capture|Claude durable native capture'
       - name: Durable migration fixtures and recovery
-        run: bun run --cwd apps/server test src/persistence/Layers/NativeArchive.test.ts src/persistence/nativeArchiveBackfill.test.ts src/persistence/DurableMigrationFixtures.test.ts src/persistence/Migrations.test.ts src/persistence/Migrations/MigrationReplay.test.ts src/persistence/MigrationBackup.test.ts src/persistence/NodeSqliteClient.test.ts src/profileStatsArchive.test.ts
+        run: bun run --cwd apps/server test src/persistence/Layers/NativeArchive.test.ts src/persistence/nativeArchiveBackfill.test.ts src/persistence/DurableMigrationFixtures.test.ts src/persistence/Migrations.test.ts src/persistence/Migrations/MigrationReplay.test.ts src/persistence/Migrations/149_ProjectionThreadsGoalBlocked.test.ts src/persistence/MigrationBackup.test.ts src/persistence/NodeSqliteClient.test.ts src/profileStatsArchive.test.ts src/orchestration/Layers/OrchestrationEngine.test.ts
       - name: Project history search and exact reads
         run: bun run --cwd apps/server test src/persistence/Layers/ProjectHistory.test.ts src/threadSearch.test.ts
       - name: Durable summary revisions
-        run: bun run --cwd apps/server test src/persistence/Layers/SummaryStore.test.ts
+        run: bun run --cwd apps/server test src/persistence/Layers/SummaryStore.test.ts src/retention/summaryRewrite.test.ts src/retention/Layers/SummaryRewriteMaintenance.test.ts src/git/Layers/ProviderTextGeneration.test.ts
       - name: Decision engine and private settings
         run: bun run --cwd apps/server test src/decisionEngine/Layers/DecisionEngine.test.ts src/serverSettings.test.ts
       - name: Durable retention classification and startup

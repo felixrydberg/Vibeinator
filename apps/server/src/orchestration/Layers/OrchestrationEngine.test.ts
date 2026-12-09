@@ -2864,6 +2864,7 @@ describe("OrchestrationEngine", () => {
         commandId: CommandId.makeUnsafe("cmd-goal-achieved-done"),
         threadId,
         goalAchieved: true,
+        goalEvidence: "The oversized goal was completed and its durable record was checked.",
       }),
     );
 
