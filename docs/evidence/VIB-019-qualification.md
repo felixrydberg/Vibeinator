@@ -33,10 +33,10 @@ Command: `bun run dist:desktop:win`
 
 The first bounded run stopped during Electron packaging. A follow-up on 8 December completed the cached JavaScript build in 3.35 seconds, dependency staging in 101.65 seconds, and reached native dependency preparation and Electron extraction. Electron packaging failed after 194.75 seconds while opening the staged `rookie_cookies.win32-x64-msvc.node` binary.
 
-A read-only SHA-256 check of the installed source binary independently failed with the Windows message “Operation did not complete successfully because the file contains a virus or potentially unwanted software.” Packaging remains blocked by host security. No installer or packaged startup pass is claimed.
+A read-only SHA-256 check of the installed source binary independently failed with the Windows message “Operation did not complete successfully because the file contains a virus or potentially unwanted software.” That attempt was blocked by host security. The explicitly approved VIB-020 Windows cookie-import exclusion subsequently cleared the blocker: on 9 December, issue-20 source `4b079a546` produced an unsigned 257,999,008-byte installer and passed extracted packaged runtime-dependency and desktop-startup checks in disposable state. Actual ASAR inspection found no entries for the excluded package and retained BetterWright. See [PR #42](https://github.com/felixrydberg/Vibeinator/pull/42). No installer was installed or published. A separate combined-feature qualification is still pending.
 
 ## Release workflow limitation
 
 `bun run release:smoke` is blocked because this branch does not contain `.github/workflows/release.yml`; no release workflow claim is made.
 
-No credentials, auth state, or global provider configuration was changed during these checks. Native Windows packaging remains blocked as described above; no packaged startup claim is made.
+No credentials, auth state, or global provider configuration was changed during these checks. The successful packaged-startup result above applies to the recorded issue-20 source. Complete combined-feature delivery and live cross-provider handoff remain unqualified.
