@@ -1,6 +1,6 @@
 # VIB-019 qualification
 
-Run date: 2026-12-07. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used Bun 1.4.4 and disposable test state. No provider credentials, auth state, or model selection was changed.
+Run dates: 2026-12-07–09. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used Bun 1.4.4 and disposable test state. No provider credentials, auth state, or global provider configuration was changed.
 
 ## Independent checks
 
@@ -25,7 +25,7 @@ The live scripts are opt-in and use disposable workspace/home directories. They 
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `live-claude-qualification.ts`  | PASS: streaming, denied disposable file operation, approved exact disposable file operation, interrupt, and resume/native identity preservation                                                                                                                                                                                                                                                                               |
 | `liveCodexQualification.ts`     | PASS: streaming, deny, interrupt, and resume. Approved shell/file operation is **not** a pass: both installed CLI variants returned exit `-1` with helper-related diagnostic text (a classification hint, not a proven root cause). The guard accepts only `requestKind: command`, the exact disposable cwd, and the exact sentinel command; every request is independently checked, and no session-wide approval is granted. |
-| `live-handoff-qualification.ts` | Narrow manual-transfer harness: durable handoff packet and production HandoffStore rows preserve the exact dispatch packet. The Codex source turn remained pending approval until the 90-second bound; the harness cancels requests with bounded retries and does not auto-approve. Cross-provider completion is not claimed.                                                                                                 |
+| `live-handoff-qualification.ts` | Narrow manual-transfer harness: the production HandoffStore row was read back, its archived dispatch input decoded, and that exact input was used for provider sends. The Codex source turn remained pending until the 90-second bound; all approval requests are cancelled with bounded retries and never auto-approved. Cross-provider completion is not claimed.                                                           |
 
 ## Windows packaging
 

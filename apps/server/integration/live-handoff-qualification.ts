@@ -17,6 +17,9 @@ import * as NodeSqliteClient from "../src/persistence/NodeSqliteClient.ts";
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import { HandoffStore } from "../src/persistence/Services/HandoffStore.ts";
 import { HandoffStoreLive } from "../src/persistence/Layers/HandoffStore.ts";
+import { NativeArchiveRepository } from "../src/persistence/Services/NativeArchive.ts";
+import { NativeArchiveRepositoryLive } from "../src/persistence/Layers/NativeArchive.ts";
+import { Stream } from "effect";
 
 if (process.env.VIBEINATOR_LIVE_HANDOFF !== "1") {
   console.log("Live handoff qualification skipped; set VIBEINATOR_LIVE_HANDOFF=1 to opt in.");
@@ -61,11 +64,11 @@ const packet = buildHandoffPacket({
       threadId,
       messageId: MessageId.makeUnsafe("latest-message"),
       role: "user",
-      text: "Continue from the exact latest request.",
+      text: "Reply exactly HANDOFF_LIVE_OK. Do not use tools or change files.",
     },
   ],
   earlierMessageCount: 0,
-  currentRequest: "Continue from the exact latest request.",
+  currentRequest: "Reply exactly HANDOFF_LIVE_OK. Do not use tools or change files.",
   maxInputChars: 120_000,
   reservedChars: 2_000,
   unsummarizedSources: 1,
@@ -90,6 +93,7 @@ const program = Effect.gen(function* () {
   yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,created_at,updated_at) VALUES (${threadId},'live-handoff-project','Live handoff',${now},${now})`;
   yield* sql`INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json) VALUES ('live-handoff-event','thread',${threadId},1,'thread.turn-start-requested',${now},'live-handoff-command','user','{}','{}')`;
   const handoffStore = yield* HandoffStore;
+  const archive = yield* NativeArchiveRepository;
   const adapter = yield* ClaudeAdapter;
   const codex = yield* Effect.promise(() =>
     manager.startSession({
@@ -115,7 +119,35 @@ const program = Effect.gen(function* () {
       modelSelection: { provider: "codex", model: codexModel },
     },
   });
-  yield* Effect.promise(() => manager.sendTurn({ threadId, input: dispatchText }));
+  const stored = yield* handoffStore.get(
+    { projectId: ProjectId.makeUnsafe("live-handoff-project"), threadId },
+    packetId,
+  );
+  if (!stored) throw new Error("Durable handoff packet was not readable before dispatch.");
+  const dispatchChunks = yield* Stream.runCollect(
+    archive.streamPayload({
+      projectId: ProjectId.makeUnsafe("live-handoff-project"),
+      threadId,
+      payloadId: stored.packet.dispatchInput.payloadId,
+    }),
+  );
+  const dispatchBytes = new Uint8Array(
+    dispatchChunks.reduce((total, chunk) => total + chunk.length, 0),
+  );
+  let dispatchOffset = 0;
+  for (const chunk of dispatchChunks) {
+    dispatchBytes.set(chunk, dispatchOffset);
+    dispatchOffset += chunk.length;
+  }
+  const storedDispatchInput = JSON.parse(
+    new TextDecoder("utf-8", { fatal: true }).decode(dispatchBytes),
+  ) as {
+    input?: unknown;
+  };
+  if (typeof storedDispatchInput.input !== "string" || storedDispatchInput.input !== dispatchText)
+    throw new Error("Durable handoff packet did not preserve exact dispatch input.");
+  const storedDispatchText = storedDispatchInput.input;
+  yield* Effect.promise(() => manager.sendTurn({ threadId, input: storedDispatchText }));
   const deadline = Date.now() + 90_000;
   yield* Effect.promise(async () => {
     while (
@@ -140,7 +172,7 @@ const program = Effect.gen(function* () {
       model: "claude-sonnet-5",
     },
   });
-  yield* adapter.sendTurn({ threadId, input: dispatchText, attachments: [] });
+  yield* adapter.sendTurn({ threadId, input: storedDispatchText, attachments: [] });
   const claudeDeadline = Date.now() + 90_000;
   yield* Effect.promise(async () => {
     while (
@@ -151,11 +183,7 @@ const program = Effect.gen(function* () {
   });
   if ((yield* adapter.readThread(threadId)).turns.at(-1)?.status !== "completed")
     throw new Error("Claude handoff turn did not complete within 90 seconds.");
-  const stored = yield* handoffStore.get(
-    { projectId: ProjectId.makeUnsafe("live-handoff-project"), threadId },
-    packetId,
-  );
-  if (!stored || stored.prepared.dispatchText !== packet.dispatchText)
+  if (stored.prepared.dispatchText !== packet.dispatchText)
     throw new Error("Durable handoff packet did not preserve exact dispatch text.");
   yield* adapter.stopSession(threadId);
   console.log(
@@ -165,10 +193,10 @@ const program = Effect.gen(function* () {
         codexSourceTurnCompleted: true,
         claudeStarted: Boolean(claudeSession.threadId),
         claudeHandoffTurnCompleted: true,
-        exactLatestRequestIncluded: dispatchText.includes(
-          "Continue from the exact latest request.",
+        exactLatestRequestIncluded: storedDispatchText.includes(
+          "Reply exactly HANDOFF_LIVE_OK. Do not use tools or change files.",
         ),
-        packetChars: dispatchText.length,
+        packetChars: storedDispatchText.length,
         durablePacketStored: true,
         recoveryCursorPresent: Boolean(claudeSession.resumeCursor),
       },
@@ -178,6 +206,7 @@ const program = Effect.gen(function* () {
   );
 }).pipe(
   Effect.provide(HandoffStoreLive),
+  Effect.provide(NativeArchiveRepositoryLive),
   Effect.provide(makeClaudeAdapterLive()),
   Effect.provide(ServerConfig.layerTest(workspace, home)),
   Effect.provide(migrationLayer),
@@ -187,11 +216,20 @@ const program = Effect.gen(function* () {
 try {
   await Effect.runPromise(program);
 } finally {
-  await manager.stopAll().catch(() => undefined);
-  rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-  rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
-  if (priorHome === undefined) delete process.env.VIBEINATOR_HOME;
-  else process.env.VIBEINATOR_HOME = priorHome;
+  try {
+    await manager.stopAll().catch(() => undefined);
+  } finally {
+    try {
+      rmSync(workspace, { recursive: true, force: true, maxRetries: 60, retryDelay: 500 });
+    } finally {
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 60, retryDelay: 500 });
+      } finally {
+        if (priorHome === undefined) delete process.env.VIBEINATOR_HOME;
+        else process.env.VIBEINATOR_HOME = priorHome;
+      }
+    }
+  }
   console.log(
     JSON.stringify({
       disposableWorkspaceRemoved: !existsSync(workspace),
