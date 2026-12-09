@@ -13,11 +13,19 @@ Run date: 2026-12-07. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used
 
 ## Dependent lifecycle checks
 
-The original lifecycle measurement used a temporary no-op retention classifier to reach runtime receipt assertions. That temporary change is excluded from this branch. PR #34 supplies the production classifier with an offline decision engine.
-
 Command: `bun run --cwd apps/server test integration/orchestrationEngine.integration.test.ts`
 
-Result: the harness reaches the real orchestration engine, but runtime-receipt waits time out: 9 failed, 1 passed, 1 skipped. These are not claimed as provider lifecycle passes. The cases remain dependent on pending provider/orchestration changes from issues #12/#15/#16/#17/#18 and require follow-up before delivery.
+Result after `ae0126698` (`reactor.startProviderCommands`): 10 passed, 1 skipped. The harness uses the production retention classifier from PR #34; no classifier stub is used. The checkpoint assertion normalizes Windows CRLF restored by Git.
+
+## Opt-in live qualification
+
+The live scripts are opt-in and use disposable workspace/home directories. They do not copy credentials, modify provider configuration, or choose models outside the explicit script inputs.
+
+| Script                          | Result                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `live-claude-qualification.ts`  | PASS: streaming, denied disposable file operation, approved exact disposable file operation, interrupt, and resume/native identity preservation                                                                                                                                                                               |
+| `liveCodexQualification.ts`     | PASS: streaming, deny, interrupt, and resume. Approved shell/file operation is **not** a pass: both installed CLI variants failed with helper-missing / exit `-1`. The guard accepts only `requestKind: command`, the exact disposable cwd, and the exact sentinel command; it never auto-approves other output.              |
+| `live-handoff-qualification.ts` | Narrow manual-transfer harness: durable handoff packet and production HandoffStore rows preserve the exact dispatch packet. The Codex source turn remained pending approval until the 90-second bound; the harness cancels requests with bounded retries and does not auto-approve. Cross-provider completion is not claimed. |
 
 ## Windows packaging
 
@@ -31,6 +39,4 @@ A read-only SHA-256 check of the installed source binary independently failed wi
 
 `bun run release:smoke` is blocked because this branch does not contain `.github/workflows/release.yml`; no release workflow claim is made.
 
-Live Codex approval/deny/interrupt/resume and cross-provider handoff qualification were not claimed. `CODEX_BINARY_PATH` was unset, and Claude OAuth was expired; no auth or model selection was changed.
-
-The lifecycle measurements used a temporary classifier stub in the integration harness. PR #34 provides the production classifier with an offline decision engine. Repeat lifecycle qualification after that PR merges.
+No credentials, auth state, or global provider configuration was changed during these checks. Native Windows packaging remains blocked as described above; no packaged startup claim is made.

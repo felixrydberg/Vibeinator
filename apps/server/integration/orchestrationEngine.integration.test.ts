@@ -874,7 +874,12 @@ it.live("reverts to an earlier checkpoint and trims checkpoint projections + git
         ),
         true,
       );
-      assert.equal(fs.readFileSync(path.join(harness.workspaceDir, "README.md"), "utf8"), "v2\n");
+      assert.equal(
+        fs
+          .readFileSync(path.join(harness.workspaceDir, "README.md"), "utf8")
+          .replaceAll("\r\n", "\n"),
+        "v2\n",
+      );
       yield* waitForGitRefMissing(harness.workspaceDir, checkpointRefForThreadTurn(THREAD_ID, 2));
       assert.deepEqual(harness.adapterHarness!.getRollbackCalls(THREAD_ID), [1]);
 
