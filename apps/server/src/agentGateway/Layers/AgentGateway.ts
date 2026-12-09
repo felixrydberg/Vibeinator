@@ -64,6 +64,7 @@ import { AgentGatewayOperationRepository } from "../Services/AgentGatewayOperati
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { SummaryRewriteMaintenance } from "../../retention/Services/SummaryRewriteMaintenance.ts";
 import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   resolveAgentGatewayTarget,
@@ -199,6 +200,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   const providerRuntimeEvents = yield* ProviderRuntimeEventRepository;
   const diagnostics = yield* ThreadDiagnosticsQuery;
   const serverConfig = yield* ServerConfig;
+  const summaryMaintenance = yield* Effect.serviceOption(SummaryRewriteMaintenance);
   const browserAutomationHost = Option.getOrElse(
     yield* Effect.serviceOption(BrowserAutomationHost),
     () => makeBrowserAutomationHost({}),
@@ -1099,12 +1101,29 @@ export const makeAgentGateway = Effect.gen(function* () {
             ),
           );
         }
+        if (achieved && Option.isSome(summaryMaintenance)) {
+          yield* summaryMaintenance.value.refresh({ kind: "project", projectId: target.projectId });
+          yield* summaryMaintenance.value.refresh({
+            kind: "chat",
+            projectId: target.projectId,
+            threadId: target.id,
+          });
+          const latestTarget = yield* requireThreadShell(target.id);
+          if ((latestTarget.goal ?? "").trim() !== (target.goal ?? "").trim()) {
+            return yield* Effect.fail(
+              new ToolInputError(
+                "The goal changed while its completion refresh was running; retry the latest goal.",
+              ),
+            );
+          }
+        }
         yield* orchestrationEngine
           .dispatch({
             type: "thread.meta.update",
             commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:goal`),
             threadId: target.id,
             ...(achieved ? { goalAchieved: true } : blocked ? { goalPaused: true } : { goal }),
+            ...(achieved ? { expectedGoalStartedAt: target.goalStartedAt } : {}),
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
         return mcpToolResultJson(
