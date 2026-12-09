@@ -47,7 +47,7 @@ jobs:
       - name: Durable retention classification and startup
         run: bun run --cwd apps/server test src/retention/Layers/RetentionClassification.test.ts src/orchestration/Layers/OrchestrationReactor.test.ts
       - name: Embedded settings transport
-        run: bun run test:web:focused src/providerUpdates.test.ts src/wsNativeApi.test.ts
+        run: bun run test:web:focused src/providerUpdates.test.ts src/wsNativeApi.test.ts src/workLog.test.ts src/components/chatHotPath.compiler.test.ts
       - name: Bounded handoff packets
         run: bun run --cwd apps/server test src/orchestration/handoff.test.ts src/orchestration/handoffPacket.test.ts src/orchestration/decider.providerHandoff.test.ts
       - name: Durable handoff dispatch records

@@ -535,8 +535,9 @@ export function renderWorkEntrySentence(parts: WorkEntryDisplayParts): ReactNode
 // Shared with the live tool-group line, which wears its newest call's sentence.
 export function workEntryDisplayParts(
   workEntry: TimelineWorkEntry,
-  translate: typeof t = t,
+  translateOverride?: typeof t,
 ): WorkEntryDisplayParts {
+  const translate = translateOverride ?? t;
   const commandDisplay = commandRowDisplay(workEntry);
   if (commandDisplay) {
     const heading = translate(commandDisplay.heading, { context: "command" });
