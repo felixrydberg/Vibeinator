@@ -3,7 +3,7 @@
 // Layer: Web chat presentation component
 // Exports: TimelineWorkEntryRow, EditedFileRowContent, prefersCompactWorkEntryRow
 
-import type { ModelSelection, TurnId } from "@synara/contracts";
+import type { ModelSelection, ProjectId, ThreadId, TurnId } from "@synara/contracts";
 import { PROVIDER_DESCRIPTORS } from "@synara/shared/providerMetadata";
 import {
   createElement,
@@ -78,6 +78,7 @@ import { DisclosureChevron } from "../ui/DisclosureChevron";
 import { DisclosureRegion } from "../ui/DisclosureRegion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { fileDiffStatsByPath, resolveFileDiffStatByChangedPath } from "~/lib/diffRendering";
+import { useContextPanels } from "~/hooks/useContextPanels";
 import {
   extractToolArgumentField,
   isPrefixedToolArgumentSummary,
@@ -649,6 +650,7 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow(props: {
   mutedProse?: boolean;
   fileDiffStatByPath?: ReadonlyMap<string, { additions: number; deletions: number }>;
   markdownCwd: string | undefined;
+  projectId?: string | null | undefined;
   threadId?: string | null | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   turnId?: TurnId;
@@ -672,6 +674,7 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow(props: {
     mutedProse,
     fileDiffStatByPath,
     markdownCwd,
+    projectId,
     threadId,
     onImageExpand,
     turnId,
@@ -1056,7 +1059,11 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow(props: {
                   ) : providerContextLifecycle ? (
                     <ProviderContextLifecycleDetails info={providerContextLifecycle} />
                   ) : providerHandoff ? (
-                    <ProviderHandoffDetails info={providerHandoff} />
+                    <ProviderHandoffDetails
+                      info={providerHandoff}
+                      projectId={projectId}
+                      threadId={threadId}
+                    />
                   ) : undefined
                 }
                 compact={compact}
@@ -1281,10 +1288,22 @@ function providerModelLabel(
 
 export function ProviderHandoffDetails(props: {
   info: NonNullable<TimelineWorkEntry["providerHandoff"]>;
+  projectId?: string | null | undefined;
+  threadId?: string | null | undefined;
 }) {
   const { t, formatLocale } = useTranslation();
 
-  const { info } = props;
+  const { info, projectId: projectIdProp, threadId: threadIdProp } = props;
+  const projectId = projectIdProp ?? null;
+  const threadId = threadIdProp ?? null;
+  const [packetOpen, setPacketOpen] = useState(false);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
+  const contextPanels = useContextPanels({
+    projectId: projectId as ProjectId | null,
+    threadId: threadId as ThreadId | null,
+    ...(info.activityId ? { handoffActivityId: info.activityId } : {}),
+    enabled: info.status === "completed",
+  });
   return (
     <div className="space-y-3" data-provider-handoff-details="true">
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border/45 bg-background/60 px-3 py-2.5 text-ui-sm">
@@ -1307,29 +1326,60 @@ export function ProviderHandoffDetails(props: {
           <>
             <dt className="text-muted-foreground/56">{t("chat:traitsPicker_context")}</dt>
             <dd className="text-foreground/84">
-              {info.contextText
+              {contextPanels.data?.packet?.dispatchInput.input
                 ? t("chat:characters", {
-                    value0: info.contextText.length.toLocaleString(formatLocale),
+                    value0:
+                      contextPanels.data.packet.dispatchInput.input.length.toLocaleString(
+                        formatLocale,
+                      ),
                   })
-                : t("chat:none")}
+                : t("chat:pending")}
             </dd>
           </>
         )}
       </dl>
-      {info.status === "completed" && info.contextText ? (
-        <section className="space-y-2">
-          <h3 className="text-ui-sm font-medium text-muted-foreground/56">
-            {t("chat:transferredContext")}
-          </h3>
-          <pre
-            className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/45 bg-background/60 px-3 py-2.5 font-chat-code text-chat-code leading-relaxed text-foreground/84"
-            data-provider-handoff-context="true"
-          >
-            {info.contextText}
-          </pre>
-          <p className="text-ui-xs text-muted-foreground/56">
-            {t("chat:sentAheadOfYourNextMessageSoTheNew")}
-          </p>
+      {info.status === "completed" ? (
+        <section className="space-y-2" data-provider-handoff-packet="true">
+          {contextPanels.pending && !contextPanels.data?.packet ? (
+            <p className="text-ui-sm text-muted-foreground" role="status">
+              {t("chat:handoffPacket")} · {t("chat:pending")}
+            </p>
+          ) : contextPanels.data?.packet ? (
+            <>
+              <h3 className="text-ui-sm font-medium text-muted-foreground/56">
+                {t("chat:handoffPacket")}
+              </h3>
+              <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg border border-border/45 bg-background/60 px-3 py-2.5 text-ui-sm">
+                <dt className="text-muted-foreground/56">{t("chat:handoffPacketId")}</dt>
+                <dd className="whitespace-pre-wrap break-words text-foreground/84">
+                  {contextPanels.data.packet.packet.packetId}
+                </dd>
+                <dt className="text-muted-foreground/56">{t("chat:handoffOmissions")}</dt>
+                <dd className="whitespace-pre-wrap break-words text-foreground/84">
+                  {JSON.stringify(contextPanels.data.packet.packet.omissions)}
+                </dd>
+              </dl>
+              <div className="rounded-lg border border-border/45 bg-background/60 px-3 py-2.5">
+                <button
+                  type="button"
+                  className="w-full text-left text-ui-sm font-medium text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-border-focus)]/60"
+                  aria-expanded={dispatchOpen}
+                  onClick={() => setDispatchOpen((open) => !open)}
+                >
+                  {t("chat:handoffExactInput")}
+                </button>
+                <DisclosureRegion open={dispatchOpen} contentClassName="pt-2">
+                  <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words font-chat-code text-chat-code leading-relaxed text-foreground/84">
+                    {JSON.stringify(contextPanels.data.packet.dispatchInput, null, 2)}
+                  </pre>
+                </DisclosureRegion>
+              </div>
+            </>
+          ) : (
+            <p className="text-ui-sm text-muted-foreground" role="status">
+              {t("chat:handoffPacket")} · {t("chat:contextUnavailable")}
+            </p>
+          )}
         </section>
       ) : null}
     </div>

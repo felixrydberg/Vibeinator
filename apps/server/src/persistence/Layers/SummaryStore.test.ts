@@ -142,6 +142,39 @@ const run = <A, E>(
   );
 
 describe("durable summary revisions", () => {
+  it("reports queued work and durable maintenance failures independently of summary availability", async () => {
+    await run(
+      Effect.gen(function* () {
+        yield* seed;
+        const store = yield* SummaryStoreRepository;
+        const sql = yield* SqlClient.SqlClient;
+        expect(yield* store.getRefreshState(project)).toBe("unavailable");
+        const pending = yield* store.appendCandidate({
+          expectedEpoch: 1,
+          candidate: candidate("refresh-state"),
+        });
+        expect(yield* store.getRefreshState(project)).toBe("pending");
+        yield* sql`CREATE TABLE IF NOT EXISTS summary_rewrite_maintenance (
+        scope_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL, last_error TEXT)`;
+        yield* sql`INSERT INTO summary_rewrite_maintenance(scope_key,epoch,last_error)
+        SELECT scope_key,epoch,'Provider failed' FROM summary_scopes WHERE project_id='p' AND thread_id IS NULL`;
+        expect(yield* store.getRefreshState(project)).toBe("failed");
+        yield* sql`UPDATE summary_rewrite_maintenance SET last_error=NULL`;
+        expect(yield* store.getRefreshState(project)).toBe("pending");
+        yield* store.commit(
+          commitInput(project, {
+            text: "Known facts",
+            sources: pending.sources,
+            candidateIds: [pending.candidateId],
+          }),
+        );
+        expect(yield* store.getRefreshState(project)).toBe("current");
+        yield* sql`UPDATE summary_rewrite_maintenance SET last_error='Old failure',epoch=epoch-1`;
+        expect(yield* store.getRefreshState(project)).toBe("current");
+      }),
+    );
+  });
+
   it("commits cited candidates atomically with the production Bun SQLite driver", async () => {
     const directory = await mkdtemp(join(tmpdir(), "vibeinator-summary-bun-"));
     try {

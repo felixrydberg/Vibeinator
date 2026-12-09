@@ -43,8 +43,12 @@ function HandoffEndpoint(props: {
 
 export const ProviderHandoffDivider = memo(function ProviderHandoffDivider({
   info,
+  projectId,
+  threadId,
 }: {
   readonly info: ProviderHandoffInfo;
+  readonly projectId?: string | null | undefined;
+  readonly threadId?: string | null | undefined;
 }) {
   const { t } = useTranslation();
 
@@ -86,7 +90,7 @@ export const ProviderHandoffDivider = memo(function ProviderHandoffDivider({
         <span aria-hidden className="h-px min-w-0 flex-1 bg-[color:var(--color-border-light)]" />
       </div>
       <DisclosureRegion open={open} contentClassName="pt-3">
-        <ProviderHandoffDetails info={info} />
+        <ProviderHandoffDetails info={info} projectId={projectId} threadId={threadId} />
       </DisclosureRegion>
     </div>
   );

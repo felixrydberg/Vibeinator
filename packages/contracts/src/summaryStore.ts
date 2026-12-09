@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { NonNegativeInt, PositiveInt } from "./baseSchemas";
 import {
+  DurableHandoffPacket,
   DurableRetentionCandidate,
   DurableSummaryRevision,
   InformationScope,
@@ -10,6 +11,8 @@ import {
   SummaryRevisionId,
   DURABLE_SUMMARY_MAX_CHARS,
 } from "./durableInformation";
+import { PreparedHandoffPacket } from "./handoffPacket";
+import { ProviderSendTurnInput } from "./provider";
 
 export const SummarySnapshot = Schema.Struct({
   scope: InformationScope,
@@ -18,6 +21,22 @@ export const SummarySnapshot = Schema.Struct({
   current: Schema.NullOr(DurableSummaryRevision),
 });
 export type SummarySnapshot = typeof SummarySnapshot.Type;
+export const ContextHandoffRecord = Schema.Struct({
+  packet: DurableHandoffPacket,
+  prepared: PreparedHandoffPacket,
+  dispatchInput: ProviderSendTurnInput,
+});
+export type ContextHandoffRecord = typeof ContextHandoffRecord.Type;
+export const SummaryRefreshState = Schema.Literals(["current", "pending", "failed", "unavailable"]);
+export type SummaryRefreshState = typeof SummaryRefreshState.Type;
+export const ContextPanelsResponse = Schema.Struct({
+  project: SummarySnapshot,
+  chat: SummarySnapshot,
+  projectRefresh: SummaryRefreshState,
+  chatRefresh: SummaryRefreshState,
+  packet: Schema.NullOr(ContextHandoffRecord),
+});
+export type ContextPanelsResponse = typeof ContextPanelsResponse.Type;
 export const AppendSummaryCandidateInput = Schema.Struct({
   expectedEpoch: PositiveInt,
   candidate: DurableRetentionCandidate,
