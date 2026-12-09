@@ -18515,6 +18515,45 @@ describe("ProviderCommandReactor", () => {
     expect((await readHarnessThread(harness))?.title).toBe("New thread");
   });
 
+  it("rejects queued promotion while another project owner is active", async () => {
+    const harness = await createHarness();
+    await seedQueuedTurnBehindLiveTurn(harness, {
+      liveTurnId: asTurnId("admission-owner-active"),
+      messageId: asMessageId("admission-owner-message"),
+      text: "owner turn",
+    });
+    const now = new Date().toISOString();
+    const competingThread = ThreadId.makeUnsafe("admission-competing-thread");
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.makeUnsafe("admission-competing-create"),
+        threadId: competingThread,
+        projectId: asProjectId("project-1"),
+        title: "Competing thread",
+        modelSelection: { provider: "codex", model: "gpt-5-codex" },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        branch: null,
+        worktreePath: null,
+        createdAt: now,
+      }),
+    );
+    await expect(
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.dispatch-queued",
+          commandId: CommandId.makeUnsafe("admission-competing-promote"),
+          threadId: competingThread,
+          messageId: asMessageId("admission-competing-message"),
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: now,
+        }),
+      ),
+    ).rejects.toThrow("already has an active coding turn");
+  });
+
   it("renames generic OpenCode first-turn thread titles using text generation", async () => {
     const harness = await createHarness({
       threadModelSelection: {

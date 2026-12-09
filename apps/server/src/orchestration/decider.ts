@@ -2303,7 +2303,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         const holder = activeProjectCodingTurn({
           readModel,
           projectId: targetProject.id,
-          excludeThreadId: targetThread.id,
+          targetThreadId: targetThread.id,
         });
         if (holder) {
           return yield* new OrchestrationCommandInvariantError({
@@ -2731,6 +2731,17 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command,
         threadId: command.threadId,
       });
+      const holder = activeProjectCodingTurn({
+        readModel,
+        projectId: thread.projectId,
+        targetThreadId: thread.id,
+      });
+      if (holder) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: projectCodingAdmissionDetail(thread.projectId, holder),
+        });
+      }
       yield* validateSidechatExecutionAvailable(command, thread);
       if (threadHasCheckpointRevertInProgress(thread)) {
         return yield* new OrchestrationCommandInvariantError({

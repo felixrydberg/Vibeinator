@@ -6261,10 +6261,16 @@ const make = Effect.gen(function* () {
 
   const drainQueuedTurnsForSession = Effect.fnUntraced(function* (threadId: ThreadId) {
     const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    const sessionOwner = yield* resolveThreadShell(sessionThreadId);
     const queuedThreadIds = new Set<ThreadId>([threadId]);
     for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
       if (restoredQueuedThreads.has(queuedThreadId)) continue;
       const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const queuedShell = yield* resolveThreadShell(queuedThread);
+      if (queuedShell?.projectId === sessionOwner?.projectId) {
+        queuedThreadIds.add(queuedThread);
+        continue;
+      }
       const providerThread = yield* resolveProviderSessionThread(queuedThread);
       const queuedSessionThreadId = providerThread?.id ?? queuedThread;
       if (queuedSessionThreadId === sessionThreadId) {

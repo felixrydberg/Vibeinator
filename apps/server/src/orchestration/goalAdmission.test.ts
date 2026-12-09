@@ -33,18 +33,18 @@ describe("project coding admission", () => {
   it("finds one active coding turn and excludes the requesting thread", () => {
     const holder = thread(otherThreadId, { running: true });
     const readModel = { threads: [thread(threadId), holder] } as never;
-    expect(activeProjectCodingTurn({ readModel, projectId, excludeThreadId: threadId })?.id).toBe(
+    expect(activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId })?.id).toBe(
       otherThreadId,
     );
     expect(
-      activeProjectCodingTurn({ readModel, projectId, excludeThreadId: otherThreadId })?.id,
+      activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId })?.id,
     ).toBeUndefined();
   });
 
   it("releases admission after interruption or failure", () => {
     const readModel = { threads: [thread(threadId), thread(otherThreadId)] } as never;
     expect(
-      activeProjectCodingTurn({ readModel, projectId, excludeThreadId: threadId }),
+      activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId }),
     ).toBeUndefined();
   });
 
@@ -55,9 +55,18 @@ describe("project coding admission", () => {
         thread(otherThreadId, { running: true, dispatchOrigin: "automation" }),
       ],
     } as never;
-    expect(activeProjectCodingTurn({ readModel, projectId, excludeThreadId: threadId })?.id).toBe(
+    expect(activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId })?.id).toBe(
       otherThreadId,
     );
+  });
+
+  it("allows a child turn owned by the active parent session", () => {
+    const parent = thread(threadId, { running: true });
+    const child = Object.assign(thread(otherThreadId), { parentThreadId: threadId });
+    const readModel = { threads: [parent, child] } as never;
+    expect(
+      activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId }),
+    ).toBeUndefined();
   });
 
   it("explains the authoritative holder", () => {
