@@ -9,12 +9,18 @@ const otherThreadId = ThreadId.makeUnsafe("thread-2");
 
 function thread(
   id: ThreadId,
-  input: { dispatchOrigin?: "user" | "agent" | "automation"; running?: boolean } = {},
+  input: {
+    dispatchOrigin?: "user" | "agent" | "automation";
+    running?: boolean;
+    parentThreadId?: ThreadId | null;
+    synthetic?: boolean;
+  } = {},
 ) {
+  const actualId = input.synthetic ? ThreadId.makeUnsafe(`subagent:${id}:task`) : id;
   return {
-    id,
+    id: actualId,
     projectId,
-    parentThreadId: null,
+    parentThreadId: input.parentThreadId ?? null,
     latestTurn: input.running
       ? {
           state: "running",
@@ -66,6 +72,32 @@ describe("project coding admission", () => {
     const readModel = { threads: [parent, child] } as never;
     expect(
       activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId }),
+    ).toBeUndefined();
+  });
+
+  it("keeps independent linked sessions in their own admission slot", () => {
+    const parent = thread(threadId, { running: true });
+    const child = Object.assign(thread(otherThreadId, { running: true }), {
+      parentThreadId: threadId,
+    });
+    const readModel = { threads: [parent, child] } as never;
+    expect(
+      activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId })?.id,
+    ).toBe(threadId);
+  });
+
+  it("keeps synthetic children owned by their parent even with a stale session row", () => {
+    const parent = thread(threadId, { running: true });
+    const child = Object.assign(thread(otherThreadId, { running: true, synthetic: true }), {
+      parentThreadId: threadId,
+    });
+    const readModel = { threads: [parent, child] } as never;
+    expect(
+      activeProjectCodingTurn({
+        readModel,
+        projectId,
+        targetThreadId: ThreadId.makeUnsafe("subagent:thread-2:task"),
+      }),
     ).toBeUndefined();
   });
 

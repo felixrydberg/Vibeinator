@@ -7936,14 +7936,27 @@ const make = Effect.gen(function* () {
     readonly createdAt: string;
   }) {
     const session = input.thread.session;
-    if (input.thread.parentThreadId !== null) {
+    // A deleted thread with no live session has nothing to retire. This is
+    // true for idle shared children as well; do not turn their harmless
+    // deletion into a retryable reactor failure.
+    if (!session || session.status === "stopped") return true;
+    // Provider-session ownership follows providerSessionThread.ts: synthetic
+    // children and linked children without their own session share the parent.
+    // A linked child with a session is an independent runtime and must be
+    // retired by its own id. Never stop a parent as a side effect of deleting
+    // a shared child.
+    const ownsProviderSession =
+      !input.thread.id.startsWith("subagent:") &&
+      (input.thread.parentThreadId === null || session !== null);
+    if (!ownsProviderSession) {
       yield* Effect.logWarning("provider command reactor deferred deleted child retirement", {
         threadId: input.thread.id,
         parentThreadId: input.thread.parentThreadId,
       });
-      return false;
+      // The parent owns this runtime; deleting the child must not stop or
+      // block the parent's session. Child-local cleanup can complete safely.
+      return true;
     }
-    if (!session || session.status === "stopped") return true;
     if (!providerService.stopRuntimeSession) {
       yield* Effect.logWarning("provider command reactor cannot retire deleted thread session", {
         threadId: input.thread.id,

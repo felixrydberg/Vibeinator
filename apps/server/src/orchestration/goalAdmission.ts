@@ -15,17 +15,24 @@ function providerSessionOwner(
   const visited = new Set<ThreadId>();
   while (!visited.has(current.id)) {
     visited.add(current.id);
+    // Synthetic subagent rows are delivery/projection identities, never
+    // provider-session owners. A linked non-synthetic child with its own
+    // session is an independent runtime and must retain that ownership.
+    if (!current.id.startsWith("subagent:") && current.session) return current;
     const parent = current.parentThreadId
-      ? readModel.threads.find((candidate) => candidate.id === current.parentThreadId)
+      ? readModel.threads.find(
+          (candidate) =>
+            candidate.id === current.parentThreadId &&
+            (candidate.deletedAt === undefined || candidate.deletedAt === null),
+        )
       : readModel.threads
           .filter(
             (candidate) =>
-              candidate.deletedAt === null &&
+              (candidate.deletedAt === undefined || candidate.deletedAt === null) &&
               candidate.projectId === current.projectId &&
               current.id.startsWith(`subagent:${candidate.id}:`),
           )
           .toSorted((left, right) => right.id.length - left.id.length)[0];
-    if (!parent && (current.session || !current.id.startsWith("subagent:"))) return current;
     if (!parent) return current;
     current = parent;
   }

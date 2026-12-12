@@ -29353,6 +29353,61 @@ describe("ProviderCommandReactor", () => {
     expect(harness.stopRuntimeSession).toHaveBeenCalledWith({ threadId });
   });
 
+  it("retires an independent linked child without stopping its parent", async () => {
+    const harness = await createHarness();
+    const parentId = ThreadId.makeUnsafe("thread-1");
+    const childId = ThreadId.makeUnsafe("linked-child");
+    const now = new Date().toISOString();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.makeUnsafe("cmd-create-independent-child"),
+        threadId: childId,
+        parentThreadId: parentId,
+        projectId: asProjectId("project-1"),
+        title: "Independent child",
+        modelSelection: { provider: "codex", model: "gpt-5-codex" },
+        runtimeMode: "approval-required",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        branch: null,
+        worktreePath: null,
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("cmd-seed-independent-child-session"),
+        threadId: childId,
+        session: {
+          threadId: childId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: asTurnId("turn-independent-child"),
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.makeUnsafe("cmd-delete-independent-child"),
+        threadId: childId,
+      }),
+    );
+    await waitFor(async () => {
+      const readModel = await Effect.runPromise(harness.engine.getReadModel());
+      return (
+        readModel.threads.find((thread) => thread.id === childId)?.session?.status === "stopped"
+      );
+    });
+    expect(harness.stopRuntimeSession).toHaveBeenCalledWith({ threadId: childId });
+    expect(harness.stopRuntimeSession).not.toHaveBeenCalledWith({ threadId: parentId });
+  });
+
   it("serializes archive cleanup through the durable provider intent source", async () => {
     const harness = await createHarness();
     const now = new Date().toISOString();
