@@ -1093,9 +1093,17 @@ export const makeAgentGateway = Effect.gen(function* () {
         const blocked = args.blocked === true;
         const evidence = readStringArg(args, "evidence")?.trim();
         const progressReport = !achieved && !blocked && evidence !== undefined;
+        const hasGoalArgument = "goal" in args;
         if (achieved && blocked) {
           return yield* Effect.fail(
             new ToolInputError(`Arguments "achieved" and "blocked" are mutually exclusive.`),
+          );
+        }
+        if (hasGoalArgument && (achieved || blocked || progressReport)) {
+          return yield* Effect.fail(
+            new ToolInputError(
+              `Arguments "goal" and goal status/progress evidence describe different intents; provide only one.`,
+            ),
           );
         }
         if ((achieved || blocked) && !evidence) {
@@ -1103,7 +1111,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             new ToolInputError(`Argument "evidence" is required when achieved or blocked is true.`),
           );
         }
-        const goal = achieved || blocked ? "" : readThreadGoalArg(args);
+        const goal = achieved || blocked || progressReport ? "" : readThreadGoalArg(args);
         const caller = yield* requireThreadShell(context.callerThreadId);
         const target = yield* requireThreadShell(threadId);
         yield* assertCallerMayDriveThread(caller, target);
@@ -1135,7 +1143,13 @@ export const makeAgentGateway = Effect.gen(function* () {
             type: "thread.meta.update",
             commandId: CommandId.makeUnsafe(`agent:${randomUUID()}:goal`),
             threadId: target.id,
-            ...(achieved ? { goalAchieved: true } : blocked ? { goalBlocked: true } : { goal }),
+            ...(achieved
+              ? { goalAchieved: true }
+              : blocked || progressReport
+                ? blocked
+                  ? { goalBlocked: true }
+                  : {}
+                : { goal }),
             ...(achieved || blocked
               ? evidence !== undefined
                 ? { goalEvidence: evidence }

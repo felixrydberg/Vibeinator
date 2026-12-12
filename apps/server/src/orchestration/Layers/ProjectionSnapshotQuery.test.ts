@@ -2696,6 +2696,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           goal: "",
           goalStartedAt: null,
           goalPausedAt: null,
+          goalRevisionId: null,
           latestTurn: {
             turnId: asTurnId("turn-shell"),
             state: "completed",

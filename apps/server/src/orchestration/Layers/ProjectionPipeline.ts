@@ -764,6 +764,15 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               ...(event.payload.goalPausedAt !== undefined
                 ? { goalPausedAt: event.payload.goalPausedAt }
                 : {}),
+              ...(event.payload.goalBlockedAt !== undefined
+                ? { goalBlockedAt: event.payload.goalBlockedAt }
+                : {}),
+              ...(event.payload.goalBlockedEvidence !== undefined
+                ? { goalBlockedEvidence: event.payload.goalBlockedEvidence }
+                : {}),
+              ...(event.payload.goalRevisionId !== undefined
+                ? { goalRevisionId: event.payload.goalRevisionId }
+                : {}),
               ...(event.payload.goalAchievements !== undefined
                 ? { goalAchievements: event.payload.goalAchievements }
                 : {}),
