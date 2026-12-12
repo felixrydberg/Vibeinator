@@ -78,7 +78,12 @@ manager.on("event", (event) => {
       outputClasses: classifyNativeMessage(item?.aggregatedOutput ?? item?.output ?? item?.result),
     });
   }
-  if (event.kind === "request" || event.method === "turn/completed") {
+  if (
+    event.kind === "request" ||
+    event.method === "turn/completed" ||
+    event.method === "turn/aborted" ||
+    event.textDelta !== undefined
+  ) {
     const requestCommand =
       event.kind === "request" && typeof payload?.command === "string"
         ? payload.command
@@ -95,6 +100,9 @@ manager.on("event", (event) => {
       method: event.method,
       requestId: event.requestId,
       requestKind: event.requestKind,
+      turnId: event.turnId,
+      textDelta: event.textDelta,
+      payload: event.payload,
       ...(event.kind === "request"
         ? {
             approvalSafe:
@@ -109,10 +117,30 @@ manager.on("event", (event) => {
   }
 });
 
-async function waitForCompleted(threadId: ThreadId): Promise<void> {
+async function waitForCompleted(
+  threadId: ThreadId,
+  turnId: string,
+  expected: string,
+): Promise<void> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    if ((await manager.readThread(threadId)).turns.at(-1)?.status === "completed") return;
+    const completion = events.find(
+      (event) =>
+        event.threadId === threadId && event.method === "turn/completed" && event.turnId === turnId,
+    );
+    if (completion) {
+      const payload = asRecord(completion.payload);
+      const turn = asRecord(payload?.turn);
+      if (turn?.status !== "completed")
+        throw new Error(`Codex turn completed with unexpected status: ${String(turn?.status)}`);
+      const streamed = events
+        .filter((event) => event.threadId === threadId && event.turnId === turnId)
+        .map((event) => (typeof event.textDelta === "string" ? event.textDelta : ""))
+        .join("");
+      if (!streamed.includes(expected))
+        throw new Error(`Codex streamed content did not include expected marker ${expected}.`);
+      return;
+    }
     await sleep(500);
   }
   throw new Error(`Timed out waiting for completed turn on ${threadId}.`);
@@ -134,12 +162,12 @@ try {
     threadId,
     provider: "codex",
     cwd: workspaceDir,
-    runtimeMode: "full-access",
+    runtimeMode: "approval-required",
     agentGatewayCapabilityInput: AGENT_GATEWAY_NO_CAPABILITIES,
     providerOptions: { codex: { binaryPath: process.env.CODEX_BINARY_PATH } },
   });
-  await manager.sendTurn({ threadId, input: "Reply with exactly LIVE_OK." });
-  await waitForCompleted(threadId);
+  const initialTurn = await manager.sendTurn({ threadId, input: "Reply with exactly LIVE_OK." });
+  await waitForCompleted(threadId, initialTurn.turnId, "LIVE_OK");
 
   const current = await waitForSessionCursor(threadId);
   const generation = readCodexSharedContinuationGeneration({
@@ -155,7 +183,7 @@ try {
         ? Object.keys(current.resumeCursor as Record<string, unknown>)
         : typeof current.resumeCursor;
     throw new Error(
-      `Live session returned no native thread identity (${JSON.stringify(cursorShape)}).`,
+      `Live session returned no native thread identity (${typeof cursorShape === "string" ? cursorShape : "object"}).`,
     );
   }
   await manager.stopSession(threadId);
@@ -163,7 +191,7 @@ try {
     threadId,
     provider: "codex",
     cwd: workspaceDir,
-    runtimeMode: "full-access",
+    runtimeMode: "approval-required",
     resumeCursor: current.resumeCursor,
     expectedCodexContinuationGeneration: generation,
     agentGatewayCapabilityInput: AGENT_GATEWAY_NO_CAPABILITIES,
@@ -174,8 +202,33 @@ try {
   if (resumedNativeThreadId !== originalNativeThreadId) {
     throw new Error("Live resume changed the native thread identity.");
   }
-  await manager.sendTurn({ threadId, input: "Reply with exactly LIVE_RESUMED." });
-  await waitForCompleted(threadId);
+  const resumedTurn = await manager.sendTurn({
+    threadId,
+    input: "Reply with exactly LIVE_RESUMED.",
+  });
+  await waitForCompleted(threadId, resumedTurn.turnId, "LIVE_RESUMED");
+
+  const interruptedTurn = await manager.sendTurn({
+    threadId,
+    input: "Write a long answer beginning with INTERRUPT_ME and continue for several paragraphs.",
+  });
+  await sleep(500);
+  await manager.interruptTurn(threadId);
+  const interruptDeadline = Date.now() + 30_000;
+  const isInterruptedTerminal = (event: Record<string, unknown>): boolean => {
+    if (event.threadId !== threadId || event.turnId !== interruptedTurn.turnId) return false;
+    const payload = asRecord(event.payload);
+    const abandonedBy = typeof payload?.abandonedBy === "string" ? payload.abandonedBy : "";
+    const synthetic = abandonedBy === "provider-already-idle" || abandonedBy === "turnIdleWatchdog";
+    if (synthetic) return false;
+    if (event.method === "turn/aborted") return true;
+    if (event.method !== "turn/completed") return false;
+    const turn = asRecord(asRecord(event.payload)?.turn);
+    return turn?.status === "interrupted";
+  };
+  while (Date.now() < interruptDeadline && !events.some(isInterruptedTerminal)) await sleep(250);
+  if (!events.some(isInterruptedTerminal))
+    throw new Error("Codex interruption was not independently confirmed by turn/aborted.");
 
   const approvalThreadId = ThreadId.makeUnsafe(`live-approval-${randomUUID()}`);
   await manager.startSession({
@@ -210,14 +263,7 @@ try {
       ApprovalRequestId.makeUnsafe(approvalRequest.requestId as string),
       "cancel",
     );
-    throw new Error(
-      `Refusing unexpected approval command: ${JSON.stringify({
-        requestKind: approvalRequest.requestKind,
-        approvalCwd: approvalRequest.approvalCwd,
-        approvalExecutable: approvalRequest.approvalExecutable,
-        commandDiagnostics,
-      })}`,
-    );
+    throw new Error("Refusing unexpected approval command.");
   }
   await manager.respondToRequest(
     approvalThreadId,
@@ -243,9 +289,7 @@ try {
           ApprovalRequestId.makeUnsafe(requestId),
           "cancel",
         );
-        throw new Error(
-          `Refusing unexpected follow-up approval request: ${JSON.stringify(nextRequest)}`,
-        );
+        throw new Error("Refusing unexpected follow-up approval request.");
       }
       await manager.respondToRequest(
         approvalThreadId,
@@ -269,15 +313,7 @@ try {
       readFileSync(qualificationFile, "utf8").trimEnd() !== "LIVE_QUALIFIED"
     ) {
       throw new Error(
-        `Approved disposable file operation did not produce the exact expected file: ${JSON.stringify(
-          {
-            approvalRequestKind: approvalRequest.requestKind,
-            approvalCwd: approvalRequest.approvalCwd,
-            approvalExecutable: approvalRequest.approvalExecutable,
-            commandDiagnostics,
-            turnCompletions: events.filter((event) => event.method === "turn/completed"),
-          },
-        )}`,
+        "Approved disposable file operation did not produce the exact expected file.",
       );
     }
     await manager.interruptTurn(approvalThreadId);
@@ -294,7 +330,14 @@ try {
       approvalRequestKind: approvalRequest.requestKind,
       approvalDecision,
       commandDiagnostics,
-      turnCompletions: events.filter((event) => event.method === "turn/completed"),
+      turnCompletions: events
+        .filter((event) => event.method === "turn/completed")
+        .map((event) => ({
+          threadId: event.threadId,
+          turnId: event.turnId,
+          method: event.method,
+          status: asRecord(asRecord(event.payload)?.turn)?.status,
+        })),
     }),
   );
 } finally {

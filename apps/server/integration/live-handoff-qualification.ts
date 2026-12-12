@@ -74,7 +74,13 @@ const packet = buildHandoffPacket({
   unsummarizedSources: 1,
 });
 const manager = new CodexAppServerManager();
+const codexEvents: Array<Record<string, unknown>> = [];
 manager.on("event", (event) => {
+  if (
+    event.threadId === threadId &&
+    (event.method === "turn/completed" || event.textDelta !== undefined)
+  )
+    codexEvents.push(event as unknown as Record<string, unknown>);
   if (
     event.kind === "request" &&
     event.threadId === threadId &&
@@ -95,6 +101,14 @@ const program = Effect.gen(function* () {
   const handoffStore = yield* HandoffStore;
   const archive = yield* NativeArchiveRepository;
   const adapter = yield* ClaudeAdapter;
+  const claudeEvents: Array<any> = [];
+  yield* Effect.forkScoped(
+    Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.sync(() => {
+        if (event.threadId === threadId) claudeEvents.push(event);
+      }),
+    ),
+  );
   const codex = yield* Effect.promise(() =>
     manager.startSession({
       threadId,
@@ -143,11 +157,20 @@ const program = Effect.gen(function* () {
     new TextDecoder("utf-8", { fatal: true }).decode(dispatchBytes),
   ) as {
     input?: unknown;
+    modelSelection?: { model?: unknown };
   };
   if (typeof storedDispatchInput.input !== "string" || storedDispatchInput.input !== dispatchText)
     throw new Error("Durable handoff packet did not preserve exact dispatch input.");
   const storedDispatchText = storedDispatchInput.input;
-  yield* Effect.promise(() => manager.sendTurn({ threadId, input: storedDispatchText }));
+  if (storedDispatchInput.modelSelection?.model !== codexModel)
+    throw new Error("Durable handoff packet did not preserve the selected Codex model.");
+  const codexTurn = yield* Effect.promise(() =>
+    manager.sendTurn({
+      threadId,
+      input: storedDispatchText,
+      model: storedDispatchInput.modelSelection?.model as string,
+    }),
+  );
   const deadline = Date.now() + 90_000;
   yield* Effect.promise(async () => {
     while (
@@ -160,6 +183,17 @@ const program = Effect.gen(function* () {
     (yield* Effect.promise(() => manager.readThread(threadId))).turns.at(-1)?.status !== "completed"
   )
     throw new Error("Codex handoff source turn did not complete within 90 seconds.");
+  const codexCompletion = codexEvents.find(
+    (event) => event.method === "turn/completed" && event.turnId === codexTurn.turnId,
+  );
+  if (!codexCompletion)
+    throw new Error("Codex source turn lacks a correlated turn/completed event.");
+  const codexStream = codexEvents
+    .filter((event) => event.turnId === codexTurn.turnId)
+    .map((event) => (typeof event.textDelta === "string" ? event.textDelta : ""))
+    .join("");
+  if (!codexStream.includes("HANDOFF_LIVE_OK"))
+    throw new Error("Codex handoff output did not include expected marker HANDOFF_LIVE_OK.");
   yield* Effect.promise(() => manager.stopSession(threadId));
   const claudeSession = yield* adapter.startSession({
     threadId,
@@ -172,17 +206,57 @@ const program = Effect.gen(function* () {
       model: "claude-sonnet-5",
     },
   });
-  yield* adapter.sendTurn({ threadId, input: storedDispatchText, attachments: [] });
+  const claudeTurn = yield* adapter.sendTurn({
+    threadId,
+    input: storedDispatchText,
+    attachments: [],
+  });
   const claudeDeadline = Date.now() + 90_000;
   yield* Effect.promise(async () => {
     while (
       Date.now() < claudeDeadline &&
-      (await Effect.runPromise(adapter.readThread(threadId))).turns.at(-1)?.status !== "completed"
+      !claudeEvents.some(
+        (event) =>
+          event.type === "turn.completed" &&
+          event.threadId === threadId &&
+          event.turnId === claudeTurn.turnId &&
+          event.payload?.state === "completed",
+      )
     )
       await new Promise((resolve) => setTimeout(resolve, 250));
   });
-  if ((yield* adapter.readThread(threadId)).turns.at(-1)?.status !== "completed")
+  if (
+    !claudeEvents.some(
+      (event) =>
+        event.type === "turn.completed" &&
+        event.threadId === threadId &&
+        event.turnId === claudeTurn.turnId &&
+        event.payload?.state === "completed",
+    )
+  )
     throw new Error("Claude handoff turn did not complete within 90 seconds.");
+  const claudeCompletion = claudeEvents.find(
+    (event) =>
+      event.type === "turn.completed" &&
+      event.threadId === threadId &&
+      event.turnId === claudeTurn.turnId,
+  );
+  if (!claudeCompletion) throw new Error("Claude handoff lacks a correlated turn.completed event.");
+  if (claudeCompletion.payload?.state !== "completed")
+    throw new Error(
+      `Claude handoff event has unexpected state: ${String(claudeCompletion.payload?.state)}`,
+    );
+  const claudeStream = claudeEvents
+    .filter(
+      (event) =>
+        event.threadId === threadId &&
+        event.turnId === claudeTurn.turnId &&
+        event.type === "content.delta",
+    )
+    .map((event) => event.payload?.delta ?? "")
+    .join("");
+  if (!claudeStream.includes("HANDOFF_LIVE_OK"))
+    throw new Error("Claude handoff output did not include expected marker HANDOFF_LIVE_OK.");
   if (stored.prepared.dispatchText !== packet.dispatchText)
     throw new Error("Durable handoff packet did not preserve exact dispatch text.");
   yield* adapter.stopSession(threadId);
@@ -191,6 +265,7 @@ const program = Effect.gen(function* () {
       {
         codexStarted: Boolean(codex.threadId),
         codexSourceTurnCompleted: true,
+        codexEffectiveModel: codexModel,
         claudeStarted: Boolean(claudeSession.threadId),
         claudeHandoffTurnCompleted: true,
         exactLatestRequestIncluded: storedDispatchText.includes(
@@ -212,6 +287,7 @@ const program = Effect.gen(function* () {
   Effect.provide(migrationLayer),
   Effect.provide(sqliteLayer),
   Effect.provide(NodeServices.layer),
+  Effect.scoped,
 );
 try {
   await Effect.runPromise(program);
