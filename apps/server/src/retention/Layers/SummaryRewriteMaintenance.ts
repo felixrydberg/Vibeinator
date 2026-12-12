@@ -37,8 +37,8 @@ const make = Effect.gen(function* () {
     sql.withTransaction(
       Effect.gen(function* () {
         const now = new Date().toISOString();
-        yield* sql`INSERT OR IGNORE INTO summary_rewrite_maintenance(scope_key, epoch)
-        SELECT scope_key, epoch FROM summary_scopes`;
+        yield* sql`INSERT OR IGNORE INTO summary_rewrite_maintenance(scope_key, epoch, completed_turn_cursor)
+        SELECT scope_key, epoch, last_invalidation_sequence FROM summary_scopes`;
         yield* sql`UPDATE summary_rewrite_maintenance
         SET epoch = (SELECT epoch FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key),
             completed_turn_cursor = (SELECT last_invalidation_sequence FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key), claimed_at = NULL, retry_after = NULL, last_error = NULL
@@ -133,20 +133,10 @@ const make = Effect.gen(function* () {
       WHERE refs.owner_kind = 'candidate' AND refs.owner_id IN ${sql.in(candidateIds)}
       ORDER BY events.sequence, sections.start_offset, refs.owner_id`;
       const sourceByCandidate = new Map(sourceRows.map((row) => [row.candidateId, row]));
-      const enriched: ReadonlyArray<SummaryRewriteCandidate> = candidates
-        .flatMap((candidate) => {
-          const source = sourceByCandidate.get(candidate.candidateId);
-          return source === undefined ? [] : [{ ...candidate, sourceText: source.text }];
-        })
-        .toSorted((a, b) => {
-          const byOrchestration =
-            a.sourceWatermark.orchestrationSequence - b.sourceWatermark.orchestrationSequence;
-          return (
-            byOrchestration ||
-            a.sourceWatermark.captureSequence - b.sourceWatermark.captureSequence ||
-            a.candidateId.localeCompare(b.candidateId)
-          );
-        });
+      const enriched: ReadonlyArray<SummaryRewriteCandidate> = candidates.flatMap((candidate) => {
+        const source = sourceByCandidate.get(candidate.candidateId);
+        return source === undefined ? [] : [{ ...candidate, sourceText: source.text }];
+      });
       if (enriched.length === 0) {
         claimedWork = null;
         yield* release(work, "Pending candidates have no immutable source sections");
