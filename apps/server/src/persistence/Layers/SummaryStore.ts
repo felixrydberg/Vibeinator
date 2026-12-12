@@ -273,7 +273,9 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
           const rows = yield* sql<{
             json: string;
           }>`SELECT record_json AS json FROM summary_candidates
-      WHERE scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending' ORDER BY candidate_id LIMIT ${limit}`;
+      WHERE scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending'
+      ORDER BY json_extract(record_json, '$.sourceWatermark.orchestrationSequence'),
+        json_extract(record_json, '$.sourceWatermark.captureSequence'), candidate_id LIMIT ${limit}`;
           return yield* Effect.forEach(rows, (row) => parse(DurableRetentionCandidate, row.json));
         }),
       ),
@@ -299,7 +301,14 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
           const refs = yield* validateSources(input.scope, input.sources, input.processedThrough);
           if (new Set(input.candidateIds).size !== input.candidateIds.length)
             return yield* Effect.fail(failure("invalid-input"));
-          const cited = new Set(input.sources.map(sourceKey));
+          if (
+            new Set(input.citedCandidateIds).size !== input.citedCandidateIds.length ||
+            input.citedCandidateIds.some((id) => !input.candidateIds.includes(id))
+          )
+            return yield* Effect.fail(failure("invalid-input"));
+          const cited = new Set(
+            input.citedCandidateIds.length === 0 ? input.candidateIds : input.citedCandidateIds,
+          );
           for (const id of input.candidateIds) {
             const rows = yield* sql<{
               json: string;
@@ -307,9 +316,14 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
         WHERE candidate_id = ${id} AND scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending'`;
             if (!rows[0]) return yield* Effect.fail(failure("conflict"));
             const candidate = yield* parse(DurableRetentionCandidate, rows[0].json);
+            if (!covers(input.processedThrough, candidate.sourceWatermark))
+              return yield* Effect.fail(failure("source-unavailable"));
             if (
-              !covers(input.processedThrough, candidate.sourceWatermark) ||
-              candidate.sources.some((source) => !cited.has(sourceKey(source)))
+              cited.has(id) &&
+              candidate.sources.some(
+                (source) =>
+                  !input.sources.some((retained) => sourceKey(retained) === sourceKey(source)),
+              )
             )
               return yield* Effect.fail(failure("source-unavailable"));
           }

@@ -48,6 +48,7 @@ const commitInput = (
   sources: [],
   processedThrough: watermark,
   candidateIds: [],
+  citedCandidateIds: [],
   generation: null,
   ...overrides,
 });

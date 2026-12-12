@@ -41,7 +41,7 @@ const make = Effect.gen(function* () {
         SELECT scope_key, epoch FROM summary_scopes`;
         yield* sql`UPDATE summary_rewrite_maintenance
         SET epoch = (SELECT epoch FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key),
-            completed_turn_cursor = 0, claimed_at = NULL, retry_after = NULL, last_error = NULL
+            completed_turn_cursor = (SELECT last_invalidation_sequence FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key), claimed_at = NULL, retry_after = NULL, last_error = NULL
         WHERE epoch <> (SELECT epoch FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key)`;
         const rows = yield* sql<Work>`
         SELECT scope.scope_key AS key, scope.project_id AS "projectId", scope.thread_id AS "threadId",
@@ -111,8 +111,14 @@ const make = Effect.gen(function* () {
         return "skipped" as const;
       }
       const candidateIds = candidates.map((candidate) => candidate.candidateId);
-      const sourceRows = yield* sql<{ candidateId: string; text: string }>`
+      const sourceRows = yield* sql<{
+        candidateId: string;
+        text: string;
+        sequence: number;
+        startOffset: number;
+      }>`
       SELECT refs.owner_id AS "candidateId",
+        events.sequence, sections.start_offset AS "startOffset",
         substr(CASE sections.field
           WHEN 'message-text' THEN json_quote(json_extract(events.payload_json, '$.text'))
           WHEN 'tool-payload' THEN json_quote(json_extract(events.payload_json, '$.activity.payload'))
@@ -124,12 +130,23 @@ const make = Effect.gen(function* () {
           sections.start_offset + 1, sections.end_offset - sections.start_offset) AS text
       FROM summary_source_refs AS refs JOIN orchestration_events AS events ON events.event_id = refs.event_id
       JOIN retention_sections AS sections ON sections.candidate_id = refs.owner_id
-      WHERE refs.owner_kind = 'candidate' AND refs.owner_id IN ${sql.in(candidateIds)}`;
-      const sourceByCandidate = new Map(sourceRows.map((row) => [row.candidateId, row.text]));
-      const enriched: ReadonlyArray<SummaryRewriteCandidate> = candidates.flatMap((candidate) => {
-        const sourceText = sourceByCandidate.get(candidate.candidateId);
-        return sourceText === undefined ? [] : [{ ...candidate, sourceText }];
-      });
+      WHERE refs.owner_kind = 'candidate' AND refs.owner_id IN ${sql.in(candidateIds)}
+      ORDER BY events.sequence, sections.start_offset, refs.owner_id`;
+      const sourceByCandidate = new Map(sourceRows.map((row) => [row.candidateId, row]));
+      const enriched: ReadonlyArray<SummaryRewriteCandidate> = candidates
+        .flatMap((candidate) => {
+          const source = sourceByCandidate.get(candidate.candidateId);
+          return source === undefined ? [] : [{ ...candidate, sourceText: source.text }];
+        })
+        .toSorted((a, b) => {
+          const byOrchestration =
+            a.sourceWatermark.orchestrationSequence - b.sourceWatermark.orchestrationSequence;
+          return (
+            byOrchestration ||
+            a.sourceWatermark.captureSequence - b.sourceWatermark.captureSequence ||
+            a.candidateId.localeCompare(b.candidateId)
+          );
+        });
       if (enriched.length === 0) {
         claimedWork = null;
         yield* release(work, "Pending candidates have no immutable source sections");
@@ -152,10 +169,20 @@ const make = Effect.gen(function* () {
         yield* release(work, `Unsupported summary rewrite provider: ${selection.provider}`);
         return "skipped" as const;
       }
+      const processedThrough = {
+        orchestrationSequence: Math.max(
+          snapshot.current?.processedThrough.orchestrationSequence ?? 0,
+          ...enriched.map((candidate) => candidate.sourceWatermark.orchestrationSequence),
+        ),
+        captureSequence: Math.max(
+          snapshot.current?.processedThrough.captureSequence ?? 0,
+          ...enriched.map((candidate) => candidate.sourceWatermark.captureSequence),
+        ),
+      };
       const generated = yield* rewrite.rewrite({
         current: snapshot.current,
         candidates: enriched,
-        processedThrough: { orchestrationSequence: work.through, captureSequence: 0 },
+        processedThrough,
         cwd: work.root,
         modelSelection: selection,
       });
@@ -165,7 +192,7 @@ const make = Effect.gen(function* () {
         yield* release(work, "Provider did not cite the complete rewrite batch");
         return "skipped" as const;
       }
-      const processedThrough = { orchestrationSequence: work.through, captureSequence: 0 };
+
       const didCommit = yield* sql.withTransaction(
         Effect.gen(function* () {
           const fresh = yield* sql<{
@@ -191,6 +218,7 @@ const make = Effect.gen(function* () {
             text: generated.text,
             sources: generated.sources,
             candidateIds: consumedCandidateIds,
+            citedCandidateIds: generated.citedCandidateIds ?? consumedCandidateIds,
             processedThrough,
             generation: {
               provider: selection.provider,
@@ -198,9 +226,7 @@ const make = Effect.gen(function* () {
               model: selection.model ?? "unknown",
             },
           });
-          const cadenceCursor = hasUnbatchedPending
-            ? work.cursor
-            : processedThrough.orchestrationSequence;
+          const cadenceCursor = hasUnbatchedPending ? work.cursor : work.through;
           yield* sql`UPDATE summary_rewrite_maintenance SET completed_turn_cursor = ${cadenceCursor}, claimed_at = NULL,
           retry_after = NULL, last_error = NULL WHERE scope_key = ${work.key} AND claimed_at = ${work.claimToken}`;
           return true;
