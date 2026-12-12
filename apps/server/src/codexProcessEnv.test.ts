@@ -1112,7 +1112,8 @@ describe("buildCodexProcessEnv account overlays", () => {
 
   it("fails when shadow-home auth cannot be linked into the account overlay", async () => {
     const fixture = makeAccountFixture();
-    writeFileSync(path.join(fixture.shadowHomePath, "auth.json"), '{"account":"work"}', "utf8");
+    const shadowAuthPath = path.join(fixture.shadowHomePath, "auth.json");
+    writeFileSync(shadowAuthPath, '{"account":"work"}', "utf8");
     const firstEnv = await buildCodexProcessEnv({
       env: fixture.env,
       homePath: fixture.homePath,
@@ -1127,13 +1128,15 @@ describe("buildCodexProcessEnv account overlays", () => {
     }
     unlinkSync(path.join(overlayHomePath, "auth.json"));
     if (process.platform === "win32") {
+      const symlink = vi.fn(async () => {
+        throw Object.assign(new Error("EACCES: link denied"), { code: "EACCES" });
+      });
+      const copyFile = vi.fn(async () => {
+        throw Object.assign(new Error("EACCES: copy denied"), { code: "EACCES" });
+      });
       const failLinker = {
-        symlink: async () => {
-          throw Object.assign(new Error("EACCES: link denied"), { code: "EACCES" });
-        },
-        copyFile: async () => {
-          throw Object.assign(new Error("EACCES: copy denied"), { code: "EACCES" });
-        },
+        symlink,
+        copyFile,
       } as unknown as CodexOverlayEntryLinker;
       try {
         await expect(
@@ -1145,7 +1148,16 @@ describe("buildCodexProcessEnv account overlays", () => {
             platform: "win32",
             overlayEntryLinker: failLinker,
           }),
-        ).rejects.toThrow(/EACCES|EEXIST|EPERM/);
+        ).rejects.toThrow("EACCES: copy denied");
+        expect(symlink).toHaveBeenCalledWith(
+          shadowAuthPath,
+          path.join(overlayHomePath, "auth.json"),
+          "file",
+        );
+        expect(copyFile).toHaveBeenCalledWith(
+          shadowAuthPath,
+          path.join(overlayHomePath, "auth.json"),
+        );
       } finally {
         rmSync(fixture.root, { recursive: true, force: true });
       }
