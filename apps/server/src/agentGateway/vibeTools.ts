@@ -1,4 +1,4 @@
-import { readFile, readdir } from "node:fs/promises";
+import { open, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { Effect } from "effect";
@@ -179,6 +179,21 @@ async function workspacePath(root: string, requested: string | undefined): Promi
   return canonical;
 }
 
+async function readBoundedUtf8(path: string, byteOffset: number): Promise<string> {
+  const handle = await open(path, "r");
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new ToolInputError("Path is not a regular file.");
+    if (stat.size > 1_000_000) throw new ToolInputError("File exceeds the 1 MB read limit.");
+    const bytes = Buffer.alloc(stat.size);
+    await handle.read(bytes, 0, bytes.length, 0);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return textFromUtf8Offset(text, byteOffset);
+  } finally {
+    await handle.close();
+  }
+}
+
 function textFromUtf8Offset(value: string, byteOffset: number): string {
   const bytes = Buffer.from(value, "utf8");
   if (!Number.isSafeInteger(byteOffset) || byteOffset < 0 || byteOffset > bytes.byteLength)
@@ -252,7 +267,10 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
           );
         }
         if (name === "vibe.browser") {
-          const browserName = `browser_${operation}`;
+          // The retained catalogue has no browser_snapshot operation. Tabs is
+          // the supported semantic observation surface; keep the coarse API's
+          // snapshot intent while dispatching only to a real catalogue entry.
+          const browserName = operation === "snapshot" ? "browser_tabs" : "browser_navigate";
           return yield* delegate(
             input.browserTools,
             browserName,
@@ -270,12 +288,11 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
             catch: (error) => error,
           });
           if (operation === "read") {
-            const content = yield* Effect.tryPromise(() => readFile(path, "utf8"));
             const byteOffset = readNumberArg(args, "byteOffset") ?? 0;
             const value = {
               sourceId: path,
               byteOffset,
-              content: textFromUtf8Offset(content, byteOffset),
+              content: yield* Effect.tryPromise(() => readBoundedUtf8(path, byteOffset)),
             };
             const retrieval = input.captureOutput
               ? yield* input.captureOutput(context, value)
@@ -299,10 +316,17 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
               );
           return bounded(value, operation, retrieval);
         }
+        const scope = readStringArg(args, "scope") ?? "workingTree";
         const value =
           operation === "status"
             ? yield* input.git.statusDetails(root)
-            : yield* input.git.readWorkingTreePatch(root, readStringArg(args, "path"));
+            : scope === "staged"
+              ? yield* input.git.readStagedPatch(root)
+              : scope === "unstaged"
+                ? yield* input.git.readUnstagedPatch(root)
+                : scope === "branch"
+                  ? yield* input.git.readBranchPatch(root)
+                  : yield* input.git.readWorkingTreePatch(root, readStringArg(args, "path"));
         const retrieval = input.captureOutput
           ? yield* input.captureOutput(context, value)
           : yield* Effect.fail(new ToolInputError("Durable facade output storage is unavailable."));
