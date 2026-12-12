@@ -248,17 +248,7 @@ export const makeHandoffStore = Effect.gen(function* () {
                   SELECT 1 FROM handoff_dispatch_receipts receipt
                   WHERE receipt.packet_id = handoff_packets.packet_id
                 ) THEN 1
-                WHEN EXISTS (
-                  SELECT 1 FROM handoff_outcomes outcome
-                  WHERE outcome.packet_id = handoff_packets.packet_id
-                    AND outcome.outcome = 'uncertain'
-                    AND NOT EXISTS (
-                      SELECT 1 FROM handoff_outcomes failed
-                      WHERE failed.packet_id = handoff_packets.packet_id
-                        AND failed.outcome = 'failed'
-                    )
-                ) THEN 2
-                ELSE 3
+                ELSE 2
               END,
               event_sequence, sequence LIMIT 1`;
           return rows[0] ? yield* get(scope, rows[0].packetId) : null;

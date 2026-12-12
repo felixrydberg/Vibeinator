@@ -1305,7 +1305,7 @@ export function ProviderHandoffDetails(props: {
     projectId: projectId as ProjectId | null,
     threadId: threadId as ThreadId | null,
     ...(info.activityId ? { handoffActivityId: info.activityId } : {}),
-    enabled: visible && info.status === "completed",
+    enabled: visible && info.status === "completed" && Boolean(info.activityId),
   });
   return (
     <div className="space-y-3" data-provider-handoff-details="true">
@@ -1331,9 +1331,9 @@ export function ProviderHandoffDetails(props: {
             <dd className="text-foreground/84">
               {contextPanels.data?.packet
                 ? t("chat:characters", {
-                    value0: (contextPanels.data.packet.dispatchInput.input ?? "").length.toLocaleString(
-                      formatLocale,
-                    ),
+                    value0: (
+                      contextPanels.data.packet.dispatchInput.input ?? ""
+                    ).length.toLocaleString(formatLocale),
                   })
                 : contextPanels.pending
                   ? t("chat:pending")

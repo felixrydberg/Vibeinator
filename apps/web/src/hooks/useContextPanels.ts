@@ -40,6 +40,7 @@ export function useContextPanels(input: {
     }
     let loading = false;
     let refresh: number | undefined;
+    let packetResolved = false;
     const load = () => {
       if (loading) return;
       loading = true;
@@ -56,18 +57,22 @@ export function useContextPanels(input: {
             return;
           setSnapshot({ key: scopeKey, data: next });
           setError(null);
+          packetResolved = next.packet !== null;
+          setPending(Boolean(input.handoffActivityId) && next.packet === null);
           if (next.packet !== null && refresh !== undefined) {
             window.clearInterval(refresh);
             refresh = undefined;
           }
         })
         .catch((cause: unknown) => {
-          if (!controller.signal.aborted)
+          if (!controller.signal.aborted) {
             setError(cause instanceof Error ? cause.message : "Context panels unavailable");
+            setPending(false);
+          }
         })
         .finally(() => {
           loading = false;
-          if (!controller.signal.aborted) setPending(false);
+          if (!controller.signal.aborted && packetResolved) setPending(false);
         });
     };
     void load();
