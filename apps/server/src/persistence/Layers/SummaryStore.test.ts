@@ -341,6 +341,18 @@ describe("durable summary revisions", () => {
             ),
           ))._tag,
         ).toBe("SummaryStoreError");
+        expect(
+          (yield* Effect.flip(
+            store.commit(
+              commitInput(chat("a"), {
+                text: "missing event citation",
+                sources: [captures[0]!],
+                candidateIds: [item.candidateId],
+                citedCandidateIds: [item.candidateId],
+              }),
+            ),
+          ))._tag,
+        ).toBe("SummaryStoreError");
         const uncited = yield* store.commit(
           commitInput(chat("a"), {
             text: "missing event citation",

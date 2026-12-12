@@ -45,7 +45,8 @@ export function validateSummaryRewrite(
   const text = record.text.trim();
   if (text.length === 0 || text.length > SUMMARY_REWRITE_MAX_CHARS) return null;
 
-  if (!Array.isArray(record.processedCandidateIds)) return null;
+  if (!Array.isArray(record.citedCandidateIds) || !Array.isArray(record.processedCandidateIds))
+    return null;
   const allowedCandidates = new Map<string, SummaryRewriteCandidate>(
     input.candidates.map((candidate) => [candidate.candidateId, candidate]),
   );
@@ -53,22 +54,17 @@ export function validateSummaryRewrite(
     [...new Set(ids)]
       .filter((id): id is string => typeof id === "string" && allowedCandidates.has(id))
       .map((id) => allowedCandidates.get(id)!.candidateId);
-  const citedCandidateIds = Array.isArray(record.citedCandidateIds)
-    ? normalizeIds(record.citedCandidateIds)
-    : undefined;
+  const citedCandidateIds = normalizeIds(record.citedCandidateIds);
   const processedCandidateIds = normalizeIds(record.processedCandidateIds);
   if (
-    (citedCandidateIds !== undefined &&
-      citedCandidateIds.length !== record.citedCandidateIds.length) ||
+    citedCandidateIds.length !== record.citedCandidateIds.length ||
     processedCandidateIds.length !== record.processedCandidateIds.length ||
     processedCandidateIds.length !== input.candidates.length ||
     !input.candidates.every((candidate) => processedCandidateIds.includes(candidate.candidateId))
   )
     return null;
   const allowed = new Map<string, InformationSource>();
-  for (const source of (
-    citedCandidateIds ?? input.candidates.map((candidate) => candidate.candidateId)
-  ).flatMap((id) => allowedCandidates.get(id)!.sources)) {
+  for (const source of citedCandidateIds.flatMap((id) => allowedCandidates.get(id)!.sources)) {
     allowed.set(JSON.stringify(source), source);
   }
   const unique = new Map<string, InformationSource>();
