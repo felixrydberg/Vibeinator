@@ -1149,8 +1149,15 @@ describe("buildCodexProcessEnv account overlays", () => {
             overlayEntryLinker: failLinker,
           }),
         ).rejects.toThrow("EACCES: copy denied");
-        expect(symlink).toHaveBeenCalledWith(shadowAuthPath, path.join(overlayHomePath, "auth.json"), "file");
-        expect(copyFile).toHaveBeenCalledWith(shadowAuthPath, path.join(overlayHomePath, "auth.json"));
+        expect(symlink).toHaveBeenCalledWith(
+          shadowAuthPath,
+          path.join(overlayHomePath, "auth.json"),
+          "file",
+        );
+        expect(copyFile).toHaveBeenCalledWith(
+          shadowAuthPath,
+          path.join(overlayHomePath, "auth.json"),
+        );
       } finally {
         rmSync(fixture.root, { recursive: true, force: true });
       }
