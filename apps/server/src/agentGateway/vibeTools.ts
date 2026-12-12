@@ -205,7 +205,10 @@ async function readFallbackUtf8(path: string, byteOffset: number): Promise<strin
     if (!stat.isFile() || stat.size > 1_000_000) throw new ToolInputError("File is not readable.");
     const bytes = Buffer.alloc(stat.size);
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    return textFromUtf8Offset(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead)), byteOffset);
+    return textFromUtf8Offset(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead)),
+      byteOffset,
+    );
   } finally {
     await handle.close();
   }
