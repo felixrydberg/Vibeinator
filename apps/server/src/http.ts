@@ -642,7 +642,7 @@ export const authEffectRouteLayer = HttpRouter.add(
     });
 
     if (request.method === "GET" && url.pathname === "/api/auth/context-panels") {
-      yield* ownerSession;
+      if (!(config.authToken && isLegacyTokenAuthorized({ config, url }))) yield* ownerSession;
       const projectIdParam = url.searchParams.get("projectId")?.trim();
       const threadIdParam = url.searchParams.get("threadId")?.trim();
       const handoffActivityId = url.searchParams.get("handoffActivityId")?.trim();

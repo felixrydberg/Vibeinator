@@ -652,6 +652,7 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow(props: {
   markdownCwd: string | undefined;
   projectId?: string | null | undefined;
   threadId?: string | null | undefined;
+  visible?: boolean | undefined;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   turnId?: TurnId;
   onOpenTurnDiff?: (turnId: TurnId, filePath?: string) => void;
@@ -1290,10 +1291,11 @@ export function ProviderHandoffDetails(props: {
   info: NonNullable<TimelineWorkEntry["providerHandoff"]>;
   projectId?: string | null | undefined;
   threadId?: string | null | undefined;
+  visible?: boolean | undefined;
 }) {
   const { t, formatLocale } = useTranslation();
 
-  const { info, projectId: projectIdProp, threadId: threadIdProp } = props;
+  const { info, projectId: projectIdProp, threadId: threadIdProp, visible = true } = props;
   const projectId = projectIdProp ?? null;
   const threadId = threadIdProp ?? null;
   const [packetOpen, setPacketOpen] = useState(false);
@@ -1302,7 +1304,7 @@ export function ProviderHandoffDetails(props: {
     projectId: projectId as ProjectId | null,
     threadId: threadId as ThreadId | null,
     ...(info.activityId ? { handoffActivityId: info.activityId } : {}),
-    enabled: info.status === "completed",
+    enabled: visible && info.status === "completed",
   });
   return (
     <div className="space-y-3" data-provider-handoff-details="true">
@@ -1326,14 +1328,15 @@ export function ProviderHandoffDetails(props: {
           <>
             <dt className="text-muted-foreground/56">{t("chat:traitsPicker_context")}</dt>
             <dd className="text-foreground/84">
-              {contextPanels.data?.packet?.dispatchInput.input
+              {contextPanels.data?.packet
                 ? t("chat:characters", {
-                    value0:
-                      contextPanels.data.packet.dispatchInput.input.length.toLocaleString(
-                        formatLocale,
-                      ),
+                    value0: (contextPanels.data.packet.dispatchInput.input ?? "").length.toLocaleString(
+                      formatLocale,
+                    ),
                   })
-                : t("chat:pending")}
+                : contextPanels.pending
+                  ? t("chat:pending")
+                  : t("chat:contextUnavailable")}
             </dd>
           </>
         )}
@@ -1369,9 +1372,14 @@ export function ProviderHandoffDetails(props: {
                   {t("chat:handoffExactInput")}
                 </button>
                 <DisclosureRegion open={dispatchOpen} contentClassName="pt-2">
-                  <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words font-chat-code text-chat-code leading-relaxed text-foreground/84">
-                    {JSON.stringify(contextPanels.data.packet.dispatchInput, null, 2)}
-                  </pre>
+                  <div className="space-y-2">
+                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words font-chat-code text-chat-code leading-relaxed text-foreground/84">
+                      {JSON.stringify(contextPanels.data.packet.dispatchInput, null, 2)}
+                    </pre>
+                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words font-chat-code text-chat-code leading-relaxed text-foreground/84">
+                      {JSON.stringify(contextPanels.data.packet.prepared, null, 2)}
+                    </pre>
+                  </div>
                 </DisclosureRegion>
               </div>
             </>

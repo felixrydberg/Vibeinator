@@ -39,6 +39,7 @@ export function useContextPanels(input: {
       return () => controller.abort();
     }
     let loading = false;
+    let refresh: number | undefined;
     const load = () => {
       if (loading) return;
       loading = true;
@@ -55,6 +56,10 @@ export function useContextPanels(input: {
             return;
           setSnapshot({ key: scopeKey, data: next });
           setError(null);
+          if (next.packet !== null && refresh !== undefined) {
+            window.clearInterval(refresh);
+            refresh = undefined;
+          }
         })
         .catch((cause: unknown) => {
           if (!controller.signal.aborted)
@@ -66,12 +71,12 @@ export function useContextPanels(input: {
         });
     };
     void load();
-    const refresh = window.setInterval(() => {
+    refresh = window.setInterval(() => {
       if (!controller.signal.aborted) void load();
     }, 1000);
     return () => {
       controller.abort();
-      window.clearInterval(refresh);
+      if (refresh !== undefined) window.clearInterval(refresh);
     };
   }, [input.enabled, input.projectId, input.threadId, input.handoffActivityId]);
   const scopeKey = `${input.projectId}:${input.threadId}:${input.handoffActivityId ?? ""}`;

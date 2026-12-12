@@ -90,7 +90,12 @@ export const ProviderHandoffDivider = memo(function ProviderHandoffDivider({
         <span aria-hidden className="h-px min-w-0 flex-1 bg-[color:var(--color-border-light)]" />
       </div>
       <DisclosureRegion open={open} contentClassName="pt-3">
-        <ProviderHandoffDetails info={info} projectId={projectId} threadId={threadId} />
+        <ProviderHandoffDetails
+          info={info}
+          projectId={projectId}
+          threadId={threadId}
+          visible={open}
+        />
       </DisclosureRegion>
     </div>
   );
