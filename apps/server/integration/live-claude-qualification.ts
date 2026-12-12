@@ -72,7 +72,8 @@ const program = Effect.scoped(
               (event) =>
                 event.threadId === threadId &&
                 event.turnId === terminal?.turnId &&
-                event.type === "content.delta",
+                event.type === "content.delta" &&
+                event.payload?.streamKind === "assistant_text",
             )
             .map((event) => event.payload?.delta ?? "")
             .join("");

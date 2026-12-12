@@ -218,8 +218,8 @@ try {
   const isInterruptedTerminal = (event: Record<string, unknown>): boolean => {
     if (event.threadId !== threadId || event.turnId !== interruptedTurn.turnId) return false;
     const payload = asRecord(event.payload);
-    const reason = typeof payload?.reason === "string" ? payload.reason : "";
-    const synthetic = reason === "provider-already-idle" || reason === "turnIdleWatchdog";
+    const abandonedBy = typeof payload?.abandonedBy === "string" ? payload.abandonedBy : "";
+    const synthetic = abandonedBy === "provider-already-idle" || abandonedBy === "turnIdleWatchdog";
     if (synthetic) return false;
     if (event.method === "turn/aborted") return true;
     if (event.method !== "turn/completed") return false;
@@ -330,7 +330,14 @@ try {
       approvalRequestKind: approvalRequest.requestKind,
       approvalDecision,
       commandDiagnostics,
-      turnCompletions: events.filter((event) => event.method === "turn/completed"),
+      turnCompletions: events
+        .filter((event) => event.method === "turn/completed")
+        .map((event) => ({
+          threadId: event.threadId,
+          turnId: event.turnId,
+          method: event.method,
+          status: asRecord(asRecord(event.payload)?.turn)?.status,
+        })),
     }),
   );
 } finally {

@@ -157,12 +157,19 @@ const program = Effect.gen(function* () {
     new TextDecoder("utf-8", { fatal: true }).decode(dispatchBytes),
   ) as {
     input?: unknown;
+    modelSelection?: { model?: unknown };
   };
   if (typeof storedDispatchInput.input !== "string" || storedDispatchInput.input !== dispatchText)
     throw new Error("Durable handoff packet did not preserve exact dispatch input.");
   const storedDispatchText = storedDispatchInput.input;
+  if (storedDispatchInput.modelSelection?.model !== codexModel)
+    throw new Error("Durable handoff packet did not preserve the selected Codex model.");
   const codexTurn = yield* Effect.promise(() =>
-    manager.sendTurn({ threadId, input: storedDispatchText, model: codexModel }),
+    manager.sendTurn({
+      threadId,
+      input: storedDispatchText,
+      model: storedDispatchInput.modelSelection?.model as string,
+    }),
   );
   const deadline = Date.now() + 90_000;
   yield* Effect.promise(async () => {
