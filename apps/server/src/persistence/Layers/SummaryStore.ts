@@ -274,8 +274,16 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
             json: string;
           }>`SELECT record_json AS json FROM summary_candidates
       WHERE scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending'
-      ORDER BY json_extract(record_json, '$.sourceWatermark.orchestrationSequence'),
-        json_extract(record_json, '$.sourceWatermark.captureSequence'), candidate_id LIMIT ${limit}`;
+      ORDER BY CASE WHEN (SELECT MIN(events.sequence) FROM retention_sections AS sections
+          JOIN summary_source_refs AS refs ON refs.owner_kind = 'candidate' AND refs.owner_id = summary_candidates.candidate_id
+          JOIN orchestration_events AS events ON events.event_id = refs.event_id
+          WHERE sections.candidate_id = summary_candidates.candidate_id) IS NULL THEN 1 ELSE 0 END,
+        (SELECT MIN(events.sequence) FROM retention_sections AS sections
+          JOIN summary_source_refs AS refs ON refs.owner_kind = 'candidate' AND refs.owner_id = summary_candidates.candidate_id
+          JOIN orchestration_events AS events ON events.event_id = refs.event_id
+          WHERE sections.candidate_id = summary_candidates.candidate_id),
+        (SELECT MIN(start_offset) FROM retention_sections AS sections WHERE sections.candidate_id = summary_candidates.candidate_id),
+        candidate_id LIMIT ${limit}`;
           return yield* Effect.forEach(rows, (row) => parse(DurableRetentionCandidate, row.json));
         }),
       ),
@@ -301,14 +309,13 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
           const refs = yield* validateSources(input.scope, input.sources, input.processedThrough);
           if (new Set(input.candidateIds).size !== input.candidateIds.length)
             return yield* Effect.fail(failure("invalid-input"));
+          const citedCandidateIds = input.citedCandidateIds ?? input.candidateIds;
           if (
-            new Set(input.citedCandidateIds).size !== input.citedCandidateIds.length ||
-            input.citedCandidateIds.some((id) => !input.candidateIds.includes(id))
+            new Set(citedCandidateIds).size !== citedCandidateIds.length ||
+            citedCandidateIds.some((id) => !input.candidateIds.includes(id))
           )
             return yield* Effect.fail(failure("invalid-input"));
-          const cited = new Set(
-            input.citedCandidateIds.length === 0 ? input.candidateIds : input.citedCandidateIds,
-          );
+          const cited = new Set(citedCandidateIds);
           for (const id of input.candidateIds) {
             const rows = yield* sql<{
               json: string;
