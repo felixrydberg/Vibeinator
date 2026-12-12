@@ -34,14 +34,16 @@ describe("ProviderHandoffDetails", () => {
 
   it("refreshes from pending to the exact saved provider input", async () => {
     let calls = 0;
+    let packetReady = false;
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
       calls += 1;
       return new Response(
         JSON.stringify(
-          calls < 2
+          !packetReady
             ? response(null)
             : response({
                 packet: { packetId: "packet-1", omissions: {} },
+                prepared: { contextText: "PREPARED_HANDOFF_PACKET" },
                 dispatchInput: { threadId, input: "EXACT_SAVED_PROVIDER_INPUT" },
               }),
         ),
@@ -52,7 +54,8 @@ describe("ProviderHandoffDetails", () => {
       <ProviderHandoffDetails info={info} projectId={projectId} threadId={threadId} />,
     );
     try {
-      await expect.element(page.getByText(/pending/i)).toBeVisible();
+      await expect.element(page.getByRole("status").getByText(/pending/i)).toBeVisible();
+      packetReady = true;
       await vi.waitFor(
         () => expect(document.body.textContent).toContain("EXACT_SAVED_PROVIDER_INPUT"),
         {
@@ -61,7 +64,10 @@ describe("ProviderHandoffDetails", () => {
       );
       await page.getByRole("button", { name: "Exact provider input" }).click();
       await expect.element(page.getByText(/EXACT_SAVED_PROVIDER_INPUT/)).toBeVisible();
+      await expect.element(page.getByText(/PREPARED_HANDOFF_PACKET/)).toBeVisible();
+      const callsAfterPacket = calls;
       await new Promise((resolve) => window.setTimeout(resolve, DISCLOSURE_TRANSITION_MS + 50));
+      expect(calls).toBe(callsAfterPacket);
       await page.screenshot({ path: "artifacts/provider-handoff-details.png" });
     } finally {
       await screen.unmount();
