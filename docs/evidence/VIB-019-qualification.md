@@ -1,5 +1,7 @@
 # VIB-019 qualification
 
+Windows packaging failures and the bounded evidence are recorded in [VIB-019-WINDOWS-FAILURES.md](VIB-019-WINDOWS-FAILURES.md).
+
 Run dates: 2026-12-07–09. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used Bun 1.4.4 and disposable test state. No provider credentials, auth state, or global provider configuration was changed.
 
 ## Independent checks
@@ -21,11 +23,11 @@ Result after `ae0126698` (`reactor.startProviderCommands`): 10 passed, 1 skipped
 
 The live scripts are opt-in and use disposable workspace/home directories. They do not copy credentials, modify provider configuration, or choose models outside the explicit script inputs.
 
-| Script                          | Result                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `live-claude-qualification.ts`  | PASS: streaming, denied disposable file operation, approved exact disposable file operation, interrupt, and resume/native identity preservation                                                                                                                                                                                                                                                                               |
-| `liveCodexQualification.ts`     | PASS: streaming, deny, interrupt, and resume. Approved shell/file operation is **not** a pass: both installed CLI variants returned exit `-1` with helper-related diagnostic text (a classification hint, not a proven root cause). The guard accepts only `requestKind: command`, the exact disposable cwd, and the exact sentinel command; every request is independently checked, and no session-wide approval is granted. |
-| `live-handoff-qualification.ts` | Narrow manual-transfer harness: the production HandoffStore row was read back, its archived dispatch input decoded, and that exact input was used for provider sends. The Codex source turn remained pending until the 90-second bound; all approval requests are cancelled with bounded retries and never auto-approved. Cross-provider completion is not claimed.                                                           |
+| Script                          | Result                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `live-claude-qualification.ts`  | Harness now requires correlated completed/stopped terminal events, streamed marker content, and a resumed follow-up. No fresh live run is claimed here.                                                                                                                                                                                                |
+| `liveCodexQualification.ts`     | Harness now uses approval-required sessions, independently checks every request, and requires correlated streamed markers plus an interrupted terminal. Approved shell/file operation remains **not qualified**: prior installed CLI variants returned exit `-1` with helper-related diagnostic text (a classification hint, not a proven root cause). |
+| `live-handoff-qualification.ts` | Narrow manual-transfer harness now checks stored dispatch/model selection, correlated Codex and Claude terminal events/status, and streamed marker content. No cross-provider completion is claimed without a fresh live run.                                                                                                                          |
 
 ## Windows packaging
 
