@@ -514,6 +514,7 @@ function resolveThreadGoalPatch(
       achievedAt: occurredAt,
       elapsedMs,
       turnId: currentThread.latestTurn?.turnId ?? null,
+      ...(command.summaryRefresh === undefined ? {} : { summaryRefresh: command.summaryRefresh }),
     };
     return {
       goal: "",
@@ -1918,8 +1919,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       }
       if (
         command.goalAchieved === true &&
-        command.expectedGoalStartedAt !== undefined &&
-        command.expectedGoalStartedAt !== thread.goalStartedAt
+        ((command.expectedGoalStartedAt !== undefined &&
+          command.expectedGoalStartedAt !== thread.goalStartedAt) ||
+          (command.expectedGoal !== undefined && command.expectedGoal !== thread.goal))
       ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,

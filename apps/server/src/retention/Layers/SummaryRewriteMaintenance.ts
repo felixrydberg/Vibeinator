@@ -84,9 +84,9 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const release = (work: Work, error?: unknown) =>
+  const release = (work: Work, error?: unknown, retry = true) =>
     sql.withTransaction(sql`UPDATE summary_rewrite_maintenance SET claimed_at = NULL,
-      retry_after = ${new Date(Date.now() + 30_000).toISOString()},
+      retry_after = ${retry ? new Date(Date.now() + 30_000).toISOString() : null},
       last_error = ${error instanceof Error ? error.message.slice(0, 500) : error ? String(error).slice(0, 500) : null}
       WHERE scope_key = ${work.key} AND claimed_at = ${work.claimToken}`);
 
@@ -152,10 +152,6 @@ const make = Effect.gen(function* () {
         yield* release(work, "Pending candidates have no immutable source sections");
         return "skipped" as const;
       }
-      const pendingCountRows = yield* sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM summary_candidates
-      WHERE scope_key = ${work.key} AND epoch = ${work.epoch} AND state = 'pending'`;
-      const hasUnbatchedPending = (pendingCountRows[0]?.count ?? 0) > enriched.length;
       if (!work.modelSelectionJson) {
         claimedWork = null;
         yield* release(work, "No coding-turn model selection available");
@@ -226,25 +222,40 @@ const make = Effect.gen(function* () {
               model: selection.model ?? "unknown",
             },
           });
-          const cadenceCursor = hasUnbatchedPending ? work.cursor : work.through;
+          // Check after committing: candidates can arrive while the provider is
+          // generating, so the pre-generation count is not authoritative.
+          const pendingCountRows = yield* sql<{ count: number }>`
+          SELECT COUNT(*) AS count FROM summary_candidates
+          WHERE scope_key = ${work.key} AND epoch = ${work.epoch} AND state = 'pending'`;
+          const hasRemainingPending = (pendingCountRows[0]?.count ?? 0) > 0;
+          const cadenceCursor = hasRemainingPending ? work.cursor : work.through;
           yield* sql`UPDATE summary_rewrite_maintenance SET completed_turn_cursor = ${cadenceCursor}, claimed_at = NULL,
           retry_after = NULL, last_error = NULL WHERE scope_key = ${work.key} AND claimed_at = ${work.claimToken}`;
-          return true;
+          return { committed: true, partial: hasRemainingPending };
         }),
       );
       claimedWork = null;
-      return didCommit
-        ? hasUnbatchedPending
+      return didCommit === false
+        ? ("skipped" as const)
+        : didCommit.partial
           ? ("partial" as const)
-          : ("committed" as const)
-        : ("skipped" as const);
+          : ("committed" as const);
     }).pipe(
+      Effect.onInterrupt(() => {
+        const work = claimedWork;
+        claimedWork = null;
+        return work
+          ? Effect.uninterruptible(release(work, "Summary rewrite interrupted", false))
+          : Effect.void;
+      }),
       Effect.catchCause((cause) => {
         const work = claimedWork;
         claimedWork = null;
-        if (work && !Cause.hasInterruptsOnly(cause)) {
+        if (work) {
           return release(work, Cause.squash(cause)).pipe(
-            Effect.andThen(Effect.fail(Cause.squash(cause))),
+            Effect.andThen(
+              Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.fail(Cause.squash(cause)),
+            ),
           );
         }
         return Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.fail(Cause.squash(cause));
