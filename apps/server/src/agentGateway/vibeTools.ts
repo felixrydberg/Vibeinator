@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { Effect } from "effect";
 
 import type { GitCoreShape } from "../git/Services/GitCore.ts";
+import type { WorkspaceFileSystemShape } from "../workspace/Services/WorkspaceFileSystem.ts";
 import { resolveRealPathWithinRoot } from "../workspace/realPathContainment.ts";
 import { mcpToolResultError, mcpToolResultJson, type McpToolCallResult } from "./protocol.ts";
 import { errorText, readNumberArg, readStringArg, ToolInputError } from "./toolInput.ts";
@@ -23,6 +24,7 @@ interface VibeFacadeToolsInput {
   readonly git: GitCoreShape;
   readonly historyTools: ReadonlyArray<ToolEntry>;
   readonly browserTools: ReadonlyArray<ToolEntry>;
+  readonly workspaceFileSystem?: WorkspaceFileSystemShape;
   readonly resolveWorkspaceRoot: (context: ToolContext) => Effect.Effect<string | null>;
   /** Optional Clef selector supplied by a future decision layer. Never overrides explicit operations. */
   readonly routeIntent?: (input: {
@@ -75,7 +77,11 @@ function bounded(
   const json = JSON.stringify(value) ?? "null";
   const rendered = JSON.stringify(value, null, 2);
   if (Buffer.byteLength(rendered, "utf8") <= VIBE_RESULT_CHAR_LIMIT)
-    return mcpToolResultJson(value);
+    return mcpToolResultJson(
+      retrieval && value !== null && typeof value === "object" && !Array.isArray(value)
+        ? { ...(value as Record<string, unknown>), source: retrieval }
+        : value,
+    );
   const envelope = (preview: string) => ({
     operation,
     preview,
@@ -168,7 +174,13 @@ function delegate(
           : Effect.succeed(null);
       return retained.pipe(Effect.map((retrieval) => bounded(value, toolName, retrieval)));
     }),
-    Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error)))),
+    Effect.catch((error) =>
+      Effect.succeed(
+        mcpToolResultError(
+          `${requireCapture ? "Durable output capture failed after the operation may have committed: " : ""}${errorText(error)}`,
+        ),
+      ),
+    ),
   );
 }
 
@@ -179,26 +191,24 @@ async function workspacePath(root: string, requested: string | undefined): Promi
   return canonical;
 }
 
-async function readBoundedUtf8(path: string, byteOffset: number): Promise<string> {
-  const handle = await open(path, "r");
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) throw new ToolInputError("Path is not a regular file.");
-    if (stat.size > 1_000_000) throw new ToolInputError("File exceeds the 1 MB read limit.");
-    const bytes = Buffer.alloc(stat.size);
-    await handle.read(bytes, 0, bytes.length, 0);
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return textFromUtf8Offset(text, byteOffset);
-  } finally {
-    await handle.close();
-  }
-}
-
 function textFromUtf8Offset(value: string, byteOffset: number): string {
   const bytes = Buffer.from(value, "utf8");
   if (!Number.isSafeInteger(byteOffset) || byteOffset < 0 || byteOffset > bytes.byteLength)
     throw new ToolInputError("byteOffset must be a valid UTF-8 byte offset.");
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(byteOffset));
+}
+
+async function readFallbackUtf8(path: string, byteOffset: number): Promise<string> {
+  const handle = await open(path, "r");
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > 1_000_000) throw new ToolInputError("File is not readable.");
+    const bytes = Buffer.alloc(stat.size);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    return textFromUtf8Offset(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead)), byteOffset);
+  } finally {
+    await handle.close();
+  }
 }
 
 export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<ToolEntry> {
@@ -244,6 +254,13 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
                 })
                 .pipe(Effect.orElseSucceed(() => null))
             : null;
+        const intentMatches = intent
+          ? operationByIntent[name]
+              .filter(([pattern]) => pattern.test(intent))
+              .map(([, candidate]) => candidate)
+          : [];
+        if (!explicit && routed !== null && intentMatches.length !== 1)
+          return clarification(name, intent);
         const operation = explicit
           ? operations[name].has(explicit)
             ? explicit
@@ -289,10 +306,21 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
           });
           if (operation === "read") {
             const byteOffset = readNumberArg(args, "byteOffset") ?? 0;
+            const requestedPath = readStringArg(args, "path") ?? ".";
+            const read = input.workspaceFileSystem
+              ? yield* input.workspaceFileSystem.readFile({
+                  cwd: root,
+                  relativePath: requestedPath,
+                  maxBytes: 1_000_000,
+                })
+              : null;
+            if (read?.truncated) return mcpToolResultError("File exceeds the 1 MB read limit.");
             const value = {
-              sourceId: path,
+              sourceId: read?.relativePath ?? path,
               byteOffset,
-              content: yield* Effect.tryPromise(() => readBoundedUtf8(path, byteOffset)),
+              content: read
+                ? textFromUtf8Offset(read.contents, byteOffset)
+                : yield* Effect.tryPromise(() => readFallbackUtf8(path, byteOffset)),
             };
             const retrieval = input.captureOutput
               ? yield* input.captureOutput(context, value)
@@ -317,6 +345,8 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
           return bounded(value, operation, retrieval);
         }
         const scope = readStringArg(args, "scope") ?? "workingTree";
+        if (operation === "diff" && scope !== "workingTree" && readStringArg(args, "path"))
+          return mcpToolResultError("path cannot be combined with a non-workingTree scope.");
         const value =
           operation === "status"
             ? yield* input.git.statusDetails(root)

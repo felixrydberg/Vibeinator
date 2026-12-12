@@ -46,6 +46,7 @@ import { deriveProviderInstances, isProviderKind } from "@synara/shared/provider
 import { Effect, Layer, Option } from "effect";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
+import { WorkspaceFileSystem } from "../../workspace/Services/WorkspaceFileSystem.ts";
 import { GitManager } from "../../git/Services/GitManager.ts";
 import { ServerConfig } from "../../config.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
@@ -192,6 +193,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   const projectAgentService = yield* ProjectAgentService;
   const todoService = yield* TodoService;
   const git = yield* GitCore;
+  const workspaceFileSystem = yield* Effect.serviceOption(WorkspaceFileSystem);
   const gitManager = yield* GitManager;
   const providerDiscovery = yield* ProviderDiscoveryService;
   const providerHealth = yield* ProviderHealth;
@@ -1264,6 +1266,9 @@ export const makeAgentGateway = Effect.gen(function* () {
     git,
     historyTools,
     browserTools,
+    ...(Option.isSome(workspaceFileSystem)
+      ? { workspaceFileSystem: workspaceFileSystem.value }
+      : {}),
     resolveWorkspaceRoot,
     ...(routeVibeIntent ? { routeIntent: routeVibeIntent } : {}),
     ...(captureVibeOutput ? { captureOutput: captureVibeOutput } : {}),
