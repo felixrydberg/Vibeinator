@@ -117,8 +117,7 @@ const program = Effect.scoped(
       return false;
     };
     const denied = yield* Effect.promise(waitRequest);
-    if (!safeTarget(denied))
-      throw new Error("Approval target escaped the disposable file.");
+    if (!safeTarget(denied)) throw new Error("Approval target escaped the disposable file.");
     yield* Effect.promise(() => sleep(25));
     yield* adapter.respondToRequest(
       threadId,
@@ -130,8 +129,7 @@ const program = Effect.scoped(
     if (existsSync(file)) throw new Error("Denied file operation produced a file.");
     const approvedTurn = yield* adapter.sendTurn({ threadId, input: operation, attachments: [] });
     const approved = yield* Effect.promise(waitRequest);
-    if (!safeTarget(approved))
-      throw new Error("Approval target escaped the disposable file.");
+    if (!safeTarget(approved)) throw new Error("Approval target escaped the disposable file.");
     yield* Effect.promise(() => sleep(25));
     yield* adapter.respondToRequest(
       threadId,

@@ -263,9 +263,7 @@ try {
       ApprovalRequestId.makeUnsafe(approvalRequest.requestId as string),
       "cancel",
     );
-    throw new Error(
-      "Refusing unexpected approval command.",
-    );
+    throw new Error("Refusing unexpected approval command.");
   }
   await manager.respondToRequest(
     approvalThreadId,
@@ -291,9 +289,7 @@ try {
           ApprovalRequestId.makeUnsafe(requestId),
           "cancel",
         );
-        throw new Error(
-          "Refusing unexpected follow-up approval request.",
-        );
+        throw new Error("Refusing unexpected follow-up approval request.");
       }
       await manager.respondToRequest(
         approvalThreadId,
