@@ -233,6 +233,10 @@ export const makeHandoffStore = Effect.gen(function* () {
               AND reason = 'handoff'
               AND event_sequence > COALESCE((SELECT sequence FROM handoff), 9223372036854775807)
               AND event_sequence < COALESCE((SELECT sequence FROM next_handoff), 9223372036854775807)
+              AND EXISTS (
+                SELECT 1 FROM handoff_dispatch_receipts receipt
+                WHERE receipt.packet_id = handoff_packets.packet_id
+              )
             ORDER BY
               CASE
                 WHEN EXISTS (
@@ -256,7 +260,7 @@ export const makeHandoffStore = Effect.gen(function* () {
                 ) THEN 2
                 ELSE 3
               END,
-              event_sequence DESC, sequence DESC LIMIT 1`;
+              event_sequence, sequence LIMIT 1`;
           return rows[0] ? yield* get(scope, rows[0].packetId) : null;
         }),
       )

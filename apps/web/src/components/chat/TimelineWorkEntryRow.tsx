@@ -1295,7 +1295,8 @@ export function ProviderHandoffDetails(props: {
 }) {
   const { t, formatLocale } = useTranslation();
 
-  const { info, projectId: projectIdProp, threadId: threadIdProp, visible = true } = props;
+  const { info, projectId: projectIdProp, threadId: threadIdProp } = props;
+  const visible = props.visible !== false;
   const projectId = projectIdProp ?? null;
   const threadId = threadIdProp ?? null;
   const [packetOpen, setPacketOpen] = useState(false);
