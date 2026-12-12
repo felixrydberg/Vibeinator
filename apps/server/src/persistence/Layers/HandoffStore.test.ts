@@ -116,10 +116,12 @@ describe("durable handoff dispatch", () => {
         yield* activity("handoff-a", 2);
         yield* activity("dispatch-a", 3, "provider.command.started");
         const first = yield* prepare("generation-1", 3);
+        yield* store.recordTurn(first, TurnId.makeUnsafe("handoff-turn-a"), true);
         yield* activity("recovery", 4, "provider.handoff.failed");
         yield* activity("handoff-b", 5);
         yield* activity("dispatch-b", 6, "provider.command.started");
         const second = yield* prepare("generation-2", 6);
+        yield* store.recordTurn(second, TurnId.makeUnsafe("handoff-turn-b"), true);
         expect((yield* store.getForActivity(scope, "handoff-a"))?.packet.packetId).toBe(first);
         expect((yield* store.getForActivity(scope, "handoff-b"))?.packet.packetId).toBe(second);
         expect(yield* store.getForActivity(scope, "recovery")).toBeNull();
