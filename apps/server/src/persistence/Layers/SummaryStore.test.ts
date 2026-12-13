@@ -177,6 +177,33 @@ describe("durable summary revisions", () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it("persists processed and cited section IDs independently", async () => {
+    await run(
+      Effect.gen(function* () {
+        yield* seed;
+        const store = yield* SummaryStoreRepository;
+        const first = candidate("same-event-first");
+        const second = candidate("same-event-second", project, first.sources);
+        yield* store.appendCandidate({ expectedEpoch: 1, candidate: first });
+        yield* store.appendCandidate({ expectedEpoch: 1, candidate: second });
+        const revision = yield* store.commit(
+          commitInput(project, {
+            text: "Only the first section was retained",
+            sources: first.sources,
+            candidateIds: [first.candidateId, second.candidateId],
+            citedCandidateIds: [first.candidateId],
+          }),
+        );
+        expect(revision.processedCandidateIds).toEqual([first.candidateId, second.candidateId]);
+        expect(revision.citedCandidateIds).toEqual([first.candidateId]);
+        expect((yield* store.get(project)).current).toMatchObject({
+          processedCandidateIds: [first.candidateId, second.candidateId],
+          citedCandidateIds: [first.candidateId],
+        });
+      }),
+    );
+  });
   it("shares project knowledge while keeping independent, empty-valid chat summaries", async () => {
     await run(
       Effect.gen(function* () {

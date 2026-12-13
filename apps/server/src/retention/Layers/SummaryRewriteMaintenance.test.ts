@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { Deferred, Effect, Fiber, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
-  OrchestrationEvent,
   DurableSummaryRevision,
+  OrchestrationEvent,
   ProjectId,
   ThreadId,
   type DecisionResult,
@@ -14,6 +14,7 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { SummaryStoreRepositoryLive } from "../../persistence/Layers/SummaryStore.ts";
+import { SummaryStoreRepository } from "../../persistence/Services/SummaryStore.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import {
   SummaryRewrite,
@@ -238,6 +239,91 @@ describe("summary rewrite maintenance", () => {
       Effect.provide(SummaryStoreRepositoryLive),
       Effect.provide(OrchestrationEventStoreLive),
       Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+
+  it("does not count four pre-scope rollback jobs toward either cadence", async () => {
+    const rewrites: string[] = [];
+    const program = Effect.gen(function* () {
+      yield* seedTurns(4);
+      const rollback = yield* append("rollback-before-scopes", "thread.conversation-rolled-back", {
+        threadId: "chat",
+        messageId: "message-4",
+        numTurns: 1,
+      });
+      const sql = yield* SqlClient.SqlClient;
+      // These scopes are deliberately created after the rollback. Their
+      // trigger fence is therefore empty; maintenance must derive the fence
+      // from the durable event log instead of counting old completed jobs.
+      const summaries = yield* SummaryStoreRepository;
+      yield* summaries.get({ kind: "project", projectId: ProjectId.makeUnsafe("project") });
+      yield* summaries.get({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      yield* append("fresh-message", "thread.message-sent", {
+        threadId: "chat",
+        messageId: "fresh-message",
+        role: "assistant",
+        text: "Fresh durable architecture fact",
+        turnId: "fresh-turn",
+        streaming: false,
+        createdAt: time,
+        updatedAt: time,
+      });
+      yield* append("fresh-terminal", "thread.activity-appended", {
+        threadId: "chat",
+        activity: {
+          id: "fresh-terminal",
+          kind: "turn.completed",
+          summary: "Terminal",
+          tone: "info",
+          turnId: "fresh-turn",
+          payload: { state: "completed" },
+          createdAt: time,
+        },
+      });
+      yield* (yield* RetentionClassification).drain;
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM retention_jobs
+          WHERE done = 1 AND boundary_sequence > ${rollback.sequence}
+            AND project_epoch = 1 AND chat_epoch = 1`)[0]!.count,
+      ).toBe(1);
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(rewrites).toEqual([]);
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(0);
+      const maintenance = yield* sql<{
+        cursor: number;
+        claimedAt: string | null;
+      }>`SELECT completed_turn_cursor AS cursor, claimed_at AS claimedAt
+        FROM summary_rewrite_maintenance ORDER BY scope_key`;
+      expect(maintenance).toHaveLength(2);
+      expect(maintenance.every((row) => row.cursor >= rollback.sequence)).toBe(true);
+      expect(maintenance.every((row) => row.claimedAt === null)).toBe(true);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(
+        Layer.succeed(SummaryRewrite, {
+          rewrite: (input: SummaryRewriteRequest) => {
+            rewrites.push(input.candidates[0]?.scope.kind ?? "unknown");
+            return Effect.succeed({
+              text: "Unexpected rewrite",
+              sources: input.candidates.flatMap((candidate) => candidate.sources),
+              candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+            });
+          },
+        }),
+      ),
       Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
       Effect.provide(ServerSettingsService.layerTest()),
       Effect.provide(NodeSqliteClient.layerMemory()),

@@ -342,6 +342,8 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
             previousRevisionId: state.headId,
             text: input.text,
             sources: input.sources,
+            processedCandidateIds: input.candidateIds,
+            citedCandidateIds,
             processedThrough: input.processedThrough,
             generation: input.generation,
             createdAt: new Date().toISOString(),

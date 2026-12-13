@@ -37,12 +37,26 @@ const make = Effect.gen(function* () {
     sql.withTransaction(
       Effect.gen(function* () {
         const now = new Date().toISOString();
-        yield* sql`INSERT OR IGNORE INTO summary_rewrite_maintenance(scope_key, epoch, completed_turn_cursor)
-        SELECT scope_key, epoch, last_invalidation_sequence FROM summary_scopes`;
-        yield* sql`UPDATE summary_rewrite_maintenance
-        SET epoch = (SELECT epoch FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key),
-            completed_turn_cursor = (SELECT last_invalidation_sequence FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key), claimed_at = NULL, retry_after = NULL, last_error = NULL
-        WHERE epoch <> (SELECT epoch FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key)`;
+        // Only missing scopes and epoch changes need to derive the durable
+        // invalidation fence. Stable rows keep their stored cursor, so the
+        // recurring cadence query does not rescan the event log.
+        yield* sql`INSERT INTO summary_rewrite_maintenance(scope_key, epoch, completed_turn_cursor)
+        SELECT scope.scope_key, scope.epoch, MAX(scope.last_invalidation_sequence,
+          COALESCE((SELECT MAX(event.sequence) FROM orchestration_events AS event
+            WHERE ((event.aggregate_kind = 'thread'
+                AND event.event_type IN ('thread.reverted', 'thread.conversation-rolled-back', 'thread.deleted')
+                AND ((scope.thread_id IS NOT NULL AND event.stream_id = scope.thread_id)
+                  OR (scope.thread_id IS NULL AND EXISTS (SELECT 1 FROM projection_threads AS fence_thread
+                    WHERE fence_thread.thread_id = event.stream_id AND fence_thread.project_id = scope.project_id))))
+              OR (event.aggregate_kind = 'project' AND event.stream_id = scope.project_id
+                AND (event.event_type = 'project.deleted'
+                  OR (event.event_type = 'project.meta-updated' AND json_type(event.payload_json, '$.workspaceRoot') = 'text'))))), 0))
+        FROM summary_scopes AS scope
+        WHERE NOT EXISTS (SELECT 1 FROM summary_rewrite_maintenance AS existing
+          WHERE existing.scope_key = scope.scope_key AND existing.epoch = scope.epoch)
+        ON CONFLICT(scope_key) DO UPDATE SET epoch = excluded.epoch,
+          completed_turn_cursor = excluded.completed_turn_cursor, claimed_at = NULL,
+          retry_after = NULL, last_error = NULL`;
         const rows = yield* sql<Work>`
         SELECT scope.scope_key AS key, scope.project_id AS "projectId", scope.thread_id AS "threadId",
           scope.epoch, scope.head_revision_id AS "headId", maintenance.completed_turn_cursor AS cursor,
@@ -51,12 +65,19 @@ const make = Effect.gen(function* () {
             JOIN projection_threads AS turn_thread ON turn_thread.thread_id = latest.thread_id
             WHERE latest.reason = 'coding-turn' AND latest.done = 1 AND turn_thread.project_id = scope.project_id
               AND (scope.thread_id IS NULL OR latest.thread_id = scope.thread_id)
+              AND ((scope.thread_id IS NULL AND latest.project_epoch = scope.epoch)
+                OR (scope.thread_id IS NOT NULL AND latest.chat_epoch = scope.epoch))
+              AND latest.workspace_root = project.workspace_root
             ORDER BY latest.boundary_sequence DESC LIMIT 1),
             (SELECT own_thread.model_selection_json FROM projection_threads AS own_thread WHERE own_thread.thread_id = scope.thread_id)) AS "modelSelectionJson",
           COALESCE((SELECT MAX(boundary_sequence) FROM retention_jobs AS turns
             JOIN projection_threads AS turn_thread ON turn_thread.thread_id = turns.thread_id
             WHERE turns.reason = 'coding-turn' AND turns.done = 1 AND turn_thread.project_id = scope.project_id
-              AND (scope.thread_id IS NULL OR turns.thread_id = scope.thread_id)), 0) AS through
+              AND (scope.thread_id IS NULL OR turns.thread_id = scope.thread_id)
+              AND ((scope.thread_id IS NULL AND turns.project_epoch = scope.epoch)
+                OR (scope.thread_id IS NOT NULL AND turns.chat_epoch = scope.epoch))
+              AND turns.workspace_root = project.workspace_root
+              AND turns.boundary_sequence > maintenance.completed_turn_cursor), 0) AS through
         FROM summary_scopes AS scope
         JOIN projection_projects AS project ON project.project_id = scope.project_id AND project.deleted_at IS NULL
         JOIN summary_rewrite_maintenance AS maintenance ON maintenance.scope_key = scope.scope_key
@@ -66,7 +87,11 @@ const make = Effect.gen(function* () {
             JOIN projection_threads AS turn_thread ON turn_thread.thread_id = turns.thread_id
             WHERE turns.reason = 'coding-turn' AND turns.done = 1 AND turns.boundary_sequence > maintenance.completed_turn_cursor
               AND turn_thread.project_id = scope.project_id
-              AND (scope.thread_id IS NULL OR turns.thread_id = scope.thread_id)) >= ${SUMMARY_REWRITE_CADENCE_TURNS})
+              AND (scope.thread_id IS NULL OR turns.thread_id = scope.thread_id)
+              AND ((scope.thread_id IS NULL AND turns.project_epoch = scope.epoch)
+                OR (scope.thread_id IS NOT NULL AND turns.chat_epoch = scope.epoch))
+              AND turns.workspace_root = project.workspace_root
+              AND turns.boundary_sequence > maintenance.completed_turn_cursor) >= ${SUMMARY_REWRITE_CADENCE_TURNS})
           AND (${forcedScope?.projectId ?? null} IS NULL OR scope.project_id = ${forcedScope?.projectId ?? null})
           AND (${forcedScope?.kind === "project" ? 1 : 0} = 0 OR scope.thread_id IS NULL)
           AND (${forcedScope?.kind === "chat" ? forcedScope.threadId : null} IS NULL OR scope.thread_id = ${forcedScope?.kind === "chat" ? forcedScope.threadId : null})

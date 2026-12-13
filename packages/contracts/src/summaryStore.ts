@@ -39,7 +39,9 @@ export const CommitSummaryInput = Schema.Struct({
   Schema.makeFilter(
     (value) =>
       (value.text.length === 0 || value.sources.length > 0) &&
-      (value.candidateIds.length === 0 || value.text.length > 0),
+      (value.candidateIds.length === 0 ||
+        value.text.length > 0 ||
+        value.citedCandidateIds?.length === 0),
   ),
 );
 export type CommitSummaryInput = typeof CommitSummaryInput.Type;
