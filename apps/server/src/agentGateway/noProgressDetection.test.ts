@@ -26,6 +26,12 @@ describe("goal no-progress detection", () => {
     ).toBe(false);
     expect(
       hasThreeTurnNoProgress(
+        [report("turn-1"), report("turn-2"), { ...report("turn-3"), noProgress: false }],
+        report("turn-3"),
+      ),
+    ).toBe(true);
+    expect(
+      hasThreeTurnNoProgress(
         [report("turn-1"), report("turn-2")],
         { ...report("turn-3"), revisionId: "revision-b" },
       ),

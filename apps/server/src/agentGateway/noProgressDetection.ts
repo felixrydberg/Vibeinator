@@ -23,8 +23,16 @@ export function hasThreeTurnNoProgress(
   let streakBlocker = "";
   let streakRevision = current.revisionId;
   const seenTurns = new Set<string>();
-  for (const report of [...reports, current]) {
-    if (report.turnId === null || seenTurns.has(report.turnId)) continue;
+  for (const report of [...reports.filter((report) => report.turnId !== current.turnId), current]) {
+    // The event log contains the just-recorded report as well as the report
+    // supplied by the caller.  Historical reports must not let that turn be
+    // counted twice (or make the current report look like a duplicate).
+    if (
+      report.turnId === null ||
+      seenTurns.has(report.turnId)
+    ) {
+      continue;
+    }
     seenTurns.add(report.turnId);
     if (report.revisionId !== streakRevision) {
       streak = 0;

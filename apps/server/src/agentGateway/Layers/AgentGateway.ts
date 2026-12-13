@@ -29,6 +29,7 @@ import {
   THREAD_GOAL_MAX_CHARS,
   ThreadId,
   TurnId,
+  type OrchestrationEvent,
   type ComputerBuildSignature,
   type ComputerPermission,
   type ComputerSetupRequiredPayload,
@@ -1059,37 +1060,33 @@ export const makeAgentGateway = Effect.gen(function* () {
         limit: 2_000,
         eventTypes: ["thread.meta-updated", "thread.activity-appended", "thread.session-set"],
       });
-      const excludedTurns = new Set<string>();
+      const turnActivities = new Map<string, { hasActivity: boolean; hasNonMaintenance: boolean }>();
       for (const event of events) {
         if (event.type !== "thread.activity-appended") continue;
-        const payload = event.payload as Record<string, unknown>;
-        const activity = payload.activity;
-        const activityRecord =
-          typeof activity === "object" && activity !== null
-            ? (activity as Record<string, unknown>)
-            : payload;
-        const activityKind =
-          typeof activityRecord.kind === "string" ? activityRecord.kind : "";
-        const activityTurnId =
-          typeof activityRecord.turnId === "string" ? activityRecord.turnId : null;
-        if (activityTurnId !== null && isWaitOrMaintenanceActivity(activityKind)) {
-          excludedTurns.add(activityTurnId);
-        }
+        const activity = event.payload.activity;
+        if (activity.turnId === null) continue;
+        const state = turnActivities.get(activity.turnId) ?? {
+          hasActivity: false,
+          hasNonMaintenance: false,
+        };
+        state.hasActivity = true;
+        state.hasNonMaintenance ||= !isWaitOrMaintenanceActivity(activity.kind);
+        turnActivities.set(activity.turnId, state);
       }
       let revisionId: string | null = null;
       const reportByTurn = new Map<string, GoalProgressReport>();
-      const turnOrder: string[] = [];
+      const turnOrder = new Map<string, null>();
       for (const event of [...events].reverse()) {
         if (event.type === "thread.session-set") {
-          const session = (event.payload as { session?: { activeTurnId?: string | null } }).session;
-          const activeTurnId = session?.activeTurnId;
-          if (activeTurnId !== null && activeTurnId !== undefined && !turnOrder.includes(activeTurnId)) {
-            turnOrder.push(activeTurnId);
-          }
+          const activeTurnId = event.payload.session.activeTurnId;
+          if (activeTurnId !== null) turnOrder.set(activeTurnId, null);
           continue;
         }
         if (event.type !== "thread.meta-updated") continue;
-        const payload = event.payload as Record<string, unknown>;
+        const payload = event.payload as Extract<OrchestrationEvent, { type: "thread.meta-updated" }>["payload"] & {
+          goalRevisionId?: unknown;
+          goalProgressEvidence?: unknown;
+        };
         if (typeof payload.goalRevisionId === "string") revisionId = payload.goalRevisionId;
         if (payload.goal === "") revisionId = null;
         const report = payload.goalProgressEvidence;
@@ -1098,16 +1095,17 @@ export const makeAgentGateway = Effect.gen(function* () {
         const reportEvidence = typeof record.evidence === "string" ? record.evidence : "";
         const reportTurnId = typeof record.turnId === "string" ? record.turnId : null;
         if (reportTurnId === null) continue;
-        if (!turnOrder.includes(reportTurnId)) turnOrder.push(reportTurnId);
+        turnOrder.set(reportTurnId, null);
         reportByTurn.set(reportTurnId, {
           revisionId,
           turnId: reportTurnId,
           evidence: reportEvidence,
           noProgress: record.noProgress === true,
-          qualifying: reportTurnId !== null && !excludedTurns.has(reportTurnId),
+          qualifying: !turnActivities.get(reportTurnId)?.hasActivity ||
+            turnActivities.get(reportTurnId)?.hasNonMaintenance === true,
         });
       }
-      const reports = turnOrder.map(
+      const reports = [...turnOrder.keys()].map(
         (id): GoalProgressReport =>
           reportByTurn.get(id) ?? {
             revisionId: target.goalRevisionId as string,
@@ -1122,7 +1120,8 @@ export const makeAgentGateway = Effect.gen(function* () {
         turnId,
         evidence,
         noProgress,
-        qualifying: !excludedTurns.has(turnId),
+        qualifying: !turnActivities.get(turnId)?.hasActivity ||
+          turnActivities.get(turnId)?.hasNonMaintenance === true,
       });
     }).pipe(Effect.catch(() => Effect.succeed(false)));
 
