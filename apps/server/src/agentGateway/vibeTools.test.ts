@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,7 +9,7 @@ import { mcpToolResultJson } from "./protocol.ts";
 import { makeVibeFacadeTools } from "./vibeTools.ts";
 import type { ToolContext, ToolEntry } from "./toolRuntime.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { ProjectId, ThreadId } from "@synara/contracts";
+import { ProjectId, ThreadId, type ProjectReadFileResult } from "@synara/contracts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { NativeArchiveRepository } from "../persistence/Services/NativeArchive.ts";
@@ -28,14 +28,73 @@ const entry = (name: string, value: unknown): ToolEntry => ({
   definition: { name, description: name, inputSchema: { type: "object" } },
   handler: vi.fn(() => Effect.succeed(mcpToolResultJson(value))),
 });
+const workspaceFileSystem = {
+  readFile: (input: { cwd: string; relativePath: string }) =>
+    Effect.promise(
+      async (): Promise<ProjectReadFileResult> => ({
+        relativePath: input.relativePath,
+        contents: await readFile(join(input.cwd, input.relativePath), "utf8"),
+        truncated: false,
+        version: null,
+        encoding: "utf8" as const,
+        lineEnding: null,
+      }),
+    ),
+  writeFile: () => Effect.die("unused in facade tests"),
+};
 
 describe("vibe facade tools", () => {
+  it("keeps retrieval metadata inside the byte budget for small arrays", async () => {
+    const tools = makeVibeFacadeTools({
+      git: { statusDetails: () => Effect.succeed(["status"] as never) } as never,
+      historyTools: [],
+      browserTools: [],
+      workspaceFileSystem,
+      resolveWorkspaceRoot: () => Effect.succeed("C:/workspace"),
+      captureOutput: () =>
+        Effect.succeed({
+          threadId: "thread",
+          sourceKind: "payload" as const,
+          sourceId: "payload",
+          sourceVersion: "version",
+        }),
+    });
+    const result = await Effect.runPromise(tools[1]!.handler({ operation: "status" }, context));
+    const text = result.content[0];
+    expect(text?.type).toBe("text");
+    const parsed = JSON.parse(text?.type === "text" ? text.text : "{}");
+    expect(parsed.value).toEqual(["status"]);
+    expect(parsed.source.sourceId).toBe("payload");
+    expect(Buffer.byteLength(text?.type === "text" ? text.text : "", "utf8")).toBeLessThanOrEqual(
+      12_000,
+    );
+  });
+
+  it("fails closed when the workspace service is not injected", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vibe-facade-no-workspace-"));
+    const tools = makeVibeFacadeTools({
+      git: {} as never,
+      historyTools: [],
+      browserTools: [],
+      resolveWorkspaceRoot: () => Effect.succeed(root),
+      captureOutput: () => Effect.succeed(null),
+    });
+    const result = await Effect.runPromise(
+      tools[0]!.handler({ operation: "read", path: "missing.txt" }, context),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.type === "text" ? result.content[0].text : "").toContain(
+      "Workspace file service is unavailable",
+    );
+  });
+
   it("routes explicit and unambiguous intents while preserving caller arguments", async () => {
     const search = entry("synara_search_history", { matches: [] });
     const tools = makeVibeFacadeTools({
       git: { statusDetails: vi.fn(), readWorkingTreePatch: vi.fn() } as never,
       historyTools: [search],
       browserTools: [],
+      workspaceFileSystem,
       resolveWorkspaceRoot: () => Effect.succeed(null),
       captureOutput: () =>
         Effect.succeed({
@@ -65,6 +124,7 @@ describe("vibe facade tools", () => {
       git: {} as never,
       historyTools: [search],
       browserTools: [],
+      workspaceFileSystem,
       resolveWorkspaceRoot: () => Effect.succeed(null),
     });
     const result = await Effect.runPromise(
@@ -89,6 +149,7 @@ describe("vibe facade tools", () => {
       git: {} as never,
       historyTools: [],
       browserTools: [],
+      workspaceFileSystem,
       resolveWorkspaceRoot: () => Effect.succeed(root),
       captureOutput: () =>
         Effect.succeed({
@@ -130,6 +191,7 @@ describe("vibe facade tools", () => {
       git: {} as never,
       historyTools: [],
       browserTools: [browser],
+      workspaceFileSystem,
       resolveWorkspaceRoot: () => Effect.succeed(null),
     }).at(-1)!;
     expect(facade.requiredCapability).toBe("browser:control");
@@ -143,6 +205,7 @@ describe("vibe facade tools", () => {
       git: {} as never,
       historyTools: [],
       browserTools: [browser],
+      workspaceFileSystem,
       resolveWorkspaceRoot: () => Effect.succeed(null),
     }).at(-1)!;
     const deniedContext = { ...context, callerCapabilities: new Set() } as unknown as ToolContext;
@@ -160,6 +223,7 @@ describe("vibe facade tools", () => {
       git: {} as never,
       historyTools: [],
       browserTools: [],
+      workspaceFileSystem,
       resolveWorkspaceRoot: () => Effect.succeed(root),
       captureOutput: () => Effect.fail(new Error("archive unavailable")),
     });
@@ -193,6 +257,7 @@ describe("vibe facade tools", () => {
           git: {} as never,
           historyTools: makeHistoryTools(history),
           browserTools: [],
+          workspaceFileSystem,
           resolveWorkspaceRoot: () => Effect.succeed(root),
           captureOutput: (_context, value) => {
             originalValue = value;

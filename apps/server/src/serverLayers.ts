@@ -307,7 +307,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
     Layer.provideMerge(ThreadDiagnosticsQueryLive),
     Layer.provideMerge(serverSettingsLayer),
-    Layer.provideMerge(providerHealthLayer),
+    Layer.provideMerge(Layer.mergeAll(providerHealthLayer, WorkspaceLayerLive)),
     Layer.provideMerge(BrowserAutomationHostLive),
     // The gateway exposes device_* tools only where a backend can exist, but it
     // resolves the service on every platform to make that decision.

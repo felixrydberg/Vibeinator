@@ -1,4 +1,4 @@
-import { open, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { Effect } from "effect";
@@ -75,13 +75,15 @@ function bounded(
   }> | null = null,
 ): McpToolCallResult {
   const json = JSON.stringify(value) ?? "null";
-  const rendered = JSON.stringify(value, null, 2);
+  const withSource =
+    retrieval && value !== null && typeof value === "object" && !Array.isArray(value)
+      ? { ...(value as Record<string, unknown>), source: retrieval }
+      : retrieval
+        ? { value, source: retrieval }
+        : value;
+  const rendered = JSON.stringify(withSource, null, 2);
   if (Buffer.byteLength(rendered, "utf8") <= VIBE_RESULT_CHAR_LIMIT)
-    return mcpToolResultJson(
-      retrieval && value !== null && typeof value === "object" && !Array.isArray(value)
-        ? { ...(value as Record<string, unknown>), source: retrieval }
-        : value,
-    );
+    return mcpToolResultJson(withSource);
   const envelope = (preview: string) => ({
     operation,
     preview,
@@ -198,22 +200,6 @@ function textFromUtf8Offset(value: string, byteOffset: number): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(byteOffset));
 }
 
-async function readFallbackUtf8(path: string, byteOffset: number): Promise<string> {
-  const handle = await open(path, "r");
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > 1_000_000) throw new ToolInputError("File is not readable.");
-    const bytes = Buffer.alloc(stat.size);
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    return textFromUtf8Offset(
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytesRead)),
-      byteOffset,
-    );
-  } finally {
-    await handle.close();
-  }
-}
-
 export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<ToolEntry> {
   const make = (name: FacadeName): ToolEntry => ({
     requiredCapability: name === "vibe.browser" ? "browser:control" : "thread:read",
@@ -303,6 +289,8 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
         const root = yield* input.resolveWorkspaceRoot(context);
         if (!root) return mcpToolResultError("Caller workspace is unavailable.");
         if (name === "vibe.files") {
+          if (operation === "read" && !input.workspaceFileSystem)
+            return mcpToolResultError("Workspace file service is unavailable.");
           const path = yield* Effect.tryPromise({
             try: () => workspacePath(root, readStringArg(args, "path")),
             catch: (error) => error,
@@ -310,20 +298,19 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
           if (operation === "read") {
             const byteOffset = readNumberArg(args, "byteOffset") ?? 0;
             const requestedPath = readStringArg(args, "path") ?? ".";
-            const read = input.workspaceFileSystem
-              ? yield* input.workspaceFileSystem.readFile({
-                  cwd: root,
-                  relativePath: requestedPath,
-                  maxBytes: 1_000_000,
-                })
-              : null;
-            if (read?.truncated) return mcpToolResultError("File exceeds the 1 MB read limit.");
+            const workspaceFileSystem = input.workspaceFileSystem;
+            if (!workspaceFileSystem)
+              return mcpToolResultError("Workspace file service is unavailable.");
+            const read = yield* workspaceFileSystem.readFile({
+              cwd: root,
+              relativePath: requestedPath,
+              maxBytes: 1_000_000,
+            });
+            if (read.truncated) return mcpToolResultError("File exceeds the 1 MB read limit.");
             const value = {
-              sourceId: read?.relativePath ?? path,
+              sourceId: read.relativePath,
               byteOffset,
-              content: read
-                ? textFromUtf8Offset(read.contents, byteOffset)
-                : yield* Effect.tryPromise(() => readFallbackUtf8(path, byteOffset)),
+              content: textFromUtf8Offset(read.contents, byteOffset),
             };
             const retrieval = input.captureOutput
               ? yield* input.captureOutput(context, value)
