@@ -1,10 +1,10 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { launch } = vi.hoisted(() => ({ launch: vi.fn() }));
+const { launch, remove } = vi.hoisted(() => ({ launch: vi.fn(), remove: vi.fn() }));
 vi.mock("electron", () => ({ default: "fixture-electron" }));
 vi.mock("./source-desktop-launch.mjs", () => ({ spawnSourceDesktop: launch }));
-vi.mock("node:fs", () => ({ mkdtempSync: () => "/isolated-smoke-fixture", rmSync: vi.fn() }));
+vi.mock("node:fs", () => ({ mkdtempSync: () => "/isolated-smoke-fixture", rmSync: remove }));
 
 let child;
 let exit;
@@ -39,6 +39,12 @@ it("allows cold startup beyond twenty seconds, then settles after split readines
   expect(child.kill).toHaveBeenCalledTimes(1);
   child.emit("exit", null, "SIGTERM");
   expect(exit).toHaveBeenCalledWith(0);
+  expect(remove).toHaveBeenCalledWith("/isolated-smoke-fixture", {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  });
 });
 
 it.each([false, true])(

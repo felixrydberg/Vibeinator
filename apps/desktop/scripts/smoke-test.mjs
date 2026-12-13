@@ -59,7 +59,15 @@ child.stdout.on("data", collectOutput);
 child.stderr.on("data", collectOutput);
 
 function finish(exitCode) {
-  rmSync(smokeHome, { recursive: true, force: true });
+  // Electron can briefly retain profile files after its exit event. Let node's
+  // bounded removal retry handle only transient Windows sharing violations;
+  // persistent cleanup failures still throw and fail the smoke run.
+  rmSync(smokeHome, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  });
   process.exit(exitCode);
 }
 
