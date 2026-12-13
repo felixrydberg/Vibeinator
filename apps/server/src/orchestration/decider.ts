@@ -501,6 +501,7 @@ function resolveThreadGoalPatch(
   goalBlockedEvidence?: string | null;
   goalProgressEvidence?: {
     readonly evidence: string;
+    readonly noProgress: boolean;
     readonly turnId: TurnId | null;
     readonly reportedAt: string;
   };
@@ -569,6 +570,7 @@ function resolveThreadGoalPatch(
     return {
       goalProgressEvidence: {
         evidence: command.goalProgressEvidence,
+        noProgress: command.goalProgressNoProgress === true,
         turnId: currentThread.latestTurn?.turnId ?? null,
         reportedAt: occurredAt,
       },
