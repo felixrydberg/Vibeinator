@@ -90,10 +90,13 @@ describe("project coding admission", () => {
     "does not let an independent linked %s child bypass an active parent",
     (status) => {
       const parent = thread(threadId, { running: true });
-      const child = Object.assign(thread(otherThreadId), {
+      const child = Object.assign(
+        thread(otherThreadId, status === "starting" ? { running: true } : {}),
+        {
         parentThreadId: threadId,
         session: { status, activeTurnId: null },
-      });
+        },
+      );
       const readModel = { threads: [parent, child] } as never;
       expect(
         activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId })?.id,
@@ -103,7 +106,7 @@ describe("project coding admission", () => {
 
   it("does not let the parent bypass a starting independent child", () => {
     const parent = thread(threadId);
-    const child = Object.assign(thread(otherThreadId), {
+    const child = Object.assign(thread(otherThreadId, { running: true }), {
       parentThreadId: threadId,
       session: { status: "starting", activeTurnId: null },
     });
