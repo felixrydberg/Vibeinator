@@ -285,6 +285,23 @@ describe("decider thread goal timing", () => {
     );
     expect(stale._tag).toBe("OrchestrationCommandInvariantError");
 
+    const textStale = await Effect.runPromise(
+      Effect.flip(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-goal-text-stale-achieve"),
+            threadId: THREAD_ID,
+            goalAchieved: true,
+            expectedGoalStartedAt: readModel.threads[0]!.goalStartedAt,
+            expectedGoal: "A different objective",
+          },
+          readModel,
+        }),
+      ),
+    );
+    expect(textStale._tag).toBe("OrchestrationCommandInvariantError");
+
     const current = await decideGoalUpdate(readModel, {
       commandId: "cmd-goal-current-achieve",
       goalAchieved: true,
@@ -593,6 +610,65 @@ describe("decider thread goal timing", () => {
             createdAt: now,
           } as never,
           readModel: { ...readModel, threads: [readModel.threads[0]!, holder] },
+        }),
+      ),
+    ).rejects.toThrow(/active coding turn/);
+  });
+
+  it("rejects a goal continuation reservation while another project turn is active", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const started = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-reservation",
+      goal: "Finish the implementation",
+    });
+    readModel = await applyEvent(readModel, started, 3);
+    const target = readModel.threads[0]!;
+    const holder = {
+      ...target,
+      id: ThreadId.makeUnsafe("thread-holder"),
+      session: {
+        threadId: ThreadId.makeUnsafe("thread-holder"),
+        providerName: "codex" as const,
+        status: "running" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId: TurnId.makeUnsafe("holder-turn"),
+        lastError: null,
+        updatedAt: now,
+      },
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("holder-turn"),
+        state: "running" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    };
+    await expect(
+      Effect.runPromise(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.session.set",
+            commandId: CommandId.makeUnsafe("goal-reservation-session"),
+            threadId: THREAD_ID,
+            session: {
+              threadId: THREAD_ID,
+              status: "starting",
+              providerName: "codex",
+              providerInstanceId: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: now,
+            },
+            goalContinuationAdmission: {
+              goalRevisionId: target.goalRevisionId ?? null,
+              goalStartedAt: target.goalStartedAt ?? null,
+            },
+            createdAt: now,
+          },
+          readModel: { ...readModel, threads: [target, holder] },
         }),
       ),
     ).rejects.toThrow(/active coding turn/);

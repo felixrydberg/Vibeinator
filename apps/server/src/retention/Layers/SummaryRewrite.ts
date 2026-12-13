@@ -14,6 +14,7 @@ const make = Effect.gen(function* () {
           sections: input.candidates.map((candidate) => ({
             candidateId: candidate.candidateId,
             text: candidate.sourceText ?? JSON.stringify(candidate),
+            sourceWatermark: candidate.sourceWatermark,
           })),
           ...(input.model ? { model: input.model } : {}),
           ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),

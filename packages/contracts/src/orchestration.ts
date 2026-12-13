@@ -1022,6 +1022,12 @@ export const ThreadGoalAchievement = Schema.Struct({
   achievedAt: IsoDateTime,
   elapsedMs: Schema.NullOr(Schema.Number),
   turnId: Schema.NullOr(TurnId),
+  summaryRefresh: Schema.optional(
+    Schema.Struct({
+      project: Schema.Literals(["refreshed", "fallback", "unchanged"]),
+      chat: Schema.Literals(["refreshed", "fallback", "unchanged"]),
+    }),
+  ),
 });
 export type ThreadGoalAchievement = typeof ThreadGoalAchievement.Type;
 export const THREAD_GOAL_ACHIEVEMENTS_MAX_COUNT = 20;
@@ -1635,6 +1641,14 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   expectedGoalRevisionId: Schema.optional(Schema.NullOr(CommandId)),
   /** Completion CAS guard: the goal generation observed before refresh. */
   expectedGoalStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  /** Text CAS guard paired with expectedGoalStartedAt until revision tokens exist. */
+  expectedGoal: Schema.optional(Schema.NullOr(ThreadGoal)),
+  summaryRefresh: Schema.optional(
+    Schema.Struct({
+      project: Schema.Literals(["refreshed", "fallback", "unchanged"]),
+      chat: Schema.Literals(["refreshed", "fallback", "unchanged"]),
+    }),
+  ),
   // Applies `modelSelection` as a same-thread provider handoff: the server starts
   // the target session now and records the handoff (or reverts) in the timeline.
   providerHandoff: Schema.optional(Schema.Boolean),
@@ -1997,6 +2011,14 @@ export type ClientOrchestrationCommand = typeof ClientOrchestrationCommand.Type;
 
 const ThreadSessionSetCommand = Schema.Struct({
   usageLimitRecovery: Schema.optional(UsageLimitRecovery),
+  goalContinuationAdmission: Schema.optional(
+    Schema.Struct({
+      goalRevisionId: Schema.NullOr(CommandId),
+      goalStartedAt: Schema.NullOr(IsoDateTime),
+      expectedSessionStatus: Schema.optional(OrchestrationSessionStatus),
+      expectedSessionUpdatedAt: Schema.optional(IsoDateTime),
+    }),
+  ),
   type: Schema.Literal("thread.session.set"),
   commandId: CommandId,
   threadId: ThreadId,

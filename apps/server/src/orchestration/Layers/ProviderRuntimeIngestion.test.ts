@@ -6746,13 +6746,28 @@ describe("ProviderRuntimeIngestion", () => {
     const harness = await createHarness();
     const now = new Date().toISOString();
     const secondThreadId = asThreadId("thread-delivery-buffered");
+    const secondProjectId = asProjectId("project-2");
+    const secondProjectRoot = makeTempDir("synara-provider-project-2-");
+    fs.mkdirSync(path.join(secondProjectRoot, ".git"));
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.makeUnsafe("cmd-project-create-delivery-buffered"),
+        projectId: secondProjectId,
+        title: "Buffered Project",
+        workspaceRoot: secondProjectRoot,
+        defaultModelSelection: { provider: "codex", model: "gpt-5-codex" },
+        createdAt: now,
+      }),
+    );
 
     await Effect.runPromise(
       harness.engine.dispatch({
         type: "thread.create",
         commandId: CommandId.makeUnsafe("cmd-thread-create-delivery-buffered"),
         threadId: secondThreadId,
-        projectId: asProjectId("project-1"),
+        projectId: secondProjectId,
         title: "Buffered Thread",
         modelSelection: { provider: "codex", model: "gpt-5-codex" },
         interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,

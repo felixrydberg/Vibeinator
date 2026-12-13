@@ -808,6 +808,10 @@ function toProjectedThreadShellFromStoredSummary(input: {
     goal: threadRow.goal ?? "",
     goalStartedAt: threadRow.goalStartedAt ?? null,
     goalPausedAt: threadRow.goalPausedAt ?? null,
+    ...(threadRow.goalBlockedAt !== null ? { goalBlockedAt: threadRow.goalBlockedAt } : {}),
+    ...(threadRow.goalBlockedEvidence !== null
+      ? { goalBlockedEvidence: threadRow.goalBlockedEvidence }
+      : {}),
     goalRevisionId: threadRow.goalRevisionId ?? null,
     session: input.session,
   };
@@ -893,6 +897,10 @@ function toProjectedThread(input: {
     ...(threadRow.goal !== null ? { goal: threadRow.goal } : {}),
     ...(threadRow.goalStartedAt !== null ? { goalStartedAt: threadRow.goalStartedAt } : {}),
     ...(threadRow.goalPausedAt !== null ? { goalPausedAt: threadRow.goalPausedAt } : {}),
+    ...(threadRow.goalBlockedAt !== null ? { goalBlockedAt: threadRow.goalBlockedAt } : {}),
+    ...(threadRow.goalBlockedEvidence !== null
+      ? { goalBlockedEvidence: threadRow.goalBlockedEvidence }
+      : {}),
     ...(threadRow.goalAchievements !== null
       ? { goalAchievements: threadRow.goalAchievements }
       : {}),
@@ -1080,6 +1088,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           goal,
           goal_started_at AS "goalStartedAt",
           goal_paused_at AS "goalPausedAt",
+          goal_blocked_at AS "goalBlockedAt",
+          goal_blocked_evidence AS "goalBlockedEvidence",
           goal_revision_id AS "goalRevisionId",
           goal_achievements_json AS "goalAchievements",
           parent_thread_id AS "parentThreadId",
@@ -1168,6 +1178,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           goal,
           goal_started_at AS "goalStartedAt",
           goal_paused_at AS "goalPausedAt",
+          goal_blocked_at AS "goalBlockedAt",
+          goal_blocked_evidence AS "goalBlockedEvidence",
           goal_revision_id AS "goalRevisionId",
           latest_user_message_at AS "latestUserMessageAt",
           latest_human_message_at AS "latestHumanMessageAt",
@@ -1907,6 +1919,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           goal,
           goal_started_at AS "goalStartedAt",
           goal_paused_at AS "goalPausedAt",
+          goal_blocked_at AS "goalBlockedAt",
+          goal_blocked_evidence AS "goalBlockedEvidence",
           goal_revision_id AS "goalRevisionId",
           goal_achievements_json AS "goalAchievements",
           parent_thread_id AS "parentThreadId",
@@ -1979,6 +1993,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           goal,
           goal_started_at AS "goalStartedAt",
           goal_paused_at AS "goalPausedAt",
+          goal_blocked_at AS "goalBlockedAt",
+          goal_blocked_evidence AS "goalBlockedEvidence",
           goal_revision_id AS "goalRevisionId",
           goal_achievements_json AS "goalAchievements",
           parent_thread_id AS "parentThreadId",
@@ -2467,6 +2483,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           goal,
           goal_started_at AS "goalStartedAt",
           goal_paused_at AS "goalPausedAt",
+          goal_blocked_at AS "goalBlockedAt",
+          goal_blocked_evidence AS "goalBlockedEvidence",
           goal_revision_id AS "goalRevisionId",
           goal_achievements_json AS "goalAchievements",
           parent_thread_id AS "parentThreadId",

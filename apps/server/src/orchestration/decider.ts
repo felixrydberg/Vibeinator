@@ -524,6 +524,7 @@ function resolveThreadGoalPatch(
       elapsedMs,
       turnId: currentThread.latestTurn?.turnId ?? null,
       ...(command.goalEvidence !== undefined ? { evidence: command.goalEvidence } : {}),
+      ...(command.summaryRefresh === undefined ? {} : { summaryRefresh: command.summaryRefresh }),
     };
     return {
       goal: "",
@@ -1973,8 +1974,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       }
       if (
         command.goalAchieved === true &&
-        command.expectedGoalStartedAt !== undefined &&
-        command.expectedGoalStartedAt !== thread.goalStartedAt
+        ((command.expectedGoalStartedAt !== undefined &&
+          command.expectedGoalStartedAt !== thread.goalStartedAt) ||
+          (command.expectedGoal !== undefined && command.expectedGoal !== thread.goal))
       ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
@@ -2303,7 +2305,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         const holder = activeProjectCodingTurn({
           readModel,
           projectId: targetProject.id,
-          excludeThreadId: targetThread.id,
+          targetThreadId: targetThread.id,
         });
         if (holder) {
           return yield* new OrchestrationCommandInvariantError({
@@ -2731,6 +2733,17 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         command,
         threadId: command.threadId,
       });
+      const holder = activeProjectCodingTurn({
+        readModel,
+        projectId: thread.projectId,
+        targetThreadId: thread.id,
+      });
+      if (holder) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: projectCodingAdmissionDetail(thread.projectId, holder),
+        });
+      }
       yield* validateSidechatExecutionAvailable(command, thread);
       if (threadHasCheckpointRevertInProgress(thread)) {
         return yield* new OrchestrationCommandInvariantError({
@@ -3199,11 +3212,61 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
     }
 
     case "thread.session.set": {
-      const thread = yield* requireThread({
-        readModel,
-        command,
-        threadId: command.threadId,
-      });
+      const thread = readModel.threads.find((entry) => entry.id === command.threadId);
+      if (!thread) {
+        yield* requireThread({
+          readModel,
+          command,
+          threadId: command.threadId,
+        });
+        return yield* Effect.die("thread.session.set requireThread unexpectedly returned");
+      }
+      const deletedRetirement =
+        thread.deletedAt !== null &&
+        command.commandId.startsWith("server:") &&
+        command.session.status === "stopped" &&
+        command.expectedSessionStatus !== undefined &&
+        command.expectedSessionUpdatedAt !== undefined;
+      if (thread.deletedAt !== null && !deletedRetirement) {
+        yield* requireThread({
+          readModel,
+          command,
+          threadId: command.threadId,
+        });
+      }
+      const continuationAdmission = command.goalContinuationAdmission;
+      if (continuationAdmission) {
+        if (
+          (thread.goalRevisionId ?? null) !== continuationAdmission.goalRevisionId ||
+          (thread.goalStartedAt ?? null) !== continuationAdmission.goalStartedAt ||
+          !thread.goal?.trim() ||
+          thread.goalPausedAt != null ||
+          thread.goalBlockedAt != null ||
+          threadHasInFlightTurn(thread)
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Goal continuation changed before session reservation.",
+          });
+        }
+        const holder = activeProjectCodingTurn({
+          readModel,
+          projectId: thread.projectId,
+          targetThreadId: thread.id,
+        });
+        if (holder) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: projectCodingAdmissionDetail(thread.projectId, holder),
+          });
+        }
+        if (command.session.status !== "starting") {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Goal continuation reservation must start a provider session.",
+          });
+        }
+      }
       const sessionChanged =
         (command.expectedSessionStatus !== undefined &&
           thread.session?.status !== command.expectedSessionStatus) ||

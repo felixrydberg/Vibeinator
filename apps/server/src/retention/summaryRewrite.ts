@@ -23,6 +23,7 @@ export interface SummaryRewriteOutput {
   readonly text: string;
   readonly sources: ReadonlyArray<InformationSource>;
   readonly candidateIds: ReadonlyArray<SummaryRewriteCandidate["candidateId"]>;
+  readonly citedCandidateIds?: ReadonlyArray<SummaryRewriteCandidate["candidateId"]>;
 }
 
 /**
@@ -37,22 +38,29 @@ export function validateSummaryRewrite(
   const record = output as {
     readonly text?: unknown;
     readonly citedCandidateIds?: unknown;
+    readonly processedCandidateIds?: unknown;
     readonly sources?: unknown;
   };
   if (typeof record.text !== "string") return null;
   const text = record.text.trim();
   if (text.length === 0 || text.length > SUMMARY_REWRITE_MAX_CHARS) return null;
 
-  if (!Array.isArray(record.citedCandidateIds)) return null;
+  if (!Array.isArray(record.citedCandidateIds) || !Array.isArray(record.processedCandidateIds))
+    return null;
   const allowedCandidates = new Map<string, SummaryRewriteCandidate>(
     input.candidates.map((candidate) => [candidate.candidateId, candidate]),
   );
-  const citedCandidateIds = [...new Set(record.citedCandidateIds)]
-    .filter((id): id is string => typeof id === "string" && allowedCandidates.has(id))
-    .map((id) => allowedCandidates.get(id)!.candidateId);
+  const normalizeIds = (ids: unknown[]) =>
+    [...new Set(ids)]
+      .filter((id): id is string => typeof id === "string" && allowedCandidates.has(id))
+      .map((id) => allowedCandidates.get(id)!.candidateId);
+  const citedCandidateIds = normalizeIds(record.citedCandidateIds);
+  const processedCandidateIds = normalizeIds(record.processedCandidateIds);
   if (
     citedCandidateIds.length !== record.citedCandidateIds.length ||
-    citedCandidateIds.length === 0
+    processedCandidateIds.length !== record.processedCandidateIds.length ||
+    processedCandidateIds.length !== input.candidates.length ||
+    !input.candidates.every((candidate) => processedCandidateIds.includes(candidate.candidateId))
   )
     return null;
   const allowed = new Map<string, InformationSource>();
@@ -60,12 +68,13 @@ export function validateSummaryRewrite(
     allowed.set(JSON.stringify(source), source);
   }
   const unique = new Map<string, InformationSource>();
-  for (const source of [...(input.current?.sources ?? []), ...allowed.values()]) {
+  for (const source of [...(input.current?.sources ?? []), ...allowed.values()].slice(-1000)) {
     unique.set(JSON.stringify(source), source);
   }
   return {
     text,
     sources: [...unique.values()],
-    candidateIds: citedCandidateIds,
+    candidateIds: processedCandidateIds,
+    citedCandidateIds,
   };
 }
