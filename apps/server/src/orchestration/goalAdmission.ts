@@ -7,6 +7,18 @@ import type {
 
 import { threadHasInFlightTurn } from "./commandInvariants.ts";
 
+function hasAdmissionInFlightTurn(thread: OrchestrationThread): boolean {
+  // A failed provider start can leave a stale latest-turn projection after
+  // returning its session to an error state. Likewise, a queued-only child
+  // gets a starting placeholder before it has a projected turn. Neither owns
+  // a provider slot yet; an independent starting child with a projected turn
+  // still does.
+  if (thread.session?.activeTurnId === null) {
+    if (thread.session.status === "error") return false;
+  }
+  return threadHasInFlightTurn(thread);
+}
+
 function providerSessionOwner(
   readModel: OrchestrationReadModel,
   thread: OrchestrationThread,
@@ -21,7 +33,7 @@ function providerSessionOwner(
     if (
       !current.id.startsWith("subagent:") &&
       current.session &&
-      (current.session.activeTurnId !== null || current.latestTurn?.state === "running")
+      !(current.session.status === "starting" && current.latestTurn === null)
     )
       return current;
     const parent = current.parentThreadId
@@ -55,7 +67,7 @@ export function activeProjectCodingTurn(input: {
   return input.readModel.threads.find(
     (thread) =>
       thread.projectId === input.projectId &&
-      threadHasInFlightTurn(thread) &&
+      hasAdmissionInFlightTurn(thread) &&
       providerSessionOwner(input.readModel, thread).id !== targetOwner?.id,
   );
 }

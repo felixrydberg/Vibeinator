@@ -978,6 +978,7 @@ export const ThreadGoalEvidence = Schema.String.check(Schema.isMaxLength(8_000))
 export type ThreadGoalEvidence = typeof ThreadGoalEvidence.Type;
 export const ThreadGoalProgressReport = Schema.Struct({
   evidence: ThreadGoalEvidence,
+  noProgress: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
   turnId: Schema.NullOr(TurnId),
   reportedAt: IsoDateTime,
 });
@@ -1638,6 +1639,7 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   goalAchieved: Schema.optional(Schema.Boolean),
   goalEvidence: Schema.optional(ThreadGoalEvidence),
   goalProgressEvidence: Schema.optional(ThreadGoalEvidence),
+  goalProgressNoProgress: Schema.optional(Schema.Boolean),
   expectedGoalRevisionId: Schema.optional(Schema.NullOr(CommandId)),
   /** Completion CAS guard: the goal generation observed before refresh. */
   expectedGoalStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),

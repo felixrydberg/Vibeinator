@@ -86,6 +86,36 @@ describe("project coding admission", () => {
     ).toBe(threadId);
   });
 
+  it.each(["starting", "ready"] as const)(
+    "does not let an independent linked %s child bypass an active parent",
+    (status) => {
+      const parent = thread(threadId, { running: true });
+      const child = Object.assign(
+        thread(otherThreadId, status === "starting" ? { running: true } : {}),
+        {
+          parentThreadId: threadId,
+          session: { status, activeTurnId: null },
+        },
+      );
+      const readModel = { threads: [parent, child] } as never;
+      expect(
+        activeProjectCodingTurn({ readModel, projectId, targetThreadId: otherThreadId })?.id,
+      ).toBe(threadId);
+    },
+  );
+
+  it("does not let the parent bypass a starting independent child", () => {
+    const parent = thread(threadId);
+    const child = Object.assign(thread(otherThreadId, { running: true }), {
+      parentThreadId: threadId,
+      session: { status: "starting", activeTurnId: null },
+    });
+    const readModel = { threads: [parent, child] } as never;
+    expect(activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId })?.id).toBe(
+      otherThreadId,
+    );
+  });
+
   it("keeps synthetic children owned by their parent even with a stale session row", () => {
     const parent = thread(threadId, { running: true });
     const child = Object.assign(thread(otherThreadId, { running: true, synthetic: true }), {
