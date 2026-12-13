@@ -3232,6 +3232,39 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           threadId: command.threadId,
         });
       }
+      const continuationAdmission = command.goalContinuationAdmission;
+      if (continuationAdmission) {
+        if (
+          (thread.goalRevisionId ?? null) !== continuationAdmission.goalRevisionId ||
+          (thread.goalStartedAt ?? null) !== continuationAdmission.goalStartedAt ||
+          !thread.goal?.trim() ||
+          thread.goalPausedAt != null ||
+          thread.goalBlockedAt != null ||
+          threadHasInFlightTurn(thread)
+        ) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Goal continuation changed before session reservation.",
+          });
+        }
+        const holder = activeProjectCodingTurn({
+          readModel,
+          projectId: thread.projectId,
+          targetThreadId: thread.id,
+        });
+        if (holder) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: projectCodingAdmissionDetail(thread.projectId, holder),
+          });
+        }
+        if (command.session.status !== "starting") {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Goal continuation reservation must start a provider session.",
+          });
+        }
+      }
       const sessionChanged =
         (command.expectedSessionStatus !== undefined &&
           thread.session?.status !== command.expectedSessionStatus) ||

@@ -1997,6 +1997,14 @@ export type ClientOrchestrationCommand = typeof ClientOrchestrationCommand.Type;
 
 const ThreadSessionSetCommand = Schema.Struct({
   usageLimitRecovery: Schema.optional(UsageLimitRecovery),
+  goalContinuationAdmission: Schema.optional(
+    Schema.Struct({
+      goalRevisionId: Schema.NullOr(CommandId),
+      goalStartedAt: Schema.NullOr(IsoDateTime),
+      expectedSessionStatus: Schema.optional(OrchestrationSessionStatus),
+      expectedSessionUpdatedAt: Schema.optional(IsoDateTime),
+    }),
+  ),
   type: Schema.Literal("thread.session.set"),
   commandId: CommandId,
   threadId: ThreadId,

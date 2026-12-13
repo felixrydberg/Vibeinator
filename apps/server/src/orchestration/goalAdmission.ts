@@ -18,7 +18,12 @@ function providerSessionOwner(
     // Synthetic subagent rows are delivery/projection identities, never
     // provider-session owners. A linked non-synthetic child with its own
     // session is an independent runtime and must retain that ownership.
-    if (!current.id.startsWith("subagent:") && current.session) return current;
+    if (
+      !current.id.startsWith("subagent:") &&
+      current.session &&
+      (current.session.activeTurnId !== null || current.latestTurn?.state === "running")
+    )
+      return current;
     const parent = current.parentThreadId
       ? readModel.threads.find(
           (candidate) =>

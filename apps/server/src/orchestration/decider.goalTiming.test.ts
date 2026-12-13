@@ -598,6 +598,65 @@ describe("decider thread goal timing", () => {
     ).rejects.toThrow(/active coding turn/);
   });
 
+  it("rejects a goal continuation reservation while another project turn is active", async () => {
+    const now = new Date().toISOString();
+    let readModel = await createThreadReadModel(now);
+    const started = await decideGoalUpdate(readModel, {
+      commandId: "cmd-goal-reservation",
+      goal: "Finish the implementation",
+    });
+    readModel = await applyEvent(readModel, started, 3);
+    const target = readModel.threads[0]!;
+    const holder = {
+      ...target,
+      id: ThreadId.makeUnsafe("thread-holder"),
+      session: {
+        threadId: ThreadId.makeUnsafe("thread-holder"),
+        providerName: "codex" as const,
+        status: "running" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId: TurnId.makeUnsafe("holder-turn"),
+        lastError: null,
+        updatedAt: now,
+      },
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("holder-turn"),
+        state: "running" as const,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    };
+    await expect(
+      Effect.runPromise(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.session.set",
+            commandId: CommandId.makeUnsafe("goal-reservation-session"),
+            threadId: THREAD_ID,
+            session: {
+              threadId: THREAD_ID,
+              status: "starting",
+              providerName: "codex",
+              providerInstanceId: "codex",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: now,
+            },
+            goalContinuationAdmission: {
+              goalRevisionId: target.goalRevisionId ?? null,
+              goalStartedAt: target.goalStartedAt ?? null,
+            },
+            createdAt: now,
+          },
+          readModel: { ...readModel, threads: [target, holder] },
+        }),
+      ),
+    ).rejects.toThrow(/active coding turn/);
+  });
+
   it("rejects stale completion after same-text goal replacement", async () => {
     const now = new Date().toISOString();
     let readModel = await createThreadReadModel(now);
