@@ -93,8 +93,8 @@ describe("project coding admission", () => {
       const child = Object.assign(
         thread(otherThreadId, status === "starting" ? { running: true } : {}),
         {
-        parentThreadId: threadId,
-        session: { status, activeTurnId: null },
+          parentThreadId: threadId,
+          session: { status, activeTurnId: null },
         },
       );
       const readModel = { threads: [parent, child] } as never;
@@ -111,9 +111,9 @@ describe("project coding admission", () => {
       session: { status: "starting", activeTurnId: null },
     });
     const readModel = { threads: [parent, child] } as never;
-    expect(
-      activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId })?.id,
-    ).toBe(otherThreadId);
+    expect(activeProjectCodingTurn({ readModel, projectId, targetThreadId: threadId })?.id).toBe(
+      otherThreadId,
+    );
   });
 
   it("keeps synthetic children owned by their parent even with a stale session row", () => {

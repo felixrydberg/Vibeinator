@@ -6498,6 +6498,102 @@ describe("AgentGateway", () => {
     }).pipe(Effect.provide(gatewayLayer));
   });
 
+  it.effect("blocks after current-turn progress follows two persisted blocker reports", () => {
+    const threadId = "thread-child";
+    const revisionId = CommandId.makeUnsafe("goal-revision-a");
+    const blocker = "blocked by the locked dependency";
+    const eventBase = (sequence: number) => ({
+      sequence,
+      eventId: EventId.makeUnsafe(`goal-progress-${sequence}`),
+      aggregateKind: "thread" as const,
+      aggregateId: ThreadId.makeUnsafe(threadId),
+      occurredAt: NOW,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+    });
+    const meta = (sequence: number, turnId: string, noProgress: boolean): OrchestrationEvent => ({
+      ...eventBase(sequence),
+      type: "thread.meta-updated",
+      payload: {
+        threadId: ThreadId.makeUnsafe(threadId),
+        updatedAt: NOW,
+        ...(sequence === 1 ? { goalRevisionId: revisionId } : {}),
+        goalProgressEvidence: {
+          turnId: TurnId.makeUnsafe(turnId),
+          evidence: blocker,
+          noProgress,
+          reportedAt: NOW,
+        },
+      },
+    });
+    const session: OrchestrationEvent = {
+      ...eventBase(4),
+      type: "thread.session-set",
+      payload: {
+        threadId: ThreadId.makeUnsafe(threadId),
+        session: {
+          threadId: ThreadId.makeUnsafe(threadId),
+          status: "running",
+          providerName: "codex",
+          activeTurnId: TurnId.makeUnsafe("turn-3"),
+          runtimeMode: "approval-required",
+          lastError: null,
+          updatedAt: NOW,
+        },
+      },
+    };
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(
+      [
+        ...baseThreads.filter((thread) => thread.id !== threadId),
+        makeThreadShell(threadId, {
+          goal: "Ship the gateway feature",
+          goalRevisionId: revisionId,
+          latestTurn: {
+            turnId: TurnId.makeUnsafe("turn-3"),
+            state: "running",
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: null,
+            assistantMessageId: null,
+          },
+        }),
+      ],
+      [],
+      {
+        diagnosticEvents: [
+          meta(1, "turn-1", true),
+          meta(2, "turn-2", true),
+          meta(3, "turn-3", false),
+          session,
+        ],
+      },
+    );
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_set_thread_goal",
+        args: { threadId, evidence: blocker, noProgress: true },
+      });
+
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      assert.deepEqual(toolResultJson(response.result), {
+        threadId,
+        goal: "Ship the gateway feature",
+        blocked: true,
+        paused: true,
+      });
+      assert.deepInclude(harness.dispatched[0] as unknown as Record<string, unknown>, {
+        type: "thread.meta.update",
+        threadId,
+        goalBlocked: true,
+        goalEvidence: blocker,
+      });
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
   it.effect("rejects mixed goal replacement and progress intents", () => {
     const { gatewayLayer, makeHarness } = makeHarnessLayer([
       ...baseThreads.filter((thread) => thread.id !== "thread-child"),
