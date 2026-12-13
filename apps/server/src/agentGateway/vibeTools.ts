@@ -1,5 +1,5 @@
-import { readdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { readdir, realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import { Effect } from "effect";
 
@@ -11,6 +11,8 @@ import { errorText, readNumberArg, readStringArg, ToolInputError } from "./toolI
 import { READ_ONLY_TOOL_ANNOTATIONS, type ToolContext, type ToolEntry } from "./toolRuntime.ts";
 
 export const VIBE_RESULT_CHAR_LIMIT = 12_000;
+const VIBE_INTENT_CHAR_LIMIT = 1_000;
+const VIBE_ERROR_CHAR_LIMIT = 2_000;
 
 type FacadeName = "vibe.files" | "vibe.repo" | "vibe.history" | "vibe.browser";
 type RetainedSource = Readonly<{
@@ -128,9 +130,23 @@ function bounded(
 }
 
 function clarification(name: FacadeName, intent: string | undefined) {
+  const detail = intent
+    ? `; intent did not identify one operation: ${JSON.stringify(intent)}`
+    : ".";
   return mcpToolResultError(
-    `Clarification required for ${name}: provide operation (${[...operations[name]].join(", ")})${intent ? `; intent did not identify one operation: ${JSON.stringify(intent)}` : "."}`,
+    boundedMessage(
+      `Clarification required for ${name}: provide operation (${[...operations[name]].join(", ")})${detail}`,
+    ),
   );
+}
+
+function boundedMessage(value: string, limit = VIBE_ERROR_CHAR_LIMIT): string {
+  if (value.length <= limit) return value;
+  return `${value.slice(0, limit - 1)}…`;
+}
+
+function boundedError(error: unknown): string {
+  return boundedMessage(errorText(error));
 }
 
 function routeOperation(name: FacadeName, args: Record<string, unknown>): string | null {
@@ -174,15 +190,18 @@ function delegate(
         : requireCapture
           ? Effect.fail(new ToolInputError("Durable facade output storage is unavailable."))
           : Effect.succeed(null);
-      return retained.pipe(Effect.map((retrieval) => bounded(value, toolName, retrieval)));
-    }),
-    Effect.catch((error) =>
-      Effect.succeed(
-        mcpToolResultError(
-          `${requireCapture ? "Durable output capture failed after the operation may have committed: " : ""}${errorText(error)}`,
+      return retained.pipe(
+        Effect.map((retrieval) => bounded(value, toolName, retrieval)),
+        Effect.catch((error) =>
+          Effect.succeed(
+            mcpToolResultError(
+              `Durable output capture failed after the operation may have committed: ${boundedError(error)}`,
+            ),
+          ),
         ),
-      ),
-    ),
+      );
+    }),
+    Effect.catch((error) => Effect.succeed(mcpToolResultError(boundedError(error)))),
   );
 }
 
@@ -191,6 +210,34 @@ async function workspacePath(root: string, requested: string | undefined): Promi
   const canonical = await resolveRealPathWithinRoot(root, candidate);
   if (!canonical) throw new ToolInputError("Path must resolve inside the caller workspace.");
   return canonical;
+}
+
+function rejectNestedGitRoot(git: GitCoreShape, root: string): Effect.Effect<void, unknown> {
+  return Effect.gen(function* () {
+    const result = yield* git.execute({
+      operation: "VibeFacade.verifyGitRoot",
+      cwd: root,
+      args: ["rev-parse", "--show-toplevel"],
+      maxOutputBytes: 4_096,
+    });
+    const reportedRoot = result.stdout.replace(/\r?\n$/, "");
+    if (reportedRoot.length === 0)
+      return yield* Effect.fail(new ToolInputError("Git did not report a repository root."));
+    const [canonicalRoot, canonicalReportedRoot] = yield* Effect.tryPromise({
+      try: () => Promise.all([realpath(root), realpath(reportedRoot)]),
+      catch: (error) => error,
+    });
+    const comparableRoot =
+      process.platform === "win32" ? canonicalRoot.toLowerCase() : canonicalRoot;
+    const comparableReportedRoot =
+      process.platform === "win32" ? canonicalReportedRoot.toLowerCase() : canonicalReportedRoot;
+    if (comparableRoot !== comparableReportedRoot)
+      return yield* Effect.fail(
+        new ToolInputError(
+          "Caller workspace must be its own Git root; nested workspaces are not supported.",
+        ),
+      );
+  });
 }
 
 function textFromUtf8Offset(value: string, byteOffset: number): string {
@@ -231,10 +278,20 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
     },
     handler: (args, context) =>
       Effect.gen(function* () {
+        const rawIntent = args.intent;
+        if (typeof rawIntent === "string" && rawIntent.length > VIBE_INTENT_CHAR_LIMIT)
+          return mcpToolResultError(
+            `Intent exceeds the maximum length of ${VIBE_INTENT_CHAR_LIMIT} characters.`,
+          );
         const explicit = readStringArg(args, "operation")?.trim();
         const intent = readStringArg(args, "intent")?.trim();
+        const intentMatches = intent
+          ? operationByIntent[name]
+              .filter(([pattern]) => pattern.test(intent))
+              .map(([, candidate]) => candidate)
+          : [];
         const routed =
-          !explicit && intent && input.routeIntent
+          !explicit && intent && input.routeIntent && intentMatches.length === 1
             ? yield* input
                 .routeIntent({
                   facade: name,
@@ -243,12 +300,13 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
                 })
                 .pipe(Effect.orElseSucceed(() => null))
             : null;
-        const intentMatches = intent
-          ? operationByIntent[name]
-              .filter(([pattern]) => pattern.test(intent))
-              .map(([, candidate]) => candidate)
-          : [];
-        if (!explicit && routed !== null && intentMatches.length !== 1)
+        if (
+          !explicit &&
+          input.routeIntent &&
+          intent &&
+          routed !== null &&
+          routed !== intentMatches[0]
+        )
           return clarification(name, intent);
         const operation = explicit
           ? operations[name].has(explicit)
@@ -286,6 +344,16 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
             true,
           );
         }
+        const scope = readStringArg(args, "scope") ?? "workingTree";
+        if (
+          !(
+            operations[name].has(operation) &&
+            ["workingTree", "staged", "unstaged", "branch"].includes(scope)
+          )
+        )
+          return mcpToolResultError(
+            "Unknown repository scope. Supported scopes: workingTree, staged, unstaged, branch.",
+          );
         const root = yield* input.resolveWorkspaceRoot(context);
         if (!root) return mcpToolResultError("Caller workspace is unavailable.");
         if (name === "vibe.files") {
@@ -334,7 +402,7 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
               );
           return bounded(value, operation, retrieval);
         }
-        const scope = readStringArg(args, "scope") ?? "workingTree";
+        yield* rejectNestedGitRoot(input.git, root);
         if (operation === "diff" && scope !== "workingTree" && readStringArg(args, "path"))
           return mcpToolResultError("path cannot be combined with a non-workingTree scope.");
         const value =
@@ -351,7 +419,7 @@ export function makeVibeFacadeTools(input: VibeFacadeToolsInput): ReadonlyArray<
           ? yield* input.captureOutput(context, value)
           : yield* Effect.fail(new ToolInputError("Durable facade output storage is unavailable."));
         return bounded(value, operation, retrieval);
-      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(boundedError(error))))),
   });
   return [make("vibe.files"), make("vibe.repo"), make("vibe.history"), make("vibe.browser")];
 }

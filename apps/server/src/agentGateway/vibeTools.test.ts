@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,10 +24,11 @@ const context = {
   callerCapabilities: new Set(["thread:read", "browser:control"]),
   assertCallerTurnActive: () => Effect.void,
 } as unknown as ToolContext;
-const entry = (name: string, value: unknown): ToolEntry => ({
+const entry = (name: string, value: unknown, requiresActiveTurn = false): ToolEntry => ({
   requiredCapability: name.startsWith("browser_") ? "browser:control" : "thread:read",
   definition: { name, description: name, inputSchema: { type: "object" } },
   handler: vi.fn(() => Effect.succeed(mcpToolResultJson(value))),
+  ...(requiresActiveTurn ? { requiresActiveTurn: true } : {}),
 });
 const workspaceFileSystem = {
   readFile: (input: { cwd: string; relativePath: string }) =>
@@ -45,12 +47,17 @@ const workspaceFileSystem = {
 
 describe("vibe facade tools", () => {
   it("keeps retrieval metadata inside the byte budget for small arrays", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vibe-facade-git-root-"));
+    await mkdir(join(root, ".git"));
     const tools = makeVibeFacadeTools({
-      git: { statusDetails: () => Effect.succeed(["status"] as never) } as never,
+      git: {
+        execute: () => Effect.succeed({ stdout: `${root}\n` } as never),
+        statusDetails: () => Effect.succeed(["status"] as never),
+      } as never,
       historyTools: [],
       browserTools: [],
       workspaceFileSystem,
-      resolveWorkspaceRoot: () => Effect.succeed("C:/workspace"),
+      resolveWorkspaceRoot: () => Effect.succeed(root),
       captureOutput: () =>
         Effect.succeed({
           threadId: "thread",
@@ -116,6 +123,101 @@ describe("vibe facade tools", () => {
     );
     expect(intent.isError).not.toBe(true);
     expect(search.handler).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires Clef to agree with the sole deterministic intent", async () => {
+    const navigate = entry("browser_navigate", { ok: true });
+    const tools = makeVibeFacadeTools({
+      git: {} as never,
+      historyTools: [],
+      browserTools: [navigate],
+      routeIntent: () => Effect.succeed("navigate"),
+      resolveWorkspaceRoot: () => Effect.succeed(null),
+    });
+    const result = await Effect.runPromise(
+      tools[3]!.handler({ intent: "inspect https://example.test" }, context),
+    );
+    expect(result.isError).toBe(true);
+    expect(navigate.handler).not.toHaveBeenCalled();
+  });
+
+  it("keeps the deterministic operation when Clef is unavailable", async () => {
+    const search = entry("synara_search_history", { matches: [] });
+    const result = await Effect.runPromise(
+      makeVibeFacadeTools({
+        git: {} as never,
+        historyTools: [search],
+        browserTools: [],
+        routeIntent: () => Effect.succeed(null),
+        resolveWorkspaceRoot: () => Effect.succeed(null),
+      })[2]!.handler({ intent: "find matching events" }, context),
+    );
+    expect(result.isError).not.toBe(true);
+    expect(search.handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects oversized intents at runtime with a bounded error", async () => {
+    const result = await Effect.runPromise(
+      makeVibeFacadeTools({
+        git: {} as never,
+        historyTools: [],
+        browserTools: [],
+        resolveWorkspaceRoot: () => Effect.succeed(null),
+      })[0]!.handler({ intent: "x".repeat(10_000) }, context),
+    );
+    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(result.isError).toBe(true);
+    expect(text).toContain("Intent exceeds the maximum length");
+    expect(text.length).toBeLessThanOrEqual(2_000);
+  });
+
+  it("rejects unknown repository scopes before Git or durable capture", async () => {
+    const status = vi.fn(() => Effect.succeed({ isRepo: true } as never));
+    const capture = vi.fn(() => Effect.succeed(null));
+    const root = await mkdtemp(join(tmpdir(), "vibe-facade-unknown-scope-"));
+    const result = await Effect.runPromise(
+      makeVibeFacadeTools({
+        git: { statusDetails: status } as never,
+        historyTools: [],
+        browserTools: [],
+        resolveWorkspaceRoot: () => Effect.succeed(root),
+        captureOutput: capture,
+      })[1]!.handler({ operation: "status", scope: "not-a-scope" }, context),
+    );
+    expect(result.isError).toBe(true);
+    expect(status).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("rejects a workspace nested in actual Git roots before status or capture", async () => {
+    const outer = await mkdtemp(join(tmpdir(), "vibe-facade-outer-git-"));
+    const nested = join(outer, "nested");
+    await mkdir(nested);
+    execFileSync("git", ["init", "--quiet"], { cwd: outer, stdio: "ignore" });
+    const reportedRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: nested,
+      encoding: "utf8",
+    });
+    const status = vi.fn(() => Effect.succeed({ isRepo: true } as never));
+    const capture = vi.fn(() => Effect.succeed(null));
+    const result = await Effect.runPromise(
+      makeVibeFacadeTools({
+        git: {
+          execute: () => Effect.succeed({ stdout: reportedRoot } as never),
+          statusDetails: status,
+        } as never,
+        historyTools: [],
+        browserTools: [],
+        resolveWorkspaceRoot: () => Effect.succeed(nested),
+        captureOutput: capture,
+      })[1]!.handler({ operation: "status" }, context),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.type === "text" ? result.content[0].text : "").toContain(
+      "must be its own Git root",
+    );
+    expect(status).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
   });
 
   it("clarifies ambiguous or unsupported routing without calling a service", async () => {
@@ -214,6 +316,44 @@ describe("vibe facade tools", () => {
     );
     expect(result.isError).toBe(true);
     expect(browser.handler).not.toHaveBeenCalled();
+  });
+
+  it("keeps inactive-turn authority errors free of post-dispatch commitment wording", async () => {
+    const browser = entry("browser_navigate", { ok: true }, true);
+    const inactiveContext = {
+      ...context,
+      assertCallerTurnActive: () => Effect.fail(new Error("turn is inactive")),
+    } as unknown as ToolContext;
+    const result = await Effect.runPromise(
+      makeVibeFacadeTools({
+        git: {} as never,
+        historyTools: [],
+        browserTools: [browser],
+        captureOutput: () => Effect.fail(new Error("archive unavailable")),
+        resolveWorkspaceRoot: () => Effect.succeed(null),
+      })[3]!.handler({ operation: "navigate", url: "https://example.test" }, inactiveContext),
+    );
+    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(text).toContain("turn is inactive");
+    expect(text).not.toContain("may have committed");
+    expect(browser.handler).not.toHaveBeenCalled();
+  });
+
+  it("marks only post-dispatch browser capture failures as potentially committed", async () => {
+    const browser = entry("browser_navigate", { ok: true });
+    const result = await Effect.runPromise(
+      makeVibeFacadeTools({
+        git: {} as never,
+        historyTools: [],
+        browserTools: [browser],
+        captureOutput: () => Effect.fail(new Error("archive unavailable")),
+        resolveWorkspaceRoot: () => Effect.succeed(null),
+      })[3]!.handler({ operation: "navigate", url: "https://example.test" }, context),
+    );
+    const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+    expect(text).toContain("may have committed");
+    expect(text).toContain("archive unavailable");
+    expect(browser.handler).toHaveBeenCalledTimes(1);
   });
 
   it("fails closed when durable output capture fails", async () => {
