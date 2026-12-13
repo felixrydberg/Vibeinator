@@ -21,3 +21,10 @@ calls continue to use the retained history search/source tools directly: their n
 tools already bound the complete MCP result to the 12,000-character history budget
 (including JSON escaping), so `vibe.history` does not archive or re-bound that result
 a second time.
+
+## Supported operations
+
+- File reads use the workspace file service and reject truncated files beyond the 1,000,000-byte read limit. Directory listing and file reads must stay inside the caller workspace.
+- Repository diffs support staged, unstaged, branch and working-tree scopes. A path filter applies only to working-tree diffs.
+- Browser snapshot returns the retained tab list. It does not expose page contents. If capture fails after navigation, inspect the current tabs before retrying because the navigation may already have taken effect.
+- The 12,000-byte budget for file, repository and browser results includes the source descriptor. The archived bytes retain the original value.
