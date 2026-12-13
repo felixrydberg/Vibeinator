@@ -37,11 +37,11 @@ const make = Effect.gen(function* () {
     sql.withTransaction(
       Effect.gen(function* () {
         const now = new Date().toISOString();
-        yield* sql`INSERT OR IGNORE INTO summary_rewrite_maintenance(scope_key, epoch)
-        SELECT scope_key, epoch FROM summary_scopes`;
+        yield* sql`INSERT OR IGNORE INTO summary_rewrite_maintenance(scope_key, epoch, completed_turn_cursor)
+        SELECT scope_key, epoch, last_invalidation_sequence FROM summary_scopes`;
         yield* sql`UPDATE summary_rewrite_maintenance
         SET epoch = (SELECT epoch FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key),
-            completed_turn_cursor = 0, claimed_at = NULL, retry_after = NULL, last_error = NULL
+            completed_turn_cursor = (SELECT last_invalidation_sequence FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key), claimed_at = NULL, retry_after = NULL, last_error = NULL
         WHERE epoch <> (SELECT epoch FROM summary_scopes WHERE summary_scopes.scope_key = summary_rewrite_maintenance.scope_key)`;
         const rows = yield* sql<Work>`
         SELECT scope.scope_key AS key, scope.project_id AS "projectId", scope.thread_id AS "threadId",
@@ -84,9 +84,9 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const release = (work: Work, error?: unknown) =>
+  const release = (work: Work, error?: unknown, retry = true) =>
     sql.withTransaction(sql`UPDATE summary_rewrite_maintenance SET claimed_at = NULL,
-      retry_after = ${new Date(Date.now() + 30_000).toISOString()},
+      retry_after = ${retry ? new Date(Date.now() + 30_000).toISOString() : null},
       last_error = ${error instanceof Error ? error.message.slice(0, 500) : error ? String(error).slice(0, 500) : null}
       WHERE scope_key = ${work.key} AND claimed_at = ${work.claimToken}`);
 
@@ -111,8 +111,14 @@ const make = Effect.gen(function* () {
         return "skipped" as const;
       }
       const candidateIds = candidates.map((candidate) => candidate.candidateId);
-      const sourceRows = yield* sql<{ candidateId: string; text: string }>`
+      const sourceRows = yield* sql<{
+        candidateId: string;
+        text: string;
+        sequence: number;
+        startOffset: number;
+      }>`
       SELECT refs.owner_id AS "candidateId",
+        events.sequence, sections.start_offset AS "startOffset",
         substr(CASE sections.field
           WHEN 'message-text' THEN json_quote(json_extract(events.payload_json, '$.text'))
           WHEN 'tool-payload' THEN json_quote(json_extract(events.payload_json, '$.activity.payload'))
@@ -124,21 +130,18 @@ const make = Effect.gen(function* () {
           sections.start_offset + 1, sections.end_offset - sections.start_offset) AS text
       FROM summary_source_refs AS refs JOIN orchestration_events AS events ON events.event_id = refs.event_id
       JOIN retention_sections AS sections ON sections.candidate_id = refs.owner_id
-      WHERE refs.owner_kind = 'candidate' AND refs.owner_id IN ${sql.in(candidateIds)}`;
-      const sourceByCandidate = new Map(sourceRows.map((row) => [row.candidateId, row.text]));
+      WHERE refs.owner_kind = 'candidate' AND refs.owner_id IN ${sql.in(candidateIds)}
+      ORDER BY events.sequence, sections.start_offset, refs.owner_id`;
+      const sourceByCandidate = new Map(sourceRows.map((row) => [row.candidateId, row]));
       const enriched: ReadonlyArray<SummaryRewriteCandidate> = candidates.flatMap((candidate) => {
-        const sourceText = sourceByCandidate.get(candidate.candidateId);
-        return sourceText === undefined ? [] : [{ ...candidate, sourceText }];
+        const source = sourceByCandidate.get(candidate.candidateId);
+        return source === undefined ? [] : [{ ...candidate, sourceText: source.text }];
       });
       if (enriched.length === 0) {
         claimedWork = null;
         yield* release(work, "Pending candidates have no immutable source sections");
         return "skipped" as const;
       }
-      const pendingCountRows = yield* sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM summary_candidates
-      WHERE scope_key = ${work.key} AND epoch = ${work.epoch} AND state = 'pending'`;
-      const hasUnbatchedPending = (pendingCountRows[0]?.count ?? 0) > enriched.length;
       if (!work.modelSelectionJson) {
         claimedWork = null;
         yield* release(work, "No coding-turn model selection available");
@@ -152,10 +155,20 @@ const make = Effect.gen(function* () {
         yield* release(work, `Unsupported summary rewrite provider: ${selection.provider}`);
         return "skipped" as const;
       }
+      const processedThrough = {
+        orchestrationSequence: Math.max(
+          snapshot.current?.processedThrough.orchestrationSequence ?? 0,
+          ...enriched.map((candidate) => candidate.sourceWatermark.orchestrationSequence),
+        ),
+        captureSequence: Math.max(
+          snapshot.current?.processedThrough.captureSequence ?? 0,
+          ...enriched.map((candidate) => candidate.sourceWatermark.captureSequence),
+        ),
+      };
       const generated = yield* rewrite.rewrite({
         current: snapshot.current,
         candidates: enriched,
-        processedThrough: { orchestrationSequence: work.through, captureSequence: 0 },
+        processedThrough,
         cwd: work.root,
         modelSelection: selection,
       });
@@ -165,7 +178,7 @@ const make = Effect.gen(function* () {
         yield* release(work, "Provider did not cite the complete rewrite batch");
         return "skipped" as const;
       }
-      const processedThrough = { orchestrationSequence: work.through, captureSequence: 0 };
+
       const didCommit = yield* sql.withTransaction(
         Effect.gen(function* () {
           const fresh = yield* sql<{
@@ -191,6 +204,7 @@ const make = Effect.gen(function* () {
             text: generated.text,
             sources: generated.sources,
             candidateIds: consumedCandidateIds,
+            citedCandidateIds: generated.citedCandidateIds ?? consumedCandidateIds,
             processedThrough,
             generation: {
               provider: selection.provider,
@@ -198,27 +212,40 @@ const make = Effect.gen(function* () {
               model: selection.model ?? "unknown",
             },
           });
-          const cadenceCursor = hasUnbatchedPending
-            ? work.cursor
-            : processedThrough.orchestrationSequence;
+          // Check after committing: candidates can arrive while the provider is
+          // generating, so the pre-generation count is not authoritative.
+          const pendingCountRows = yield* sql<{ count: number }>`
+          SELECT COUNT(*) AS count FROM summary_candidates
+          WHERE scope_key = ${work.key} AND epoch = ${work.epoch} AND state = 'pending'`;
+          const hasRemainingPending = (pendingCountRows[0]?.count ?? 0) > 0;
+          const cadenceCursor = hasRemainingPending ? work.cursor : work.through;
           yield* sql`UPDATE summary_rewrite_maintenance SET completed_turn_cursor = ${cadenceCursor}, claimed_at = NULL,
           retry_after = NULL, last_error = NULL WHERE scope_key = ${work.key} AND claimed_at = ${work.claimToken}`;
-          return true;
+          return { committed: true, partial: hasRemainingPending };
         }),
       );
       claimedWork = null;
-      return didCommit
-        ? hasUnbatchedPending
+      return didCommit === false
+        ? ("skipped" as const)
+        : didCommit.partial
           ? ("partial" as const)
-          : ("committed" as const)
-        : ("skipped" as const);
+          : ("committed" as const);
     }).pipe(
+      Effect.onInterrupt(() => {
+        const work = claimedWork;
+        claimedWork = null;
+        return work
+          ? Effect.uninterruptible(release(work, "Summary rewrite interrupted", false))
+          : Effect.void;
+      }),
       Effect.catchCause((cause) => {
         const work = claimedWork;
         claimedWork = null;
-        if (work && !Cause.hasInterruptsOnly(cause)) {
+        if (work) {
           return release(work, Cause.squash(cause)).pipe(
-            Effect.andThen(Effect.fail(Cause.squash(cause))),
+            Effect.andThen(
+              Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.fail(Cause.squash(cause)),
+            ),
           );
         }
         return Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.fail(Cause.squash(cause));

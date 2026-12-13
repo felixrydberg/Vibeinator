@@ -146,7 +146,14 @@ export interface ThreadRecapGenerationResult {
 export interface SummaryRewriteGenerationInput {
   cwd: string;
   previousSummary?: string | undefined;
-  sections: ReadonlyArray<{ readonly candidateId: string; readonly text: string }>;
+  sections: ReadonlyArray<{
+    readonly candidateId: string;
+    readonly text: string;
+    readonly sourceWatermark: {
+      readonly orchestrationSequence: number;
+      readonly captureSequence: number;
+    };
+  }>;
   model?: string;
   modelSelection?: ModelSelection;
   providerOptions?: ProviderStartOptions;
@@ -154,6 +161,7 @@ export interface SummaryRewriteGenerationInput {
 
 export interface SummaryRewriteGenerationResult {
   text: string;
+  processedCandidateIds?: ReadonlyArray<string>;
   citedCandidateIds: ReadonlyArray<string>;
 }
 

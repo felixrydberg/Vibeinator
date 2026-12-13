@@ -1122,13 +1122,23 @@ export const makeAgentGateway = Effect.gen(function* () {
             ),
           );
         }
+        let summaryRefresh:
+          | {
+              project: "refreshed" | "fallback" | "unchanged";
+              chat: "refreshed" | "fallback" | "unchanged";
+            }
+          | undefined;
         if (achieved && Option.isSome(summaryMaintenance)) {
-          yield* summaryMaintenance.value.refresh({ kind: "project", projectId: target.projectId });
-          yield* summaryMaintenance.value.refresh({
+          const projectRefresh = yield* summaryMaintenance.value.refresh({
+            kind: "project",
+            projectId: target.projectId,
+          });
+          const chatRefresh = yield* summaryMaintenance.value.refresh({
             kind: "chat",
             projectId: target.projectId,
             threadId: target.id,
           });
+          summaryRefresh = { project: projectRefresh, chat: chatRefresh };
           const latestTarget = yield* requireThreadShell(target.id);
           if ((latestTarget.goal ?? "").trim() !== (target.goal ?? "").trim()) {
             return yield* Effect.fail(
@@ -1163,13 +1173,20 @@ export const makeAgentGateway = Effect.gen(function* () {
             ...(achieved
               ? {
                   expectedGoalStartedAt: target.goalStartedAt,
+                  expectedGoal: target.goal,
+                  ...(summaryRefresh === undefined ? {} : { summaryRefresh }),
                 }
               : {}),
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
         return mcpToolResultJson(
           achieved
-            ? { threadId: target.id, goal: null, achieved: true }
+            ? {
+                threadId: target.id,
+                goal: null,
+                achieved: true,
+                ...(summaryRefresh === undefined ? {} : { summaryRefresh }),
+              }
             : blocked
               ? { threadId: target.id, goal: target.goal, blocked: true, paused: true }
               : progressReport

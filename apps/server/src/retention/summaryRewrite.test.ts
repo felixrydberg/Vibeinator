@@ -43,7 +43,11 @@ describe("summary rewrite", () => {
         candidates: [candidate],
         processedThrough: candidate.sourceWatermark,
       },
-      { text: "Prior retained fact and new fact", citedCandidateIds: [candidate.candidateId] },
+      {
+        text: "Prior retained fact and new fact",
+        processedCandidateIds: [candidate.candidateId],
+        citedCandidateIds: [candidate.candidateId],
+      },
     );
     expect(result?.sources).toEqual([priorSource, ...candidate.sources]);
   });
@@ -51,27 +55,34 @@ describe("summary rewrite", () => {
   it("bounds text and derives deduplicated sources from durable candidates", () => {
     const input = {
       current: null,
-      candidates: [candidate, candidate],
+      candidates: [candidate],
       processedThrough: { orchestrationSequence: 4, captureSequence: 0 },
     };
     expect(
       validateSummaryRewrite(input, {
         text: " Current facts ",
+        processedCandidateIds: [candidate.candidateId],
         citedCandidateIds: [candidate.candidateId],
       }),
     ).toEqual({
       text: "Current facts",
       sources: candidate.sources,
       candidateIds: [candidate.candidateId],
+      citedCandidateIds: [candidate.candidateId],
     });
     expect(
       validateSummaryRewrite(input, {
         text: "x".repeat(8_001),
+        processedCandidateIds: [candidate.candidateId],
         citedCandidateIds: [candidate.candidateId],
       }),
     ).toBeNull();
     expect(
-      validateSummaryRewrite(input, { text: "", citedCandidateIds: [candidate.candidateId] }),
+      validateSummaryRewrite(input, {
+        text: "",
+        processedCandidateIds: [candidate.candidateId],
+        citedCandidateIds: [candidate.candidateId],
+      }),
     ).toBeNull();
   });
 
@@ -83,8 +94,12 @@ describe("summary rewrite", () => {
         candidates: [candidate, second],
         processedThrough: { orchestrationSequence: 4, captureSequence: 0 },
       },
-      { text: "One chunk", citedCandidateIds: [candidate.candidateId] },
+      {
+        text: "One chunk",
+        processedCandidateIds: [candidate.candidateId, second.candidateId],
+        citedCandidateIds: [candidate.candidateId],
+      },
     );
-    expect(result?.candidateIds).toEqual([candidate.candidateId]);
+    expect(result?.candidateIds).toEqual([candidate.candidateId, second.candidateId]);
   });
 });

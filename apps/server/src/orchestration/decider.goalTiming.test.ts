@@ -285,6 +285,23 @@ describe("decider thread goal timing", () => {
     );
     expect(stale._tag).toBe("OrchestrationCommandInvariantError");
 
+    const textStale = await Effect.runPromise(
+      Effect.flip(
+        decideOrchestrationCommand({
+          command: {
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-goal-text-stale-achieve"),
+            threadId: THREAD_ID,
+            goalAchieved: true,
+            expectedGoalStartedAt: readModel.threads[0]!.goalStartedAt,
+            expectedGoal: "A different objective",
+          },
+          readModel,
+        }),
+      ),
+    );
+    expect(textStale._tag).toBe("OrchestrationCommandInvariantError");
+
     const current = await decideGoalUpdate(readModel, {
       commandId: "cmd-goal-current-achieve",
       goalAchieved: true,
