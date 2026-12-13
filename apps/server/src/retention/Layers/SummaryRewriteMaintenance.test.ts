@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Effect, Layer, Schema } from "effect";
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   OrchestrationEvent,
@@ -288,6 +288,72 @@ describe("summary rewrite maintenance", () => {
     );
     await Effect.runPromise(program);
   });
+
+  it("releases a SQLite claim on provider interruption for an immediate retry", async () => {
+    let interruptGeneration = true;
+    const enteredGeneration = Deferred.makeUnsafe<void>();
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      yield* (yield* RetentionClassification).drain;
+      const sql = yield* SqlClient.SqlClient;
+      const pendingBefore = yield* sql<{ candidateId: string }>`
+        SELECT candidate_id AS candidateId FROM summary_candidates WHERE state = 'pending' ORDER BY candidate_id`;
+      const maintenanceFiber = yield* Effect.forkChild((yield* SummaryRewriteMaintenance).drain);
+      yield* Deferred.await(enteredGeneration);
+
+      yield* Fiber.interrupt(maintenanceFiber);
+
+      const released = yield* sql<{
+        claimedAt: string | null;
+        retryAfter: string | null;
+      }>`SELECT claimed_at AS claimedAt, retry_after AS retryAfter FROM summary_rewrite_maintenance`;
+      expect(released.every((row) => row.claimedAt === null && row.retryAfter === null)).toBe(true);
+      const pendingAfterInterrupt = yield* sql<{ candidateId: string }>`
+        SELECT candidate_id AS candidateId FROM summary_candidates WHERE state = 'pending' ORDER BY candidate_id`;
+      expect(pendingAfterInterrupt).toEqual(pendingBefore);
+
+      interruptGeneration = false;
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(
+        (yield* sql<{
+          count: number;
+        }>`SELECT COUNT(*) AS count FROM summary_candidates WHERE state = 'pending'`)[0]!.count,
+      ).toBe(0);
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(2);
+      const releasedAfterRetry = yield* sql<{
+        claimedAt: string | null;
+        retryAfter: string | null;
+      }>`SELECT claimed_at AS claimedAt, retry_after AS retryAfter FROM summary_rewrite_maintenance`;
+      expect(
+        releasedAfterRetry.every((row) => row.claimedAt === null && row.retryAfter === null),
+      ).toBe(true);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(
+        Layer.succeed(SummaryRewrite, {
+          rewrite: (input: SummaryRewriteRequest) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(enteredGeneration, undefined);
+              if (interruptGeneration) yield* Effect.never;
+              return {
+                text: "retried summary",
+                sources: input.candidates.flatMap((candidate) => candidate.sources),
+                candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+              };
+            }),
+        }),
+      ),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  }, 30_000);
 
   it("rejects a partial provider batch without consuming candidates or advancing revisions", async () => {
     const rewrite = {
