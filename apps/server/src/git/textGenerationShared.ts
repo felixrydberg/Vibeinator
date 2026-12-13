@@ -469,6 +469,7 @@ export function buildSummaryRewritePrompt(input: {
       "Return only a JSON object with keys text, processedCandidateIds, and citedCandidateIds.",
       "processedCandidateIds must contain every supplied candidateId exactly once, even when its fact is superseded or resolved.",
       "citedCandidateIds must contain only supplied candidateId values whose facts are retained in text.",
+      "If every supplied fact is redundant and no prior summary exists, return text as an empty string and citedCandidateIds as an empty array; this is an explicit acknowledgement, not a request to retry.",
       "Preserve supported facts from the previous summary, supersede stale facts, and do not invent facts.",
       "The summary may be long enough to retain all supported durable knowledge; do not shorten it to a live UI recap.",
       "",

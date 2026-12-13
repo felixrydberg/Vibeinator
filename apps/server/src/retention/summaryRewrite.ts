@@ -43,7 +43,6 @@ export function validateSummaryRewrite(
   };
   if (typeof record.text !== "string") return null;
   const text = record.text.trim();
-  if (text.length === 0 || text.length > SUMMARY_REWRITE_MAX_CHARS) return null;
 
   if (!Array.isArray(record.citedCandidateIds) || !Array.isArray(record.processedCandidateIds))
     return null;
@@ -63,6 +62,14 @@ export function validateSummaryRewrite(
     !input.candidates.every((candidate) => processedCandidateIds.includes(candidate.candidateId))
   )
     return null;
+  // An empty first summary is a valid explicit acknowledgement only when the
+  // provider processed every section and cited none. Do not invent evidence
+  // or make the maintenance loop retry an all-redundant batch.
+  if (
+    text.length > SUMMARY_REWRITE_MAX_CHARS ||
+    (text.length === 0 && citedCandidateIds.length !== 0)
+  )
+    return null;
   const allowed = new Map<string, InformationSource>();
   for (const source of citedCandidateIds.flatMap((id) => allowedCandidates.get(id)!.sources)) {
     allowed.set(JSON.stringify(source), source);
@@ -72,7 +79,7 @@ export function validateSummaryRewrite(
     unique.set(JSON.stringify(source), source);
   }
   return {
-    text,
+    text: text.length === 0 ? (input.current?.text ?? "") : text,
     sources: [...unique.values()],
     candidateIds: processedCandidateIds,
     citedCandidateIds,
