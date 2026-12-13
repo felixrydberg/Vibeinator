@@ -2,7 +2,7 @@
 
 Windows packaging failures and the bounded evidence are recorded in [VIB-019-WINDOWS-FAILURES.md](VIB-019-WINDOWS-FAILURES.md).
 
-Run dates: 2026-12-07–09. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used Bun 1.4.4 and disposable test state. No provider credentials, auth state, or global provider configuration was changed.
+Run dates: 2026-12-07–09 and 2026-12-13. Host: Windows, Node `v24.21.0`, Bun `1.4.4`. Commands used Bun 1.4.4 and disposable test state. No provider credentials, auth state, or global provider configuration was changed.
 
 ## Independent checks
 
@@ -35,10 +35,20 @@ Command: `bun run dist:desktop:win`
 
 The first bounded run stopped during Electron packaging. A follow-up on 8 December completed the cached JavaScript build in 3.35 seconds, dependency staging in 101.65 seconds, and reached native dependency preparation and Electron extraction. Electron packaging failed after 194.75 seconds while opening the staged `rookie_cookies.win32-x64-msvc.node` binary.
 
-A read-only SHA-256 check of the installed source binary independently failed with the Windows message “Operation did not complete successfully because the file contains a virus or potentially unwanted software.” That attempt was blocked by host security. The explicitly approved VIB-020 Windows cookie-import exclusion subsequently cleared the blocker: on 9 December, issue-20 source `4b079a546` produced an unsigned 257,999,008-byte installer and passed extracted packaged runtime-dependency and desktop-startup checks in disposable state. Actual ASAR inspection found no entries for the excluded package and retained BetterWright. See [PR #42](https://github.com/felixrydberg/Vibeinator/pull/42). No installer was installed or published. A separate combined-feature qualification is still pending.
+A read-only SHA-256 check of the installed source binary independently failed with the Windows message “Operation did not complete successfully because the file contains a virus or potentially unwanted software.” That attempt was blocked by host security. The explicitly approved VIB-020 Windows cookie-import exclusion subsequently cleared the blocker: on 9 December, issue-20 source `4b079a546` produced an unsigned 257,999,008-byte installer and passed extracted packaged runtime-dependency and desktop-startup checks in disposable state. Actual ASAR inspection found no entries for the excluded package and retained BetterWright. See [PR #42](https://github.com/felixrydberg/Vibeinator/pull/42). No installer was installed or published. The combined-feature run is recorded below.
 
 ## Release workflow limitation
 
 `bun run release:smoke` is blocked because this branch does not contain `.github/workflows/release.yml`; no release workflow claim is made.
 
-No credentials, auth state, or global provider configuration was changed during these checks. The successful packaged-startup result above applies to the recorded issue-20 source. Complete combined-feature delivery and live cross-provider handoff remain unqualified.
+No credentials, auth state, or global provider configuration was changed during these checks. The original packaged-startup result above applies to the recorded issue-20 source.
+
+## Combined Windows qualification on 13 December 2026
+
+The local integration checkout included PRs #35 (`be3456244`), #38 (`a9bcc8443`), #39 (`8d7d8cc8b`), #40 (`a7d3c7bb4`), #37 (`dfdd7e76d`), #34 (`d8e5670d2`), #36 (`b999e358b`) and #42 (`29586963b`). A fresh merge simulation in this order reproduced Git tree `44b184a778f6e993e103f5f714f49dd5a034d8be`.
+
+- Formatting, lint, typecheck, Windows runtime boundaries and migration lineage passed. The focused server runs passed 820 provider-command, goal and gateway tests, 242 ingestion, persistence, handoff and summary tests, and 10 orchestration integration tests with one skip. The earlier broad Windows suite still has unresolved failures.
+- `bun run dist:desktop:win --keep-stage` produced an unsigned `Vibeinator-1.1.0-x64.exe` of 258,015,955 bytes with SHA-256 `511EBD5444F6C1A75C8B349C2059D01B21B465DFF383BA72197458CF2F36C7B2`. The staged ASAR contained 19,774 entries, no Windows cookie-reader package and one BetterWright package manifest.
+- `node scripts/verify-packaged-desktop-startup.ts --assets-dir release --platform win --arch x64 --version 1.1.0 --timeout-ms 60000` passed both the runtime dependency and desktop startup checks after extraction into isolated state. No installation, signing or publication was performed.
+
+These checks establish combined packaging and startup. Live approval, interruption, resume, lost-session recovery and provider switching still require qualification with the revised probes.
