@@ -1057,7 +1057,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         threadId: target.id,
         throughSequenceInclusive,
         limit: 2_000,
-        eventTypes: ["thread.meta-updated", "thread.activity-appended"],
+        eventTypes: ["thread.meta-updated", "thread.activity-appended", "thread.session-set"],
       });
       const excludedTurns = new Set<string>();
       for (const event of events) {
@@ -1078,7 +1078,15 @@ export const makeAgentGateway = Effect.gen(function* () {
       }
       let revisionId: string | null = null;
       const reports: GoalProgressReport[] = [];
+      const observedTurnIds = new Set<string>();
+      const sessionTurnIds = new Set<string>();
       for (const event of [...events].reverse()) {
+        if (event.type === "thread.session-set") {
+          const payload = event.payload as Record<string, unknown>;
+          const activeTurnId = payload.activeTurnId;
+          if (typeof activeTurnId === "string") sessionTurnIds.add(activeTurnId);
+          continue;
+        }
         if (event.type !== "thread.meta-updated") continue;
         const payload = event.payload as Record<string, unknown>;
         if (typeof payload.goalRevisionId === "string") revisionId = payload.goalRevisionId;
@@ -1088,6 +1096,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const record = report as Record<string, unknown>;
         const reportEvidence = typeof record.evidence === "string" ? record.evidence : "";
         const reportTurnId = typeof record.turnId === "string" ? record.turnId : null;
+        if (reportTurnId !== null) observedTurnIds.add(reportTurnId);
         reports.push({
           revisionId,
           turnId: reportTurnId,
@@ -1095,6 +1104,20 @@ export const makeAgentGateway = Effect.gen(function* () {
           noProgress: record.noProgress === true,
           qualifying: reportTurnId !== null && !excludedTurns.has(reportTurnId),
         });
+      }
+      // A real running turn with no report breaks consecutiveness. The current
+      // turn is supplied separately below, so only prior session boundaries are
+      // inserted as synthetic resets.
+      for (const sessionTurnId of sessionTurnIds) {
+        if (sessionTurnId !== turnId && !observedTurnIds.has(sessionTurnId)) {
+          reports.push({
+            revisionId: target.goalRevisionId as string,
+            turnId: sessionTurnId,
+            evidence: "",
+            noProgress: false,
+            qualifying: true,
+          });
+        }
       }
       return hasThreeTurnNoProgress(reports, {
         revisionId: target.goalRevisionId as string,
