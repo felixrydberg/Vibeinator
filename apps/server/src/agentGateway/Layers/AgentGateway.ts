@@ -33,6 +33,7 @@ import {
   type ComputerPermission,
   type ComputerSetupRequiredPayload,
   type ModelSelection,
+  type OrchestrationThreadShell,
   type OrchestrationCommand,
   type ProviderApprovalDecision,
   type ProviderKind,
@@ -72,6 +73,11 @@ import {
   type AgentGatewayProviderInstanceAvailability,
 } from "../targetResolver.ts";
 import { mcpToolResultError, mcpToolResultJson } from "../protocol.ts";
+import {
+  hasThreeTurnNoProgress,
+  isWaitOrMaintenanceActivity,
+  type GoalProgressReport,
+} from "../noProgressDetection.ts";
 import { gatewayIsoNow as isoNow, stableGatewayDigest } from "../creationUtils.ts";
 import {
   MODEL_SELECTION_INPUT_SCHEMA,
@@ -1038,6 +1044,67 @@ export const makeAgentGateway = Effect.gen(function* () {
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
+  const detectNoProgress = (
+    target: OrchestrationThreadShell,
+    evidence: string,
+    noProgress: boolean,
+  ) =>
+    Effect.gen(function* () {
+      const turnId = target.latestTurn?.turnId ?? null;
+      if (turnId === null || (target.goalRevisionId ?? null) === null) return false;
+      const throughSequenceInclusive = yield* eventStore.getThreadHighWaterSequence(target.id);
+      const events = yield* eventStore.readThreadEvents({
+        threadId: target.id,
+        throughSequenceInclusive,
+        limit: 2_000,
+        eventTypes: ["thread.meta-updated", "thread.activity-appended"],
+      });
+      const excludedTurns = new Set<string>();
+      for (const event of events) {
+        if (event.type !== "thread.activity-appended") continue;
+        const payload = event.payload as Record<string, unknown>;
+        const activity = payload.activity;
+        const activityRecord =
+          typeof activity === "object" && activity !== null
+            ? (activity as Record<string, unknown>)
+            : payload;
+        const activityKind =
+          typeof activityRecord.kind === "string" ? activityRecord.kind : "";
+        const activityTurnId =
+          typeof activityRecord.turnId === "string" ? activityRecord.turnId : null;
+        if (activityTurnId !== null && isWaitOrMaintenanceActivity(activityKind)) {
+          excludedTurns.add(activityTurnId);
+        }
+      }
+      let revisionId: string | null = null;
+      const reports: GoalProgressReport[] = [];
+      for (const event of [...events].reverse()) {
+        if (event.type !== "thread.meta-updated") continue;
+        const payload = event.payload as Record<string, unknown>;
+        if (typeof payload.goalRevisionId === "string") revisionId = payload.goalRevisionId;
+        if (payload.goal === "") revisionId = null;
+        const report = payload.goalProgressEvidence;
+        if (typeof report !== "object" || report === null || revisionId === null) continue;
+        const record = report as Record<string, unknown>;
+        const reportEvidence = typeof record.evidence === "string" ? record.evidence : "";
+        const reportTurnId = typeof record.turnId === "string" ? record.turnId : null;
+        reports.push({
+          revisionId,
+          turnId: reportTurnId,
+          evidence: reportEvidence,
+          noProgress: record.noProgress === true,
+          qualifying: reportTurnId !== null && !excludedTurns.has(reportTurnId),
+        });
+      }
+      return hasThreeTurnNoProgress(reports, {
+        revisionId: target.goalRevisionId as string,
+        turnId,
+        evidence,
+        noProgress,
+        qualifying: !excludedTurns.has(turnId),
+      });
+    }).pipe(Effect.catch(() => Effect.succeed(false)));
+
   const setThreadGoal: ToolEntry = {
     requiredCapability: "thread:write",
     requiresActiveTurn: true,
@@ -1074,6 +1141,11 @@ export const makeAgentGateway = Effect.gen(function* () {
             description:
               "Agent-reported evidence for achieved or blocked status, or a progress report when no status flag is supplied.",
           },
+          noProgress: {
+            type: "boolean",
+            description:
+              "For a progress report only: explicitly mark true when the same external blocker prevented meaningful progress this turn.",
+          },
         },
         required: [],
         additionalProperties: false,
@@ -1092,7 +1164,16 @@ export const makeAgentGateway = Effect.gen(function* () {
         const achieved = args.achieved === true;
         const blocked = args.blocked === true;
         const evidence = readStringArg(args, "evidence")?.trim();
+        if ("noProgress" in args && typeof args.noProgress !== "boolean") {
+          return yield* Effect.fail(new ToolInputError(`Argument "noProgress" must be a boolean.`));
+        }
+        const noProgress = args.noProgress === true;
         const progressReport = !achieved && !blocked && evidence !== undefined;
+        if (noProgress && !progressReport) {
+          return yield* Effect.fail(
+            new ToolInputError(`Argument "noProgress" is only valid with progress evidence.`),
+          );
+        }
         const hasGoalArgument = "goal" in args;
         if (achieved && blocked) {
           return yield* Effect.fail(
@@ -1138,6 +1219,10 @@ export const makeAgentGateway = Effect.gen(function* () {
             );
           }
         }
+        const autoBlocked =
+          progressReport && noProgress && !blocked
+            ? yield* detectNoProgress(target, evidence ?? "", noProgress)
+            : false;
         yield* orchestrationEngine
           .dispatch({
             type: "thread.meta.update",
@@ -1146,16 +1231,16 @@ export const makeAgentGateway = Effect.gen(function* () {
             ...(achieved
               ? { goalAchieved: true }
               : blocked || progressReport
-                ? blocked
+                ? blocked || autoBlocked
                   ? { goalBlocked: true }
                   : {}
                 : { goal }),
-            ...(achieved || blocked
+            ...(achieved || blocked || autoBlocked
               ? evidence !== undefined
                 ? { goalEvidence: evidence }
                 : {}
               : progressReport
-                ? { goalProgressEvidence: evidence }
+                ? { goalProgressEvidence: evidence, goalProgressNoProgress: noProgress }
                 : {}),
             ...(achieved || blocked || progressReport
               ? { expectedGoalRevisionId: target.goalRevisionId ?? null }
@@ -1168,9 +1253,9 @@ export const makeAgentGateway = Effect.gen(function* () {
           })
           .pipe(Effect.mapError((error) => new ToolInputError(errorText(error))));
         return mcpToolResultJson(
-          achieved
+            achieved
             ? { threadId: target.id, goal: null, achieved: true }
-            : blocked
+            : blocked || autoBlocked
               ? { threadId: target.id, goal: target.goal, blocked: true, paused: true }
               : progressReport
                 ? { threadId: target.id, goal: target.goal, progressReported: true }
