@@ -228,6 +228,8 @@ import { deriveTurnStartSession } from "../turnStartSession.ts";
 import { TurnCheckpointCoordinator } from "../Services/TurnCheckpointCoordinator.ts";
 import { makeKeyedSingleFlightCache } from "@synara/shared/KeyedSingleFlightCache";
 import { resolveProviderSessionThread as resolveProviderSessionThreadFromProjection } from "../providerSessionThread.ts";
+import { threadHasInFlightTurn } from "../commandInvariants.ts";
+import { activeProjectCodingTurn, isProjectCodingAdmissionDetail } from "../goalAdmission.ts";
 
 class ProviderSessionOwnerUnavailable extends Schema.TaggedErrorClass<ProviderSessionOwnerUnavailable>()(
   "ProviderSessionOwnerUnavailable",
@@ -800,6 +802,7 @@ function canContinueGoalPursuit(
     thread.interactionMode !== "plan" &&
     Boolean(activeThreadGoal(thread)?.trim()) &&
     thread.goalPausedAt == null &&
+    thread.goalBlockedAt == null &&
     thread.usageLimitRecovery == null &&
     (thread.goalStartedAt ?? null) === goalStartedAt
   );
@@ -1196,6 +1199,32 @@ const make = Effect.gen(function* () {
   const blockedGoalContinuations = new Map<string, BlockedGoalContinuation>();
   const queuedGoalContinuationRetries = new Set<string>();
   const goalContinuationRetryQueue = yield* Queue.unbounded<ThreadId>();
+  const deriveGoalContinuationAdmission = (thread: OrchestrationThreadShell, createdAt: string) => {
+    if (threadHasInFlightTurn(thread)) return undefined;
+    const session = deriveTurnStartSession({
+      threadId: thread.id,
+      currentSession: thread.session,
+      providerName: thread.session?.providerName ?? thread.modelSelection.provider,
+      providerInstanceId:
+        thread.session?.providerInstanceId ??
+        thread.modelSelection.instanceId ??
+        thread.modelSelection.provider,
+      requestedRuntimeMode: thread.runtimeMode,
+      requestedAt: createdAt,
+    });
+    if (!session) return undefined;
+    return {
+      goalRevisionId: thread.goalRevisionId ?? null,
+      goalStartedAt: thread.goalStartedAt ?? null,
+      session,
+      ...(thread.session
+        ? {
+            expectedSessionStatus: thread.session.status,
+            expectedSessionUpdatedAt: thread.session.updatedAt,
+          }
+        : {}),
+    };
+  };
   // Provider sessions with a drained queued turn whose promotion is in flight.
   // The reservation survives provider startup and binds to the exact turn that
   // must settle before another queue can drain, preventing late terminal events
@@ -1797,6 +1826,11 @@ const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly session: OrchestrationSession;
     readonly expectedSession?: Pick<OrchestrationSession, "status" | "updatedAt">;
+    readonly goalContinuationAdmission?: {
+      readonly goalRevisionId: CommandId | null;
+      readonly goalStartedAt: string | null;
+      readonly expectedUsageLimitRecoveryId?: string;
+    };
     readonly createdAt: string;
   }) =>
     orchestrationEngine.dispatch({
@@ -1804,6 +1838,9 @@ const make = Effect.gen(function* () {
       commandId: serverCommandId("provider-session-set"),
       threadId: input.threadId,
       session: input.session,
+      ...(input.goalContinuationAdmission
+        ? { goalContinuationAdmission: input.goalContinuationAdmission }
+        : {}),
       ...(input.expectedSession !== undefined
         ? {
             expectedSessionStatus: input.expectedSession.status,
@@ -6303,10 +6340,16 @@ const make = Effect.gen(function* () {
 
   const drainQueuedTurnsForSession = Effect.fnUntraced(function* (threadId: ThreadId) {
     const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    const sessionOwner = yield* resolveThreadShell(sessionThreadId);
     const queuedThreadIds = new Set<ThreadId>([threadId]);
     for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
       if (restoredQueuedThreads.has(queuedThreadId)) continue;
       const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const queuedShell = yield* resolveThreadShell(queuedThread);
+      if (queuedShell?.projectId === sessionOwner?.projectId) {
+        queuedThreadIds.add(queuedThread);
+        continue;
+      }
       const providerThread = yield* resolveProviderSessionThread(queuedThread);
       const queuedSessionThreadId = providerThread?.id ?? queuedThread;
       if (queuedSessionThreadId === sessionThreadId) {
@@ -6320,18 +6363,54 @@ const make = Effect.gen(function* () {
 
   const hasPendingQueuedTurnForSession = Effect.fnUntraced(function* (threadId: ThreadId) {
     const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    const sessionOwner = yield* resolveThreadShell(sessionThreadId);
+    const sessionProjectId = sessionOwner?.projectId;
     if (pendingQueuedDispatchBySessionThread.has(sessionThreadId)) {
       return true;
     }
     for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
       if (restoredQueuedThreads.has(queuedThreadId)) continue;
       const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const queuedShell = yield* resolveThreadShell(queuedThread);
+      if (sessionProjectId !== undefined && queuedShell?.projectId === sessionProjectId) {
+        return true;
+      }
       const providerThread = yield* resolveProviderSessionThread(queuedThread);
       if ((providerThread?.id ?? queuedThread) === sessionThreadId) {
         return true;
       }
     }
     return false;
+  });
+
+  // Usage-limit recovery must only yield to work already queued on its own
+  // provider session. A same-project queue belongs to a different admission
+  // lane and must not consume this recovery episode as if it were user work
+  // for the recovering thread.
+  const hasPendingQueuedTurnForProviderSession = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    if (pendingQueuedDispatchBySessionThread.has(sessionThreadId)) return true;
+    for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
+      if (restoredQueuedThreads.has(queuedThreadId)) continue;
+      const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const providerThread = yield* resolveProviderSessionThread(queuedThread);
+      if ((providerThread?.id ?? queuedThread) === sessionThreadId) return true;
+    }
+    return false;
+  });
+
+  const findPendingQueuedTurnForOtherChatInProject = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    projectId: string,
+  ) {
+    const queuedThreads: ThreadId[] = [];
+    for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
+      if (queuedThreadId === threadId || restoredQueuedThreads.has(queuedThreadId)) continue;
+      const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const shell = yield* resolveThreadShell(queuedThread);
+      if (shell?.projectId === projectId) queuedThreads.push(queuedThread);
+    }
+    return queuedThreads;
   });
 
   const scheduleBlockedGoalContinuationRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -6388,6 +6467,21 @@ const make = Effect.gen(function* () {
       return;
     }
 
+    const holder = activeProjectCodingTurn({
+      readModel: yield* orchestrationEngine.getReadModel(),
+      projectId: thread.projectId,
+      targetThreadId: thread.id,
+    });
+    if (holder) {
+      yield* scheduleBlockedGoalContinuationRetry(threadId);
+      return;
+    }
+    const createdAt = new Date().toISOString();
+    if (!deriveGoalContinuationAdmission(thread, createdAt)) {
+      yield* scheduleBlockedGoalContinuationRetry(threadId);
+      return;
+    }
+
     if (blockedGoalContinuations.get(threadId) !== pending) {
       return;
     }
@@ -6400,7 +6494,7 @@ const make = Effect.gen(function* () {
         goalStartedAt: pending.goalStartedAt,
         trigger: pending.trigger,
         ...(pending.sourceTurnId !== undefined ? { sourceTurnId: pending.sourceTurnId } : {}),
-        createdAt: new Date().toISOString(),
+        createdAt,
       })
       .pipe(
         Effect.catchCause((cause) =>
@@ -6491,6 +6585,14 @@ const make = Effect.gen(function* () {
         recoveryId: recovery.id,
         createdAt: new Date().toISOString(),
       });
+    const deferForContention = () =>
+      orchestrationEngine.dispatch({
+        type: "thread.usage-limit.defer",
+        commandId: serverCommandId("usage-limit-project-admission"),
+        threadId: thread.id,
+        recoveryId: recovery.id,
+        createdAt: new Date().toISOString(),
+      });
     const workingDirectory = yield* resolveProjectedThreadWorkspaceCwd(thread);
     const identityProject = yield* resolveThreadWorkspaceProject(thread);
     const bindingResult = yield* providerUsageRecoveryBindingKey({
@@ -6551,7 +6653,7 @@ const make = Effect.gen(function* () {
     // A due quota wait releases already accepted user work first. It must not
     // manufacture another prompt ahead of that durable queue.
     yield* drainQueuedTurnsForSession(thread.id);
-    if (yield* hasPendingQueuedTurnForSession(thread.id)) {
+    if (yield* hasPendingQueuedTurnForProviderSession(thread.id)) {
       yield* orchestrationEngine.dispatch({
         type: "thread.usage-limit.finish",
         commandId: serverCommandId("usage-limit-user-queue"),
@@ -6560,6 +6662,22 @@ const make = Effect.gen(function* () {
         turnId: recovery.turnId,
         createdAt: new Date().toISOString(),
       });
+      return;
+    }
+    // A queued turn owned by another chat in this project is contention, not
+    // user work for this recovery episode. Preserve the quota wait until that
+    // queue can drain instead of consuming the episode with `finish`.
+    if (yield* hasPendingQueuedTurnForSession(thread.id)) {
+      yield* deferForContention();
+      return;
+    }
+    const holder = activeProjectCodingTurn({
+      readModel: yield* orchestrationEngine.getReadModel(),
+      projectId: thread.projectId,
+      targetThreadId: thread.id,
+    });
+    if (holder) {
+      yield* deferForContention();
       return;
     }
     const latest = (yield* orchestrationEngine.getReadModel()).threads.find(
@@ -6598,12 +6716,42 @@ const make = Effect.gen(function* () {
           createdAt: new Date().toISOString(),
         });
       });
-    if (startSession)
+    if (startSession) {
+      let deferredForContention = false;
       yield* setThreadSession({
         threadId: thread.id,
         session: startSession,
         createdAt: event.payload.createdAt,
-      });
+        goalContinuationAdmission: {
+          goalRevisionId: thread.goalRevisionId ?? null,
+          goalStartedAt: thread.goalStartedAt ?? null,
+          expectedUsageLimitRecoveryId: recovery.id,
+        },
+        ...(thread.session
+          ? {
+              expectedSession: {
+                status: thread.session.status,
+                updatedAt: thread.session.updatedAt,
+              },
+            }
+          : {}),
+      }).pipe(
+        Effect.catchTag("OrchestrationCommandInvariantError", (error) =>
+          isProjectCodingAdmissionDetail(error.detail)
+            ? Effect.sync(() => {
+                deferredForContention = true;
+              })
+            : Effect.fail(error),
+        ),
+      );
+      if (deferredForContention) {
+        yield* deferForContention();
+        return;
+      }
+    } else {
+      yield* deferForContention();
+      return;
+    }
     const admitted = (yield* orchestrationEngine.getReadModel()).threads.find(
       (entry) => entry.id === thread.id,
     );
@@ -6740,6 +6888,16 @@ const make = Effect.gen(function* () {
           return;
         }
 
+        const holder = activeProjectCodingTurn({
+          readModel: yield* orchestrationEngine.getReadModel(),
+          projectId: thread.projectId,
+          targetThreadId: thread.id,
+        });
+        if (holder) {
+          yield* deferGoalContinuation(event);
+          return;
+        }
+
         blockedGoalContinuations.delete(thread.id);
 
         const createdAt = event.payload.createdAt;
@@ -6753,14 +6911,27 @@ const make = Effect.gen(function* () {
           requestedRuntimeMode: thread.runtimeMode,
           requestedAt: createdAt,
         });
-        if (turnStartSession !== null) {
-          yield* setThreadSession({
-            threadId: thread.id,
-            session: turnStartSession,
-            createdAt,
-          });
+        if (turnStartSession === null) {
+          yield* deferGoalContinuation(event);
+          return;
         }
-
+        yield* setThreadSession({
+          threadId: thread.id,
+          session: turnStartSession,
+          createdAt,
+          goalContinuationAdmission: {
+            goalRevisionId: thread.goalRevisionId ?? null,
+            goalStartedAt: event.payload.goalStartedAt,
+          },
+          ...(thread.session
+            ? {
+                expectedSession: {
+                  status: thread.session.status,
+                  updatedAt: thread.session.updatedAt,
+                },
+              }
+            : {}),
+        });
         const startedTurn = yield* dispatchTurnForThread({
           threadId: thread.id,
           sourceEventSequence: event.sequence,
@@ -7961,6 +8132,77 @@ const make = Effect.gen(function* () {
       processMessageEditResendRequestedWithoutLease(event),
     );
 
+  const stopDeletedThreadProviderSession = Effect.fnUntraced(function* (input: {
+    readonly thread: OrchestrationThread;
+    readonly createdAt: string;
+  }) {
+    const session = input.thread.session;
+    // A deleted thread with no live session has nothing to retire. This is
+    // true for idle shared children as well; do not turn their harmless
+    // deletion into a retryable reactor failure.
+    if (!session || session.status === "stopped") return true;
+    // Provider-session ownership follows providerSessionThread.ts: synthetic
+    // children and linked children without their own session share the parent.
+    // A linked child with a session is an independent runtime and must be
+    // retired by its own id. Never stop a parent as a side effect of deleting
+    // a shared child.
+    const ownsProviderSession =
+      !input.thread.id.startsWith("subagent:") &&
+      (input.thread.parentThreadId === null || session !== null);
+    if (!ownsProviderSession) {
+      yield* Effect.logWarning("provider command reactor deferred deleted child retirement", {
+        threadId: input.thread.id,
+        parentThreadId: input.thread.parentThreadId,
+      });
+      // The parent owns this runtime; deleting the child must not stop the
+      // parent's session. Retire only the child-local projection so it no
+      // longer holds project admission after the parent eventually settles.
+      yield* setThreadSession({
+        threadId: input.thread.id,
+        session: {
+          ...session,
+          status: "stopped",
+          activeTurnId: null,
+          updatedAt: input.createdAt,
+        },
+        expectedSession: session,
+        createdAt: input.createdAt,
+      });
+      return true;
+    }
+    if (!providerService.stopRuntimeSession) {
+      yield* Effect.logWarning("provider command reactor cannot retire deleted thread session", {
+        threadId: input.thread.id,
+        detail: "stopRuntimeSession is unavailable",
+      });
+      return false;
+    }
+    const stopped = yield* runBoundedProviderCall({
+      label: "The deleted provider session stop",
+      timeout: PROVIDER_COMMAND_STOP_TIMEOUT,
+      call: providerService.stopRuntimeSession({ threadId: input.thread.id }),
+    });
+    if (stopped._tag !== "ok") {
+      yield* Effect.logWarning("provider command reactor could not retire deleted thread session", {
+        threadId: input.thread.id,
+        detail: stopped._tag === "timeout" ? stopped.detail : stopped.outcome.detail,
+      });
+      return false;
+    }
+    yield* setThreadSession({
+      threadId: input.thread.id,
+      session: {
+        ...session,
+        status: "stopped",
+        activeTurnId: null,
+        updatedAt: input.createdAt,
+      },
+      expectedSession: session,
+      createdAt: input.createdAt,
+    });
+    return true;
+  });
+
   const processThreadSessionStop = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId;
     readonly createdAt: string;
@@ -8648,15 +8890,26 @@ const make = Effect.gen(function* () {
               }
             }
           }
-          if (
-            thread &&
-            event.payload.session.status === "error" &&
-            thread.usageLimitRecovery == null &&
-            (thread.usageLimitRecoverySource != null ||
-              (yield* serverSettings.getSettings).autoResumeAfterUsageLimits) &&
-            !(yield* hasLiveProviderTurn(thread.id))
-          ) {
-            yield* drainQueuedTurnsForSession(thread.id);
+          if (thread && thread.usageLimitRecovery == null) {
+            if (
+              event.payload.session.status === "error" &&
+              (thread.usageLimitRecoverySource != null ||
+                (yield* serverSettings.getSettings).autoResumeAfterUsageLimits) &&
+              !(yield* hasLiveProviderTurn(thread.id))
+            ) {
+              yield* drainQueuedTurnsForSession(thread.id);
+            } else if (
+              ["ready", "interrupted", "stopped", "error"].includes(event.payload.session.status) &&
+              thread.projectId !== null
+            ) {
+              const queuedThreadIds = yield* findPendingQueuedTurnForOtherChatInProject(
+                thread.id,
+                thread.projectId,
+              );
+              for (const queuedThreadId of queuedThreadIds) {
+                yield* drainQueuedTurnsForThread(queuedThreadId);
+              }
+            }
           }
           return;
         }
@@ -8672,6 +8925,20 @@ const make = Effect.gen(function* () {
             updatedAt: event.payload.deletedAt,
           });
           yield* clearThreadRuntimeCaches(event.payload.threadId);
+          const deletedThread = (yield* orchestrationEngine.getReadModel()).threads.find(
+            (thread) => thread.id === event.payload.threadId,
+          );
+          if (
+            deletedThread &&
+            !(yield* stopDeletedThreadProviderSession({
+              thread: deletedThread,
+              createdAt: event.payload.deletedAt,
+            }))
+          ) {
+            return yield* Effect.fail(
+              new Error(`Could not retire deleted provider session '${event.payload.threadId}'`),
+            );
+          }
           // Finish local cleanup before computer teardown, which can reject or
           // time out independently of the durable queue and runtime caches.
           if (Option.isSome(computerService))
@@ -8708,7 +8975,8 @@ const make = Effect.gen(function* () {
             !isExpiredSidechat(thread) &&
             event.payload.goalStartBehavior !== "defer" &&
             startsOrResumesGoal &&
-            event.payload.usageLimitRecovery == null
+            event.payload.usageLimitRecovery == null &&
+            deriveGoalContinuationAdmission(thread, event.payload.updatedAt) !== undefined
           ) {
             yield* orchestrationEngine.dispatch({
               type: "thread.goal.continue",
@@ -8786,7 +9054,9 @@ const make = Effect.gen(function* () {
             !isExpiredSidechat(thread) &&
             thread.parentThreadId == null &&
             activeThreadGoal(thread)?.trim() &&
-            thread.goalPausedAt == null
+            thread.goalPausedAt == null &&
+            thread.goalBlockedAt == null &&
+            deriveGoalContinuationAdmission(thread, event.payload.updatedAt) !== undefined
           ) {
             yield* orchestrationEngine.dispatch({
               type: "thread.goal.continue",
@@ -11018,16 +11288,21 @@ const make = Effect.gen(function* () {
           !isExpiredSidechat(thread) &&
           thread.parentThreadId == null &&
           Boolean(activeThreadGoal(thread)?.trim()) &&
-          thread.goalPausedAt == null,
+          thread.goalPausedAt == null &&
+          thread.goalBlockedAt == null,
       ),
       (thread) =>
-        orchestrationEngine.dispatch({
-          type: "thread.goal.continue",
-          commandId: serverCommandId("goal-startup-recovery"),
-          threadId: thread.id,
-          goalStartedAt: thread.goalStartedAt ?? null,
-          trigger: "startup-recovery",
-          createdAt: new Date().toISOString(),
+        Effect.gen(function* () {
+          const createdAt = new Date().toISOString();
+          if (!deriveGoalContinuationAdmission(thread, createdAt)) return;
+          yield* orchestrationEngine.dispatch({
+            type: "thread.goal.continue",
+            commandId: serverCommandId("goal-startup-recovery"),
+            threadId: thread.id,
+            goalStartedAt: thread.goalStartedAt ?? null,
+            trigger: "startup-recovery",
+            createdAt,
+          });
         }),
       { discard: true },
     );

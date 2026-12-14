@@ -6446,7 +6446,11 @@ describe("AgentGateway", () => {
       const response = yield* harness.callTool({
         token: "token-parent",
         name: "synara_set_thread_goal",
-        args: { threadId: "thread-child", achieved: true },
+        args: {
+          threadId: "thread-child",
+          achieved: true,
+          evidence: "Gateway feature is implemented and its checks pass.",
+        },
       });
 
       assert.isFalse(isToolError(response.result), toolErrorText(response.result));
@@ -6460,8 +6464,191 @@ describe("AgentGateway", () => {
         type: "thread.meta.update",
         threadId: "thread-child",
         goalAchieved: true,
+        goalEvidence: "Gateway feature is implemented and its checks pass.",
       });
       assert.notProperty(dispatched, "goal");
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("reports goal progress without replacing the active objective", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer([
+      ...baseThreads.filter((thread) => thread.id !== "thread-child"),
+      makeThreadShell("thread-child", { goal: "Ship the gateway feature" }),
+    ]);
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_set_thread_goal",
+        args: { threadId: "thread-child", evidence: "Implemented the first gateway slice." },
+      });
+
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      assert.deepEqual(toolResultJson(response.result), {
+        threadId: "thread-child",
+        goal: "Ship the gateway feature",
+        progressReported: true,
+      });
+      assert.deepInclude(harness.dispatched[0] as unknown as Record<string, unknown>, {
+        type: "thread.meta.update",
+        threadId: "thread-child",
+        goalProgressEvidence: "Implemented the first gateway slice.",
+      });
+      assert.notProperty(harness.dispatched[0], "goal");
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("rejects blank progress evidence before acknowledging progress", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer([
+      ...baseThreads.filter((thread) => thread.id !== "thread-child"),
+      makeThreadShell("thread-child", { goal: "Ship the gateway feature" }),
+    ]);
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_set_thread_goal",
+        args: { threadId: "thread-child", evidence: "   " },
+      });
+
+      assert.isTrue(isToolError(response.result));
+      assert.include(toolErrorText(response.result), "non-empty string");
+      assert.equal(harness.dispatched.length, 0);
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("rejects progress when the target has no active objective", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_set_thread_goal",
+        args: { evidence: "There is no objective to advance." },
+      });
+
+      assert.isTrue(isToolError(response.result));
+      assert.include(toolErrorText(response.result), "no active goal");
+      assert.equal(harness.dispatched.length, 0);
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("blocks after current-turn progress follows two persisted blocker reports", () => {
+    const threadId = "thread-child";
+    const revisionId = CommandId.makeUnsafe("goal-revision-a");
+    const blocker = "blocked by the locked dependency";
+    const eventBase = (sequence: number) => ({
+      sequence,
+      eventId: EventId.makeUnsafe(`goal-progress-${sequence}`),
+      aggregateKind: "thread" as const,
+      aggregateId: ThreadId.makeUnsafe(threadId),
+      occurredAt: NOW,
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+    });
+    const meta = (sequence: number, turnId: string, noProgress: boolean): OrchestrationEvent => ({
+      ...eventBase(sequence),
+      type: "thread.meta-updated",
+      payload: {
+        threadId: ThreadId.makeUnsafe(threadId),
+        updatedAt: NOW,
+        ...(sequence === 1 ? { goalRevisionId: revisionId } : {}),
+        goalProgressEvidence: {
+          turnId: TurnId.makeUnsafe(turnId),
+          evidence: blocker,
+          noProgress,
+          reportedAt: NOW,
+        },
+      },
+    });
+    const session: OrchestrationEvent = {
+      ...eventBase(4),
+      type: "thread.session-set",
+      payload: {
+        threadId: ThreadId.makeUnsafe(threadId),
+        session: {
+          threadId: ThreadId.makeUnsafe(threadId),
+          status: "running",
+          providerName: "codex",
+          activeTurnId: TurnId.makeUnsafe("turn-3"),
+          runtimeMode: "approval-required",
+          lastError: null,
+          updatedAt: NOW,
+        },
+      },
+    };
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(
+      [
+        ...baseThreads.filter((thread) => thread.id !== threadId),
+        makeThreadShell(threadId, {
+          goal: "Ship the gateway feature",
+          goalRevisionId: revisionId,
+          latestTurn: {
+            turnId: TurnId.makeUnsafe("turn-3"),
+            state: "running",
+            requestedAt: NOW,
+            startedAt: NOW,
+            completedAt: null,
+            assistantMessageId: null,
+          },
+        }),
+      ],
+      [],
+      {
+        diagnosticEvents: [
+          meta(1, "turn-1", true),
+          meta(2, "turn-2", true),
+          meta(3, "turn-3", false),
+          session,
+        ],
+      },
+    );
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_set_thread_goal",
+        args: { threadId, evidence: blocker, noProgress: true },
+      });
+
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      assert.deepEqual(toolResultJson(response.result), {
+        threadId,
+        goal: "Ship the gateway feature",
+        blocked: true,
+        paused: true,
+      });
+      assert.deepInclude(harness.dispatched[0] as unknown as Record<string, unknown>, {
+        type: "thread.meta.update",
+        threadId,
+        goalBlocked: true,
+        goalEvidence: blocker,
+      });
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("rejects mixed goal replacement and progress intents", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer([
+      ...baseThreads.filter((thread) => thread.id !== "thread-child"),
+      makeThreadShell("thread-child", { goal: "Ship the gateway feature" }),
+    ]);
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_set_thread_goal",
+        args: {
+          threadId: "thread-child",
+          goal: "Replace the objective",
+          evidence: "This is only progress.",
+        },
+      });
+
+      assert.isTrue(isToolError(response.result));
+      assert.include(toolErrorText(response.result), "different intents");
+      assert.equal(harness.dispatched.length, 0);
     }).pipe(Effect.provide(gatewayLayer));
   });
 
@@ -6472,7 +6659,7 @@ describe("AgentGateway", () => {
       const response = yield* harness.callTool({
         token: "token-parent",
         name: "synara_set_thread_goal",
-        args: { achieved: true },
+        args: { achieved: true, evidence: "No active goal exists to complete." },
       });
 
       assert.isTrue(isToolError(response.result));
@@ -6491,7 +6678,11 @@ describe("AgentGateway", () => {
       const response = yield* harness.callTool({
         token: "token-parent",
         name: "synara_set_thread_goal",
-        args: { threadId: "thread-child", blocked: true },
+        args: {
+          threadId: "thread-child",
+          blocked: true,
+          evidence: "The same external blocker persisted across three goal turns.",
+        },
       });
 
       assert.isFalse(isToolError(response.result), toolErrorText(response.result));
@@ -6504,7 +6695,8 @@ describe("AgentGateway", () => {
       assert.deepInclude(harness.dispatched[0] as unknown as Record<string, unknown>, {
         type: "thread.meta.update",
         threadId: "thread-child",
-        goalPaused: true,
+        goalBlocked: true,
+        goalEvidence: "The same external blocker persisted across three goal turns.",
       });
     }).pipe(Effect.provide(gatewayLayer));
   });

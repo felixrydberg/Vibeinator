@@ -974,6 +974,15 @@ export const ThreadNotes = Schema.String.check(Schema.isMaxLength(THREAD_NOTES_M
 export type ThreadNotes = typeof ThreadNotes.Type;
 export const ThreadGoal = Schema.String.check(Schema.isMaxLength(THREAD_GOAL_MAX_CHARS));
 export type ThreadGoal = typeof ThreadGoal.Type;
+export const ThreadGoalEvidence = Schema.String.check(Schema.isMaxLength(8_000));
+export type ThreadGoalEvidence = typeof ThreadGoalEvidence.Type;
+export const ThreadGoalProgressReport = Schema.Struct({
+  evidence: ThreadGoalEvidence,
+  noProgress: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
+  turnId: Schema.NullOr(TurnId),
+  reportedAt: IsoDateTime,
+});
+export type ThreadGoalProgressReport = typeof ThreadGoalProgressReport.Type;
 // The visible start atomically records the goal message and its first turn intent.
 export const ThreadGoalStartBehavior = Schema.Literals([
   "start-if-idle",
@@ -997,6 +1006,10 @@ export type ThreadGoalContinuationTrigger = typeof ThreadGoalContinuationTrigger
 export const ThreadGoalTimingFields = {
   goalStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   goalPausedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedEvidence: Schema.optional(Schema.NullOr(ThreadGoalEvidence)),
+  goalProgressEvidence: Schema.optional(ThreadGoalProgressReport),
+  goalRevisionId: Schema.optional(Schema.NullOr(CommandId)),
 };
 /**
  * A completed goal, recorded when the decider processes a `goalAchieved` intent.
@@ -1006,6 +1019,7 @@ export const ThreadGoalTimingFields = {
  */
 export const ThreadGoalAchievement = Schema.Struct({
   goal: ThreadGoal,
+  evidence: Schema.optional(ThreadGoalEvidence),
   achievedAt: IsoDateTime,
   elapsedMs: Schema.NullOr(Schema.Number),
   turnId: Schema.NullOr(TurnId),
@@ -1619,9 +1633,14 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   goalStartBehavior: Schema.optional(ThreadGoalStartBehavior),
   // Desired paused state; the decider stamps the authoritative goal timestamps.
   goalPaused: Schema.optional(Schema.Boolean),
+  goalBlocked: Schema.optional(Schema.Boolean),
   // Marks the active goal accomplished: the decider records a ThreadGoalAchievement
   // (with pause-adjusted elapsed time) and clears the goal in the same event.
   goalAchieved: Schema.optional(Schema.Boolean),
+  goalEvidence: Schema.optional(ThreadGoalEvidence),
+  goalProgressEvidence: Schema.optional(ThreadGoalEvidence),
+  goalProgressNoProgress: Schema.optional(Schema.Boolean),
+  expectedGoalRevisionId: Schema.optional(Schema.NullOr(CommandId)),
   /** Completion CAS guard: the goal generation observed before refresh. */
   expectedGoalStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** Text CAS guard paired with expectedGoalStartedAt until revision tokens exist. */
@@ -1994,6 +2013,15 @@ export type ClientOrchestrationCommand = typeof ClientOrchestrationCommand.Type;
 
 const ThreadSessionSetCommand = Schema.Struct({
   usageLimitRecovery: Schema.optional(UsageLimitRecovery),
+  goalContinuationAdmission: Schema.optional(
+    Schema.Struct({
+      goalRevisionId: Schema.NullOr(CommandId),
+      goalStartedAt: Schema.NullOr(IsoDateTime),
+      expectedUsageLimitRecoveryId: Schema.optional(TrimmedNonEmptyString),
+      expectedSessionStatus: Schema.optional(OrchestrationSessionStatus),
+      expectedSessionUpdatedAt: Schema.optional(IsoDateTime),
+    }),
+  ),
   type: Schema.Literal("thread.session.set"),
   commandId: CommandId,
   threadId: ThreadId,
@@ -2478,6 +2506,10 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   goalStartBehavior: Schema.optional(ThreadGoalStartBehavior),
   goalStartedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   goalPausedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  goalBlockedEvidence: Schema.optional(Schema.NullOr(ThreadGoalEvidence)),
+  goalProgressEvidence: Schema.optional(ThreadGoalProgressReport),
+  goalRevisionId: Schema.optional(Schema.NullOr(CommandId)),
   goalAchievements: Schema.optional(ThreadGoalAchievements),
   providerHandoff: Schema.optional(ThreadProviderHandoff),
   updatedAt: IsoDateTime,

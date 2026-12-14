@@ -3244,7 +3244,8 @@ const make = Effect.gen(function* () {
               !isExpiredSidechat(settledThread) &&
               settledThread.parentThreadId == null &&
               Boolean(activeThreadGoal(settledThread)?.trim()) &&
-              settledThread.goalPausedAt == null
+              settledThread.goalPausedAt == null &&
+              settledThread.goalBlockedAt == null
             ) {
               if (event.type === "turn.completed" && runtimeTurnState(event) === "completed") {
                 yield* orchestrationEngine.dispatch({
@@ -3840,7 +3841,8 @@ const make = Effect.gen(function* () {
             if (
               failedThread &&
               activeThreadGoal(failedThread)?.trim() &&
-              failedThread.goalPausedAt == null
+              failedThread.goalPausedAt == null &&
+              failedThread.goalBlockedAt == null
             ) {
               yield* orchestrationEngine.dispatch({
                 type: "thread.meta.update",
