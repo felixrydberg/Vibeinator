@@ -15,6 +15,7 @@ import { ApprovalRequestId, ThreadId } from "@synara/contracts";
 import { CodexAppServerManager } from "../src/codexAppServerManager.ts";
 import { readCodexSharedContinuationGeneration } from "../src/codexProcessEnv.ts";
 import { AGENT_GATEWAY_NO_CAPABILITIES } from "../src/agentGateway/sessionLease.ts";
+import { isSyntheticCodexInterruption } from "./qualificationGuards.ts";
 
 const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 const nativeThreadIdFromCursor = (cursor: unknown): string | undefined => {
@@ -218,9 +219,7 @@ try {
   const isInterruptedTerminal = (event: Record<string, unknown>): boolean => {
     if (event.threadId !== threadId || event.turnId !== interruptedTurn.turnId) return false;
     const payload = asRecord(event.payload);
-    const abandonedBy = typeof payload?.abandonedBy === "string" ? payload.abandonedBy : "";
-    const synthetic = abandonedBy === "provider-already-idle" || abandonedBy === "turnIdleWatchdog";
-    if (synthetic) return false;
+    if (isSyntheticCodexInterruption(payload)) return false;
     if (event.method === "turn/aborted") return true;
     if (event.method !== "turn/completed") return false;
     const turn = asRecord(asRecord(event.payload)?.turn);

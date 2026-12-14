@@ -201,6 +201,12 @@ const program = Effect.scoped(
       )
     )
       throw new Error("Claude resume did not preserve continuation identity.");
+    const resumedTurn = yield* adapter.sendTurn({
+      threadId,
+      input: "Reply with exactly LIVE_CLAUDE_RESUMED.",
+      attachments: [],
+    });
+    yield* Effect.promise(() => waitTurn(resumedTurn.turnId, "LIVE_CLAUDE_RESUMED"));
     console.log(
       JSON.stringify(
         {
@@ -216,12 +222,6 @@ const program = Effect.scoped(
         2,
       ),
     );
-    const resumedTurn = yield* adapter.sendTurn({
-      threadId,
-      input: "Reply with exactly LIVE_CLAUDE_RESUMED.",
-      attachments: [],
-    });
-    yield* Effect.promise(() => waitTurn(resumedTurn.turnId, "LIVE_CLAUDE_RESUMED"));
     yield* adapter.stopSession(threadId);
   }),
 ).pipe(

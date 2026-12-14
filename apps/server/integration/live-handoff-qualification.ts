@@ -20,6 +20,7 @@ import { HandoffStoreLive } from "../src/persistence/Layers/HandoffStore.ts";
 import { NativeArchiveRepository } from "../src/persistence/Services/NativeArchive.ts";
 import { NativeArchiveRepositoryLive } from "../src/persistence/Layers/NativeArchive.ts";
 import { Stream } from "effect";
+import { hasAssistantTextMarker, matchesArchivedModel } from "./qualificationGuards.ts";
 
 if (process.env.VIBEINATOR_LIVE_HANDOFF !== "1") {
   console.log("Live handoff qualification skipped; set VIBEINATOR_LIVE_HANDOFF=1 to opt in.");
@@ -114,6 +115,7 @@ const program = Effect.gen(function* () {
       threadId,
       provider: "codex",
       cwd: workspace,
+      model: codexModel,
       runtimeMode: "approval-required",
       agentGatewayCapabilityInput: AGENT_GATEWAY_NO_CAPABILITIES,
       providerOptions: { codex: { binaryPath: process.env.CODEX_BINARY_PATH! } },
@@ -171,6 +173,14 @@ const program = Effect.gen(function* () {
       model: storedDispatchInput.modelSelection?.model as string,
     }),
   );
+  const effectiveCodexModel = manager
+    .listSessions()
+    .find((item) => item.threadId === threadId)?.model;
+  if (!matchesArchivedModel(effectiveCodexModel, storedDispatchInput.modelSelection?.model)) {
+    throw new Error(
+      `Codex post-dispatch model differed from archived selection (${String(effectiveCodexModel)} !== ${String(storedDispatchInput.modelSelection?.model)}).`,
+    );
+  }
   const deadline = Date.now() + 90_000;
   yield* Effect.promise(async () => {
     while (
@@ -246,16 +256,13 @@ const program = Effect.gen(function* () {
     throw new Error(
       `Claude handoff event has unexpected state: ${String(claudeCompletion.payload?.state)}`,
     );
-  const claudeStream = claudeEvents
-    .filter(
-      (event) =>
-        event.threadId === threadId &&
-        event.turnId === claudeTurn.turnId &&
-        event.type === "content.delta",
-    )
-    .map((event) => event.payload?.delta ?? "")
-    .join("");
-  if (!claudeStream.includes("HANDOFF_LIVE_OK"))
+  if (
+    !hasAssistantTextMarker(claudeEvents, {
+      threadId,
+      turnId: claudeTurn.turnId,
+      marker: "HANDOFF_LIVE_OK",
+    })
+  )
     throw new Error("Claude handoff output did not include expected marker HANDOFF_LIVE_OK.");
   if (stored.prepared.dispatchText !== packet.dispatchText)
     throw new Error("Durable handoff packet did not preserve exact dispatch text.");
@@ -265,7 +272,7 @@ const program = Effect.gen(function* () {
       {
         codexStarted: Boolean(codex.threadId),
         codexSourceTurnCompleted: true,
-        codexEffectiveModel: codexModel,
+        codexEffectiveModel: effectiveCodexModel,
         claudeStarted: Boolean(claudeSession.threadId),
         claudeHandoffTurnCompleted: true,
         exactLatestRequestIncluded: storedDispatchText.includes(
