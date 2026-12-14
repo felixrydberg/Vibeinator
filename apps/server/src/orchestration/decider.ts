@@ -514,6 +514,7 @@ function resolveThreadGoalPatch(
       achievedAt: occurredAt,
       elapsedMs,
       turnId: currentThread.latestTurn?.turnId ?? null,
+      ...(command.summaryRefresh === undefined ? {} : { summaryRefresh: command.summaryRefresh }),
     };
     return {
       goal: "",
@@ -1915,6 +1916,17 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
             detail: `Thread '${command.threadId}' snooze reminder is not due.`,
           });
         }
+      }
+      if (
+        command.goalAchieved === true &&
+        ((command.expectedGoalStartedAt !== undefined &&
+          command.expectedGoalStartedAt !== thread.goalStartedAt) ||
+          (command.expectedGoal !== undefined && command.expectedGoal !== thread.goal))
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Thread '${command.threadId}' goal changed before completion.`,
+        });
       }
       const project = readModel.projects.find((candidate) => candidate.id === thread.projectId);
       // Provider-native threads: see thread.create — the selection mirrors the
