@@ -77,6 +77,8 @@ export const PROVIDER_HANDOFF_FAILED_ACTIVITY_KIND = "provider.handoff.failed";
 export const PROVIDER_HANDOFF_BACKGROUND_TASKS_REASON = "background-tasks";
 
 export interface ProviderHandoffInfo {
+  /** Stable persisted activity identity used to resolve this switch's packet. */
+  readonly activityId?: string;
   status: "completed" | "failed";
   sourceProvider: ProviderKind;
   sourceModel: string;
@@ -1599,6 +1601,7 @@ function asHandoffModelSelection(
 export function extractProviderHandoffInfo(
   payload: Record<string, unknown> | null,
   status: ProviderHandoffInfo["status"],
+  activityId?: string,
 ): ProviderHandoffInfo | null {
   const sourceProvider = asProviderKind(payload?.sourceProvider);
   const targetProvider = asProviderKind(payload?.targetProvider);
@@ -1608,6 +1611,7 @@ export function extractProviderHandoffInfo(
     return null;
   }
   return {
+    ...(activityId ? { activityId } : {}),
     status,
     sourceProvider,
     sourceModel,
@@ -2103,6 +2107,7 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     const providerHandoff = extractProviderHandoffInfo(
       payload,
       activity.kind === PROVIDER_HANDOFF_ACTIVITY_KIND ? "completed" : "failed",
+      activity.id,
     );
     if (providerHandoff) {
       entry.providerHandoff = providerHandoff;

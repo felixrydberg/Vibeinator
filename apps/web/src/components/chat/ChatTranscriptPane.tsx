@@ -3,7 +3,7 @@
 // Layer: Chat transcript shell
 // Depends on: MessagesTimeline and ChatView's list-owned scroll contract.
 
-import { type MessageId, type ThreadId, type TurnId } from "@synara/contracts";
+import { type MessageId, type ProjectId, type ThreadId, type TurnId } from "@synara/contracts";
 import { type LegendListRef } from "@legendapp/list/react";
 import {
   useEffect,
@@ -52,6 +52,7 @@ import { useTranslation } from "~/i18n";
 
 interface ChatTranscriptPaneProps {
   activeThreadId: string;
+  projectId?: ProjectId | null;
   activeTurnId?: TurnId | null;
   activeTurnInProgress: boolean;
   subagentsRunning?: boolean;
@@ -164,6 +165,7 @@ interface ChatTranscriptPaneProps {
 
 export function ChatTranscriptPane({
   activeThreadId,
+  projectId,
   activeTurnId,
   activeTurnInProgress,
   subagentsRunning,
@@ -469,6 +471,7 @@ export function ChatTranscriptPane({
               onEmbeddedScrollIntent={onEmbeddedScrollIntent}
               onSendVisualChoice={onSendVisualChoice}
               threadId={activeThreadId}
+              projectId={projectId}
               onMessagesPointerDown={onMessagesPointerDown}
               onMessagesPointerUp={onMessagesPointerUp}
               onMessagesPointerCancel={onMessagesPointerCancel}

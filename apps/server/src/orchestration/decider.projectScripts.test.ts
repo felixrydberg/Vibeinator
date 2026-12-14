@@ -641,5 +641,19 @@ describe("decider project scripts", () => {
     const events = Array.isArray(result) ? result : [result];
     expect(events[0]?.type).toBe("thread.created");
     expect(events[1]?.type).toBe("thread.message-sent");
+    expect(events.find((event) => event.type === "thread.activity-appended")).toMatchObject({
+      type: "thread.activity-appended",
+      payload: {
+        threadId: ThreadId.makeUnsafe("thread-native-handoff-copy"),
+        activity: {
+          kind: "provider.handoff",
+          payload: {
+            sourceProvider: "codex",
+            targetProvider: "claudeAgent",
+            handoffPacketExpected: true,
+          },
+        },
+      },
+    });
   });
 });

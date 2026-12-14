@@ -210,6 +210,106 @@ export const makeHandoffStore = Effect.gen(function* () {
         }),
       )
       .pipe(protectArchive("HandoffStore.get"));
+  const getForActivity: HandoffStoreShape["getForActivity"] = (scope, activityId) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* owner(scope);
+          const rows = yield* sql<{ packetId: HandoffPacketId }>`
+            WITH handoff AS (
+              SELECT sequence FROM orchestration_events
+              WHERE stream_id = ${scope.threadId}
+                AND json_extract(payload_json, '$.activity.id') = ${activityId}
+                AND json_extract(payload_json, '$.activity.kind') IN ('provider.handoff', 'provider.handoff.failed')
+              ORDER BY sequence DESC LIMIT 1
+            ), next_handoff AS (
+              SELECT MIN(sequence) AS sequence FROM orchestration_events
+              WHERE stream_id = ${scope.threadId}
+                AND json_extract(payload_json, '$.activity.kind') IN ('provider.handoff', 'provider.handoff.failed')
+                AND sequence > COALESCE((SELECT sequence FROM handoff), 9223372036854775807)
+            )
+            SELECT packet_id AS "packetId" FROM handoff_packets
+            WHERE project_id = ${scope.projectId} AND thread_id = ${scope.threadId}
+              AND reason = 'handoff'
+              AND event_sequence > COALESCE((SELECT sequence FROM handoff), 9223372036854775807)
+              AND event_sequence < COALESCE((SELECT sequence FROM next_handoff), 9223372036854775807)
+              AND (
+                EXISTS (
+                  SELECT 1 FROM handoff_dispatch_receipts receipt
+                  WHERE receipt.packet_id = handoff_packets.packet_id
+                )
+                OR EXISTS (
+                  SELECT 1 FROM handoff_outcomes outcome
+                  WHERE outcome.packet_id = handoff_packets.packet_id
+                    AND outcome.outcome = 'accepted'
+                )
+              )
+            ORDER BY
+              CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM handoff_outcomes outcome
+                  WHERE outcome.packet_id = handoff_packets.packet_id
+                    AND outcome.outcome = 'accepted'
+                ) THEN 0
+                WHEN EXISTS (
+                  SELECT 1 FROM handoff_dispatch_receipts receipt
+                  WHERE receipt.packet_id = handoff_packets.packet_id
+                ) THEN 1
+                ELSE 2
+              END,
+              event_sequence, sequence LIMIT 1`;
+          return rows[0] ? yield* get(scope, rows[0].packetId) : null;
+        }),
+      )
+      .pipe(protectArchive("HandoffStore.getForActivity"));
+  const getForActivityStatus: HandoffStoreShape["getForActivityStatus"] = (scope, activityId) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* owner(scope);
+          const rows = yield* sql<{ status: "pending" | "unavailable" }>`
+            WITH handoff AS (
+              SELECT sequence, payload_json
+              FROM orchestration_events
+              WHERE stream_id = ${scope.threadId}
+                AND json_extract(payload_json, '$.activity.id') = ${activityId}
+                AND json_extract(payload_json, '$.activity.kind') = 'provider.handoff'
+              ORDER BY sequence DESC LIMIT 1
+            ), next_handoff AS (
+              SELECT MIN(sequence) AS sequence FROM orchestration_events
+              WHERE stream_id = ${scope.threadId}
+                AND json_extract(payload_json, '$.activity.kind') IN ('provider.handoff', 'provider.handoff.failed')
+                AND sequence > COALESCE((SELECT sequence FROM handoff), 9223372036854775807)
+            )
+            SELECT CASE
+              WHEN NOT EXISTS (SELECT 1 FROM handoff) THEN 'unavailable'
+              WHEN EXISTS (SELECT 1 FROM next_handoff WHERE sequence IS NOT NULL) THEN 'unavailable'
+              WHEN EXISTS (
+                SELECT 1 FROM handoff_packets packet
+                WHERE packet.project_id = ${scope.projectId}
+                  AND packet.thread_id = ${scope.threadId}
+                  AND packet.reason = 'handoff'
+                  AND packet.event_sequence > (SELECT sequence FROM handoff)
+                  AND packet.event_sequence < COALESCE((SELECT sequence FROM next_handoff), 9223372036854775807)
+                  AND (
+                    EXISTS (
+                      SELECT 1 FROM handoff_dispatch_receipts receipt
+                      WHERE receipt.packet_id = packet.packet_id
+                    )
+                    OR EXISTS (
+                      SELECT 1 FROM handoff_outcomes outcome
+                      WHERE outcome.packet_id = packet.packet_id
+                        AND outcome.outcome = 'accepted'
+                    )
+                  )
+              ) THEN 'unavailable'
+              WHEN json_extract((SELECT payload_json FROM handoff), '$.activity.payload.handoffPacketExpected') = 1 THEN 'pending'
+              ELSE 'unavailable'
+            END AS status`;
+          return rows[0]?.status ?? "unavailable";
+        }),
+      )
+      .pipe(protectArchive("HandoffStore.getForActivityStatus"));
   const prepareStart: HandoffStoreShape["prepareStart"] = (input) =>
     sql
       .withTransaction(
@@ -233,6 +333,7 @@ export const makeHandoffStore = Effect.gen(function* () {
     prepare,
     recordTurn,
     get,
+    getForActivity,
     prepareStart,
     recordFailure: (packetId) =>
       outcome(packetId, "failed").pipe(protectArchive("HandoffStore.failure")),
@@ -241,6 +342,7 @@ export const makeHandoffStore = Effect.gen(function* () {
         Effect.asVoid,
         protectArchive("HandoffStore.finishStart"),
       ),
+    getForActivityStatus,
   } satisfies HandoffStoreShape;
 });
 export const HandoffStoreLive = Layer.effect(HandoffStore, makeHandoffStore).pipe(

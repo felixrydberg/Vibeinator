@@ -6,6 +6,7 @@ import { ManagedAttachmentRepositoryLive } from "./persistence/Layers/ManagedAtt
 import { NativeArchiveRepositoryLive } from "./persistence/Layers/NativeArchive";
 import { ProjectHistoryRepositoryLive } from "./persistence/Layers/ProjectHistory";
 import { SummaryStoreRepositoryLive } from "./persistence/Layers/SummaryStore";
+import { HandoffStoreLive } from "./persistence/Layers/HandoffStore";
 import { DecisionEngineLive } from "./decisionEngine/Layers/DecisionEngine.ts";
 import { RetentionClassificationLive } from "./retention/Layers/RetentionClassification.ts";
 import { SummaryRewriteLive } from "./retention/Layers/SummaryRewrite.ts";
@@ -134,6 +135,7 @@ export function makeServerRuntimeServicesLayer(
 
   const runtimeServicesLayer = Layer.mergeAll(
     OrchestrationLayerLive,
+    HandoffStoreLive.pipe(Layer.provideMerge(NativeArchiveRepositoryLive)),
     checkpointStoreLayer,
     checkpointDiffQueryLayer,
     RuntimeReceiptBusLive,

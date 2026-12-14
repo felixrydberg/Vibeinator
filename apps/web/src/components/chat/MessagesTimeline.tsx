@@ -8,6 +8,7 @@ import {
   type HubWorkItem,
   type MessageId,
   type ProviderMentionReference,
+  type ProjectId,
   type ResolvedKeybindingsConfig,
   ThreadId,
   type ThreadGoalAchievement,
@@ -559,6 +560,7 @@ interface MessagesTimelineProps {
   /** Sends an inline visual's follow-up choice as the reader's next message. */
   onSendVisualChoice?: ((message: string) => void) | undefined;
   /** The thread whose transcript this is; inline visual rows fetch their documents with it. */
+  projectId?: ProjectId | null | undefined;
   threadId?: string | null | undefined;
   markdownCwd: string | undefined;
   resolvedTheme: "light" | "dark";
@@ -659,6 +661,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onMessagesWheel,
   onEmbeddedScrollIntent,
   onSendVisualChoice,
+  projectId,
   threadId,
   markdownCwd,
   resolvedTheme,
@@ -1570,6 +1573,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             density={prefersCompactWorkEntryRow(item.entry) ? "compact" : "default"}
             mutedProse
             markdownCwd={markdownCwd}
+            projectId={projectId}
             threadId={threadId}
             onImageExpand={onImageExpand}
             timestampFormat={timestampFormat}
@@ -1811,6 +1815,8 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             <ProviderHandoffDivider
               key={`provider-handoff:${workEntry.id}`}
               info={workEntry.providerHandoff}
+              projectId={projectId}
+              threadId={threadId}
             />
           ) : null,
         )}
@@ -1838,6 +1844,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
               textFontSizePx={normalizedChatFontSizePx}
               density={prefersCompactWorkEntryRow(workEntry) ? "compact" : "default"}
               markdownCwd={markdownCwd}
+              projectId={projectId}
               threadId={threadId}
               onImageExpand={onImageExpand}
               timestampFormat={timestampFormat}
@@ -2498,6 +2505,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 density="compact"
                 fileDiffStatByPath={fileDiffStatByPath}
                 markdownCwd={markdownCwd}
+                projectId={projectId}
                 threadId={threadId}
                 onImageExpand={onImageExpand}
                 onOpenTurnDiff={onOpenTurnDiff}
@@ -2646,6 +2654,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                         textFontSizePx={normalizedChatFontSizePx}
                         density={prefersCompactWorkEntryRow(workEntry) ? "compact" : "default"}
                         markdownCwd={markdownCwd}
+                        projectId={projectId}
                         threadId={threadId}
                         onImageExpand={onImageExpand}
                         timestampFormat={timestampFormat}
@@ -2740,6 +2749,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                       textFontSizePx={normalizedChatFontSizePx}
                       density="compact"
                       markdownCwd={markdownCwd}
+                      projectId={projectId}
                       threadId={threadId}
                       onImageExpand={onImageExpand}
                       timestampFormat={timestampFormat}

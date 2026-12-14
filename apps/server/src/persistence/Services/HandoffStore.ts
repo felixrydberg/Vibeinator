@@ -48,6 +48,16 @@ export interface HandoffStoreShape {
     scope: ArchiveScope,
     packetId: HandoffPacketId,
   ) => Effect.Effect<StoredHandoffPacket | null, NativeArchiveRepositoryError>;
+  /** Resolve the first durable packet dispatched after a specific handoff activity. */
+  readonly getForActivity: (
+    scope: ArchiveScope,
+    activityId: string,
+  ) => Effect.Effect<StoredHandoffPacket | null, NativeArchiveRepositoryError>;
+  /** Classify a handoff activity when no accepted packet is available yet. */
+  readonly getForActivityStatus: (
+    scope: ArchiveScope,
+    activityId: string,
+  ) => Effect.Effect<"pending" | "unavailable", NativeArchiveRepositoryError>;
   readonly prepareStart: (input: {
     readonly threadId: ThreadId;
     readonly eventSequence: number;

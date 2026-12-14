@@ -8,6 +8,7 @@ import type {
   SummaryRevisionPageInput,
   SummaryRevisionPage,
   SummarySnapshot,
+  SummaryRefreshState,
   SummaryRevisionId,
   StoredSummaryRevision,
   StoredSummaryCandidate,
@@ -31,6 +32,9 @@ export class SummaryStoreError extends Schema.TaggedErrorClass<SummaryStoreError
 ) {}
 export type SummaryStoreRepositoryError = SummaryStoreError | PersistenceSqlError;
 export interface SummaryStoreRepositoryShape {
+  readonly getRefreshState: (
+    scope: InformationScope,
+  ) => Effect.Effect<SummaryRefreshState, SummaryStoreRepositoryError>;
   readonly get: (
     scope: InformationScope,
   ) => Effect.Effect<SummarySnapshot, SummaryStoreRepositoryError>;

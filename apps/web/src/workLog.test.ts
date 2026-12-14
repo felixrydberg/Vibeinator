@@ -1874,6 +1874,7 @@ describe("deriveWorkLogEntries", () => {
 
     expect(entries.map((entry) => entry.providerHandoff)).toEqual([
       {
+        activityId: "provider-handoff",
         status: "completed",
         sourceProvider: "codex",
         sourceModel: "gpt-5.4",
@@ -1885,6 +1886,7 @@ describe("deriveWorkLogEntries", () => {
         failureDetail: null,
       },
       {
+        activityId: "provider-handoff-failed",
         status: "failed",
         sourceProvider: "codex",
         sourceModel: "gpt-5.4",

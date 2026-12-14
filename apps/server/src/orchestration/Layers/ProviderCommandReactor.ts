@@ -1227,6 +1227,48 @@ const make = Effect.gen(function* () {
   // divider already records the context the new provider receives, so that
   // turn's fresh-session recap is expected, not a lost-history incident.
   const providerHandoffContextThreadIds = new Set<string>();
+  // The marker above is intentionally in-memory, but a host can restart after
+  // the native handoff and before the first target turn is dispatched. Keep a
+  // per-thread durable lookup guard so that restart restores the marker once
+  // without reclassifying later ordinary turns as handoff turns.
+  const pendingProviderHandoffCheckedThreadIds = new Set<string>();
+  const restorePendingProviderHandoffContext = Effect.fnUntraced(function* (
+    thread: Pick<OrchestrationThread, "id" | "projectId">,
+  ) {
+    if (pendingProviderHandoffCheckedThreadIds.has(thread.id)) return;
+    const handoffActivity = projectionThreadActivityRepository.getLatestByThreadIdAndKind
+      ? Option.getOrUndefined(
+          yield* projectionThreadActivityRepository.getLatestByThreadIdAndKind({
+            threadId: thread.id,
+            kind: PROVIDER_HANDOFF_ACTIVITY_KIND,
+          }),
+        )
+      : (yield* projectionThreadActivityRepository.listByThreadId({
+          threadId: thread.id,
+        })).findLast((activity) => activity.kind === PROVIDER_HANDOFF_ACTIVITY_KIND);
+    if (!handoffActivity) {
+      pendingProviderHandoffCheckedThreadIds.add(thread.id);
+      return;
+    }
+    const payload = handoffActivity.payload;
+    if (
+      typeof payload !== "object" ||
+      payload === null ||
+      Array.isArray(payload) ||
+      (payload as Record<string, unknown>).handoffPacketExpected !== true
+    ) {
+      pendingProviderHandoffCheckedThreadIds.add(thread.id);
+      return;
+    }
+    const status = yield* handoffStore.getForActivityStatus(
+      { projectId: thread.projectId, threadId: thread.id },
+      handoffActivity.activityId,
+    );
+    if (status === "pending") {
+      providerHandoffContextThreadIds.add(thread.id);
+    }
+    pendingProviderHandoffCheckedThreadIds.add(thread.id);
+  });
   // Keep observed context loss until recovery is accepted: a failed dispatch
   // can leave a replacement runtime alive without its previous history.
   type PendingInterruptEscalation = { evidence: ProviderContextLifecycleEvidence | null };
@@ -3377,6 +3419,7 @@ const make = Effect.gen(function* () {
     if (!thread) {
       return;
     }
+    yield* restorePendingProviderHandoffContext(thread);
     // Old hosts could already have committed an unsupported review. Refuse its
     // unsent delivery too, preserving history without starting a text-only review.
     if (input.reviewTarget !== undefined && (input.attachments?.length ?? 0) > 0) {
@@ -8386,6 +8429,7 @@ const make = Effect.gen(function* () {
       // composer's model trigger for both sides.
       sourceModelSelection: modelSelectionJson(input.sourceModelSelection),
       targetModelSelection: modelSelectionJson(input.targetModelSelection),
+      handoffPacketExpected: true,
     };
     if (startFailure === null) {
       threadSessionModelSelections.set(input.threadId, input.targetModelSelection);

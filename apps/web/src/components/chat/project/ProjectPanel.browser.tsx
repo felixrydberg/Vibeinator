@@ -16,7 +16,7 @@ import type {
   ProjectAgentSummary,
 } from "@synara/contracts";
 import { page } from "vitest/browser";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
 import type { SidebarThreadSummary } from "~/types";
@@ -148,6 +148,7 @@ function renderPanel() {
         open
         variant="docked"
         projectId={PROJECT_ID}
+        threadId={ThreadId.makeUnsafe("thread-project-panel")}
         projectName="alpha"
         workspacePath="/tmp/group"
         defaultModelSelection={{ provider: "codex", model: "gpt-5-codex" }}
@@ -162,6 +163,8 @@ function renderPanel() {
 }
 
 describe("ProjectPanel configured state", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   beforeEach(() => {
     vi.clearAllMocks();
     harness.projectAgentListeners.clear();
@@ -547,6 +550,47 @@ describe("ProjectPanel polished sections", () => {
       Reflect.deleteProperty(document, "visibilityState");
       vi.useRealTimers();
       harness.api.projectAgent.listSummaries.mockResolvedValue({ summaries: [] });
+    }
+  });
+
+  it("shows scoped durable project and chat summaries with source references", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          project: {
+            current: {
+              revision: 3,
+              text: "Project facts",
+              createdAt: "2026-12-08T10:00:00.000Z",
+              sources: [{ kind: "event", eventId: "event-project", sequence: 4 }],
+            },
+          },
+          chat: {
+            current: {
+              revision: 2,
+              text: "Chat state",
+              createdAt: "2026-12-08T10:01:00.000Z",
+              sources: [{ kind: "objective", revisionId: "objective-chat" }],
+            },
+          },
+          projectRefresh: "current",
+          chatRefresh: "unavailable",
+          packet: null,
+        }),
+        { status: 200 },
+      ),
+    );
+    const screen = await renderPanel();
+    try {
+      await expect.element(page.getByText("Project facts", { exact: true })).toBeVisible();
+      await expect.element(page.getByText("Chat state", { exact: true })).toBeVisible();
+      await expect.element(page.getByText("event: event-project", { exact: true })).toBeVisible();
+      await expect
+        .element(page.getByText("objective: objective-chat", { exact: true }))
+        .toBeVisible();
+      await page.screenshot({ path: "artifacts/project-panel-context.png" });
+    } finally {
+      await screen.unmount();
     }
   });
 });
