@@ -6356,6 +6356,20 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  const findPendingQueuedTurnForOtherChatInProject = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    projectId: string,
+  ) {
+    const queuedThreads: ThreadId[] = [];
+    for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
+      if (queuedThreadId === threadId || restoredQueuedThreads.has(queuedThreadId)) continue;
+      const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const shell = yield* resolveThreadShell(queuedThread);
+      if (shell?.projectId === projectId) queuedThreads.push(queuedThread);
+    }
+    return queuedThreads;
+  });
+
   const scheduleBlockedGoalContinuationRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
     if (queuedGoalContinuationRetries.has(threadId)) {
       return;
@@ -8832,13 +8846,26 @@ const make = Effect.gen(function* () {
               }
             }
           }
-          if (
-            thread &&
-            ["ready", "interrupted", "stopped", "error"].includes(event.payload.session.status) &&
-            thread.usageLimitRecovery == null &&
-            !(yield* hasLiveProviderTurn(thread.id))
-          ) {
-            yield* drainQueuedTurnsForSession(thread.id);
+          if (thread && thread.usageLimitRecovery == null) {
+            if (
+              event.payload.session.status === "error" &&
+              (thread.usageLimitRecoverySource != null ||
+                (yield* serverSettings.getSettings).autoResumeAfterUsageLimits) &&
+              !(yield* hasLiveProviderTurn(thread.id))
+            ) {
+              yield* drainQueuedTurnsForSession(thread.id);
+            } else if (
+              ["ready", "interrupted", "stopped", "error"].includes(event.payload.session.status) &&
+              thread.projectId !== null
+            ) {
+              const queuedThreadIds = yield* findPendingQueuedTurnForOtherChatInProject(
+                thread.id,
+                thread.projectId,
+              );
+              for (const queuedThreadId of queuedThreadIds) {
+                yield* drainQueuedTurnsForThread(queuedThreadId);
+              }
+            }
           }
           return;
         }
