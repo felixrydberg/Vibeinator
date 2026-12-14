@@ -14234,6 +14234,61 @@ describe("ProviderCommandReactor", () => {
     expect(resent?.input).not.toContain("old prompt");
   });
 
+  it("reports packet shortening separately from omitted recovery history", async () => {
+    const provider = "opencode";
+    const harness = await createHarness({
+      threadModelSelection: { provider, model: "openai/gpt-5" },
+    });
+    const now = new Date().toISOString();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.messages.import",
+        commandId: CommandId.makeUnsafe("import-oversized-recovery-history"),
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        messages: Array.from({ length: 160 }, (_, index) => ({
+          messageId: asMessageId(`oversized-recovery-history-${index}`),
+          role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+          text: `Oversized historical decision ${index}: ${"detail ".repeat(500)}`,
+          createdAt: now,
+          updatedAt: now,
+        })),
+        createdAt: now,
+      }),
+    );
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "oversized-recovery-seed",
+      text: "Keep the newest oversized decision.",
+      createdAt: now,
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await Effect.runPromise(
+      harness.clearSessionResumeCursor({ threadId: ThreadId.makeUnsafe("thread-1") }),
+    );
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "oversized-recovery-follow-up",
+      text: "Continue the oversized release.",
+      createdAt: now,
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await emitHarnessTurnTerminal(harness, {
+      eventId: "oversized-recovery-bootstrap-completed",
+      provider,
+      type: "completed",
+    });
+    await waitFor(
+      async () =>
+        (await readHarnessThread(harness))?.activities.some(
+          (activity) => activity.kind === "provider.context.changed",
+        ) === true,
+    );
+    const recoveryActivity = (await readHarnessThread(harness))?.activities.findLast(
+      (activity) => activity.kind === "provider.context.changed",
+    );
+    expect(recoveryActivity?.summary).toMatch(
+      /^Summary: 153 messages omitted; 1 message shortened\./,
+    );
+  });
+
   it.each(["opencode"] as const)(
     "keeps the %s edit recap pending until the replay turn completes",
     async (provider) => {
@@ -25746,6 +25801,11 @@ describe("ProviderCommandReactor", () => {
       createdAt: now,
     });
     await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    const recoveryInput = harness.sendTurn.mock.calls[1]?.[0] as { readonly input?: string };
+    expect(recoveryInput.input).toContain('"recovery-history-149"');
+    expect(recoveryInput.input).toContain('"recovery-seed"');
+    expect(recoveryInput.input?.match(/Continue the release\./g)).toHaveLength(1);
+    expect(recoveryInput.input).not.toContain('"recovery-history-148"');
     await emitHarnessTurnTerminal(harness, {
       eventId: "recovery-bootstrap-completed",
       provider,
@@ -25760,9 +25820,7 @@ describe("ProviderCommandReactor", () => {
     const recoveryActivity = (await readHarnessThread(harness))?.activities.findLast(
       (activity) => activity.kind === "provider.context.changed",
     );
-    expect(recoveryActivity?.summary).toMatch(
-      /^Summary: 67 messages omitted; 88 messages shortened\./,
-    );
+    expect(recoveryActivity?.summary).toMatch(/^Summary: 149 messages omitted\./);
     expect(recoveryActivity?.summary).not.toContain("Historical decision");
   });
 
