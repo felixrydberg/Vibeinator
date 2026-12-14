@@ -11,6 +11,7 @@ import { Switch } from "./ui/switch";
 import { BrowserVaultMaster } from "./BrowserVaultMaster";
 import { BrowserCookieImport, type BrowserCookieDestination } from "./BrowserCookieImport";
 import { useTranslation } from "~/i18n";
+import { getNavigatorPlatform, isWindowsPlatform } from "~/lib/utils";
 
 const OPEN_EVENT = "synara:open-browser-vault";
 
@@ -393,7 +394,7 @@ export function BrowserVaultDialog() {
                   />
                 </label>
               </section>
-              {open && destination ? (
+              {open && destination && !isWindowsPlatform(getNavigatorPlatform()) ? (
                 <BrowserCookieImport
                   key={`${destination.threadId}:${destination.tabId}:${destination.origin}`}
                   api={api}

@@ -143,4 +143,23 @@ describe("desktop bundle file selection", () => {
     expect(excluded("node_modules/node-pty/prebuilds/win32-x64/conpty.node", win)).toBe(false);
     expect(excluded("node_modules/node-pty/prebuilds/darwin-arm64/pty.node", win)).toBe(true);
   });
+
+  it("excludes only the Windows cookie reader native package", () => {
+    const win = createDesktopBundleFilePatterns("win");
+    expect(
+      excluded(
+        "node_modules/rookie-cookies-win32-x64-msvc/rookie_cookies.win32-x64-msvc.node",
+        win,
+      ),
+    ).toBe(true);
+    expect(
+      excluded("node_modules/rookie-cookies-darwin-arm64/rookie_cookies.darwin-arm64.node", win),
+    ).toBe(false);
+    expect(
+      excluded(
+        "node_modules/rookie-cookies-darwin-arm64/package.json",
+        createDesktopBundleFilePatterns("mac"),
+      ),
+    ).toBe(false);
+  });
 });

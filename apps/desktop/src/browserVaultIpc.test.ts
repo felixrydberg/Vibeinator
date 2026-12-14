@@ -6,6 +6,54 @@ import { registerBrowserVaultIpc } from "./browserVaultIpc";
 import { BROWSER_IPC_CHANNELS } from "./ipcChannels";
 
 describe("browser vault IPC", () => {
+  it("refuses cookie import operations on Windows", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const handlers = new Map<
+      string,
+      (event: IpcMainInvokeEvent, input?: unknown) => Promise<unknown>
+    >();
+    const ipc = {
+      handle: (
+        name: string,
+        handler: (event: IpcMainInvokeEvent, input?: unknown) => Promise<unknown>,
+      ) => handlers.set(name, handler),
+      removeHandler: (name: string) => handlers.delete(name),
+    };
+    const vault = { onChanged: () => () => {} };
+    const cookies = { sources: vi.fn(), profiles: vi.fn(), import: vi.fn() };
+    const manager = { isTrustedRenderer: () => true };
+    const dispose = registerBrowserVaultIpc(
+      ipc as unknown as IpcMain,
+      manager as unknown as DesktopBrowserManager,
+      vault as unknown as BrowserVault,
+      vi.fn(),
+      cookies as never,
+    );
+    const frame = {};
+    const event = { sender: { id: 1, mainFrame: frame }, senderFrame: frame } as IpcMainInvokeEvent;
+    await expect(handlers.get(BROWSER_IPC_CHANNELS.vault.cookieSources)!(event)).rejects.toThrow(
+      "could not be completed",
+    );
+    await expect(
+      handlers.get(BROWSER_IPC_CHANNELS.vault.cookieProfiles)!(event, "chrome"),
+    ).rejects.toThrow("could not be completed");
+    await expect(
+      handlers.get(BROWSER_IPC_CHANNELS.vault.importCookies)!(event, {
+        threadId: "00000000-0000-0000-0000-000000000000",
+        tabId: "tab",
+        browser: "chrome",
+        profile: "Default",
+        scope: "profile",
+        confirmed: true,
+      }),
+    ).rejects.toThrow("could not be completed");
+    expect(cookies.sources).not.toHaveBeenCalled();
+    expect(cookies.profiles).not.toHaveBeenCalled();
+    expect(cookies.import).not.toHaveBeenCalled();
+    dispose();
+    platform.mockRestore();
+  });
+
   it("requires the trusted shell's main frame before invoking owner operations", async () => {
     type Handler = (event: IpcMainInvokeEvent, input?: unknown) => Promise<unknown>;
     const handlers = new Map<string, Handler>();

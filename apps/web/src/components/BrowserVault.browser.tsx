@@ -198,6 +198,58 @@ describe("browser saved logins", () => {
     await expect.element(page.getByRole("status")).toHaveTextContent(message);
     await expect.element(page.getByRole("status")).not.toHaveTextContent("Windows");
   });
+
+  it("hides cookie import from the Browser Vault dialog on Windows", async () => {
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    try {
+      await render(
+        <>
+          <BrowserVaultButton
+            destination={{
+              threadId: ThreadId.makeUnsafe("cookie-test"),
+              tabId: "tab",
+              origin: "https://example.test",
+            }}
+          />
+          <BrowserVaultDialog />
+        </>,
+      );
+      await page.getByRole("button", { name: "Saved logins", exact: true }).click();
+      await expect.element(page.getByRole("heading", { name: "Saved logins" })).toBeVisible();
+      await expect
+        .element(page.getByRole("button", { name: "Import browser cookies" }))
+        .not.toBeInTheDocument();
+      expect(harness.api?.cookieSources).not.toHaveBeenCalled();
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it("shows cookie import in the Browser Vault dialog on non-Windows platforms", async () => {
+    const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    try {
+      await render(
+        <>
+          <BrowserVaultButton
+            destination={{
+              threadId: ThreadId.makeUnsafe("cookie-test"),
+              tabId: "tab",
+              origin: "https://example.test",
+            }}
+          />
+          <BrowserVaultDialog />
+        </>,
+      );
+      await page.getByRole("button", { name: "Saved logins", exact: true }).click();
+      await expect
+        .element(page.getByRole("button", { name: "Import browser cookies" }))
+        .toBeVisible();
+      expect(harness.api?.cookieSources).not.toHaveBeenCalled();
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
   it("requires the master password for reveal and hides the secret on blur", async () => {
     state = {
       ...state,
