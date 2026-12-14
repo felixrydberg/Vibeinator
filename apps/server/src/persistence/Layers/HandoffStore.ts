@@ -284,6 +284,25 @@ export const makeHandoffStore = Effect.gen(function* () {
             SELECT CASE
               WHEN NOT EXISTS (SELECT 1 FROM handoff) THEN 'unavailable'
               WHEN EXISTS (SELECT 1 FROM next_handoff WHERE sequence IS NOT NULL) THEN 'unavailable'
+              WHEN EXISTS (
+                SELECT 1 FROM handoff_packets packet
+                WHERE packet.project_id = ${scope.projectId}
+                  AND packet.thread_id = ${scope.threadId}
+                  AND packet.reason = 'handoff'
+                  AND packet.event_sequence > (SELECT sequence FROM handoff)
+                  AND packet.event_sequence < COALESCE((SELECT sequence FROM next_handoff), 9223372036854775807)
+                  AND (
+                    EXISTS (
+                      SELECT 1 FROM handoff_dispatch_receipts receipt
+                      WHERE receipt.packet_id = packet.packet_id
+                    )
+                    OR EXISTS (
+                      SELECT 1 FROM handoff_outcomes outcome
+                      WHERE outcome.packet_id = packet.packet_id
+                        AND outcome.outcome = 'accepted'
+                    )
+                  )
+              ) THEN 'unavailable'
               WHEN json_extract((SELECT payload_json FROM handoff), '$.activity.payload.handoffPacketExpected') = 1 THEN 'pending'
               ELSE 'unavailable'
             END AS status`;

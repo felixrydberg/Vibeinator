@@ -146,7 +146,11 @@ describe("durable handoff dispatch", () => {
         yield* activity("status-pending", 2);
         const store = yield* HandoffStore;
         expect(yield* store.getForActivityStatus(scope, "status-pending")).toBe("pending");
-        yield* activity("status-next", 3);
+        yield* activity("status-dispatch", 3, "provider.command.started");
+        const packetId = yield* prepare("generation-status", 3);
+        yield* store.recordTurn(packetId, TurnId.makeUnsafe("status-turn"), true);
+        expect(yield* store.getForActivityStatus(scope, "status-pending")).toBe("unavailable");
+        yield* activity("status-next", 4);
         expect(yield* store.getForActivityStatus(scope, "status-pending")).toBe("unavailable");
         expect(yield* store.getForActivityStatus(scope, "missing")).toBe("unavailable");
       }),

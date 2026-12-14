@@ -23056,6 +23056,39 @@ describe("ProviderCommandReactor", () => {
       ).toBe(false);
     });
 
+    it("restores a pending same-thread handoff marker after restart before the first target send", async () => {
+      const harness = await createHarness({
+        threadModelSelection: { provider: "grok", model: "grok-code-fast-1" },
+      });
+      await runFirstGrokTurn(harness);
+      await dispatchHandoff(harness);
+      await waitFor(() => harness.startSession.mock.calls.length === 2);
+      await waitFor(async () =>
+        Boolean(
+          (await readHarnessThread(harness))?.activities.some(
+            (activity) => activity.kind === "provider.handoff",
+          ),
+        ),
+      );
+
+      // The native target is ready, but no turn has prepared a durable packet
+      // yet. Recreate the reactor so only the durable activity can identify the
+      // expected handoff bootstrap.
+      const fresh = await harness.restartReactor();
+      await fresh.start();
+      await sendSecondTurn(harness);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      await Effect.runPromise(fresh.reactor.drain);
+
+      expect(harness.sendTurn.mock.calls[1]?.[0].input).toContain("<thread_context>");
+      expect(harness.sendTurn.mock.calls[1]?.[0].input).toContain("first turn on grok");
+      expect(
+        (await readHarnessThread(harness))?.activities.some(
+          (activity) => activity.kind === "provider.context.changed",
+        ),
+      ).toBe(false);
+    });
+
     it("starts the target and carries context when the source session was stopped", async () => {
       const harness = await createHarness({
         threadModelSelection: { provider: "grok", model: "grok-code-fast-1" },

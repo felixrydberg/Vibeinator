@@ -98,6 +98,23 @@ const makeProjectionThreadActivityRepository = Effect.gen(function* () {
     `,
   });
 
+  const getLatestProjectionThreadActivityRowByKind = SqlSchema.findOneOption({
+    Request: Schema.Struct({ threadId: ThreadId, kind: Schema.String }),
+    Result: ProjectionThreadActivityDbRowSchema,
+    execute: ({ threadId, kind }) => sql`
+      SELECT activity_id AS "activityId", thread_id AS "threadId", turn_id AS "turnId",
+        tone, kind, summary, payload_json AS "payload", sequence, created_at AS "createdAt"
+      FROM projection_thread_activities
+      WHERE thread_id = ${threadId} AND kind = ${kind}
+      ORDER BY
+        CASE WHEN sequence IS NULL THEN 0 ELSE 1 END DESC,
+        sequence DESC,
+        created_at DESC,
+        activity_id DESC
+      LIMIT 1
+    `,
+  });
+
   const deleteProjectionThreadActivityRows = SqlSchema.void({
     Request: DeleteProjectionThreadActivitiesInput,
     execute: ({ threadId }) =>
@@ -156,6 +173,31 @@ const makeProjectionThreadActivityRepository = Effect.gen(function* () {
       ),
     );
 
+  const getLatestByThreadIdAndKind: NonNullable<
+    ProjectionThreadActivityRepositoryShape["getLatestByThreadIdAndKind"]
+  > = (input) =>
+    getLatestProjectionThreadActivityRowByKind(input).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "ProjectionThreadActivityRepository.getLatestByThreadIdAndKind:query",
+          "ProjectionThreadActivityRepository.getLatestByThreadIdAndKind:decodeRow",
+        ),
+      ),
+      Effect.map(
+        Option.map((row) => ({
+          activityId: row.activityId,
+          threadId: row.threadId,
+          turnId: row.turnId,
+          tone: row.tone,
+          kind: row.kind,
+          summary: row.summary,
+          payload: row.payload,
+          ...(row.sequence !== null ? { sequence: row.sequence } : {}),
+          createdAt: row.createdAt,
+        })),
+      ),
+    );
+
   const deleteByThreadId: ProjectionThreadActivityRepositoryShape["deleteByThreadId"] = (input) =>
     deleteProjectionThreadActivityRows(input).pipe(
       Effect.mapError(
@@ -166,6 +208,7 @@ const makeProjectionThreadActivityRepository = Effect.gen(function* () {
   return {
     upsert,
     getById,
+    getLatestByThreadIdAndKind,
     listByThreadId,
     deleteByThreadId,
   } satisfies ProjectionThreadActivityRepositoryShape;

@@ -656,11 +656,18 @@ export const authEffectRouteLayer = HttpRouter.add(
     if (request.method === "GET" && url.pathname === "/api/auth/context-panels") {
       const corsHeaders = contextPanelsCorsHeaders({ config, request, url });
       if (!(config.authToken && isLegacyTokenAuthorized({ config, url }))) {
-        const authorization = yield* ownerSession.pipe(
-          Effect.map(() => null),
+        const authorization = yield* serverAuth.authenticateHttpRequest(authRequest).pipe(
+          Effect.map((session) =>
+            session.role === "owner"
+              ? null
+              : {
+                  message: "Only owner sessions can manage network access.",
+                  status: 403 as const,
+                },
+          ),
           Effect.catchTag("AuthError", (error) => Effect.succeed(error)),
         );
-        if (authorization instanceof AuthError) {
+        if (authorization !== null) {
           return HttpServerResponse.jsonUnsafe(
             { error: authorization.message },
             { status: authorization.status, headers: corsHeaders },
@@ -679,7 +686,17 @@ export const authEffectRouteLayer = HttpRouter.add(
       const projectId = ProjectId.makeUnsafe(projectIdParam);
       const threadId = ThreadId.makeUnsafe(threadIdParam);
       const snapshotQuery = yield* ProjectionSnapshotQuery;
-      const thread = yield* snapshotQuery.getThreadShellById(threadId);
+      const threadResult = yield* snapshotQuery.getThreadShellById(threadId).pipe(
+        Effect.map((value) => ({ _tag: "ok" as const, value })),
+        Effect.catch(() => Effect.succeed({ _tag: "error" as const })),
+      );
+      if (threadResult._tag === "error") {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "Context panels unavailable" },
+          { status: 503, headers: corsHeaders },
+        );
+      }
+      const thread = threadResult.value;
       if (Option.isNone(thread) || thread.value.projectId !== projectId) {
         return HttpServerResponse.jsonUnsafe(
           { error: "Not Found" },
@@ -692,15 +709,25 @@ export const authEffectRouteLayer = HttpRouter.add(
           { error: "Context panels unavailable" },
           { status: 503, headers: corsHeaders },
         );
-      const [project, chat, projectRefresh, chatRefresh] = yield* Effect.all([
+      const summaryResult = yield* Effect.all([
         summaries.get({ kind: "project", projectId }),
         summaries.get({ kind: "chat", projectId, threadId }),
         summaries.getRefreshState({ kind: "project", projectId }),
         summaries.getRefreshState({ kind: "chat", projectId, threadId }),
-      ]);
+      ]).pipe(
+        Effect.map((value) => ({ _tag: "ok" as const, value })),
+        Effect.catch(() => Effect.succeed({ _tag: "error" as const })),
+      );
+      if (summaryResult._tag === "error") {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "Context panels unavailable" },
+          { status: 503, headers: corsHeaders },
+        );
+      }
+      const [project, chat, projectRefresh, chatRefresh] = summaryResult.value;
       const scope = { projectId, threadId };
       let packetStatus: ContextPanelsResponse["packetStatus"] = "unavailable";
-      const handoff =
+      const handoffResult =
         handoffActivityId && handoffActivityId.length > 0
           ? yield* Effect.serviceOption(HandoffStore).pipe(
               Effect.flatMap((store) =>
@@ -708,8 +735,17 @@ export const authEffectRouteLayer = HttpRouter.add(
                   ? store.value.getForActivity(scope, handoffActivityId)
                   : Effect.succeed(null),
               ),
+              Effect.map((value) => ({ _tag: "ok" as const, value })),
+              Effect.catch(() => Effect.succeed({ _tag: "error" as const })),
             )
-          : null;
+          : { _tag: "ok" as const, value: null };
+      if (handoffResult._tag === "error") {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "Context panels unavailable" },
+          { status: 503, headers: corsHeaders },
+        );
+      }
+      const handoff = handoffResult.value;
       let packet = null;
       if (handoff) {
         packetStatus = "available";
@@ -741,13 +777,22 @@ export const authEffectRouteLayer = HttpRouter.add(
           packetStatus = "unavailable";
         }
       } else if (handoffActivityId && handoffActivityId.length > 0) {
-        packetStatus = yield* Effect.serviceOption(HandoffStore).pipe(
+        const statusResult = yield* Effect.serviceOption(HandoffStore).pipe(
           Effect.flatMap((store) =>
             Option.isSome(store)
               ? store.value.getForActivityStatus(scope, handoffActivityId)
               : Effect.succeed("unavailable" as const),
           ),
+          Effect.map((value) => ({ _tag: "ok" as const, value })),
+          Effect.catch(() => Effect.succeed({ _tag: "error" as const })),
         );
+        if (statusResult._tag === "error") {
+          return HttpServerResponse.jsonUnsafe(
+            { error: "Context panels unavailable" },
+            { status: 503, headers: corsHeaders },
+          );
+        }
+        packetStatus = statusResult.value;
       }
       return HttpServerResponse.jsonUnsafe(
         {

@@ -72,6 +72,12 @@ export interface ProjectionThreadActivityRepositoryShape {
     input: ListProjectionThreadActivitiesInput,
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadActivity>, ProjectionRepositoryError>;
 
+  /** Read the latest activity of one kind without hydrating the full timeline. */
+  readonly getLatestByThreadIdAndKind?: (input: {
+    readonly threadId: ThreadId;
+    readonly kind: string;
+  }) => Effect.Effect<Option.Option<ProjectionThreadActivity>, ProjectionRepositoryError>;
+
   /**
    * Delete projected thread activity rows by thread.
    */
