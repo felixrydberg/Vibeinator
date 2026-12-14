@@ -227,6 +227,15 @@ export const DurableSummaryRevision = Schema.Struct({
   previousRevisionId: Schema.NullOr(SummaryRevisionId),
   text: Schema.String.check(Schema.isMaxLength(DURABLE_SUMMARY_MAX_CHARS)),
   sources: Schema.Array(InformationSource),
+  // Optional so historical revisions remain readable. New writers persist the
+  // complete batch independently from the cited subset; candidate IDs are
+  // section identities, not event identities, so same-event sections remain
+  // distinguishable.
+  processedCandidateIds: Schema.optional(Schema.Array(RetentionCandidateId)),
+  citedCandidateIds: Schema.optional(Schema.Array(RetentionCandidateId)),
+  // Set on the current head when a forced rewrite consumed only part of the
+  // durable candidate queue. It is intentionally optional for old revisions.
+  continuationPending: Schema.optional(Schema.Boolean),
   processedThrough: InformationWatermark,
   generation: Schema.NullOr(
     Schema.Struct({

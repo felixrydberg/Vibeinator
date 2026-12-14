@@ -102,4 +102,46 @@ describe("summary rewrite", () => {
     );
     expect(result?.candidateIds).toEqual([candidate.candidateId, second.candidateId]);
   });
+
+  it("accepts an explicit all-redundant acknowledgement without fabricating evidence", () => {
+    const result = validateSummaryRewrite(
+      {
+        current: null,
+        candidates: [candidate],
+        processedThrough: candidate.sourceWatermark,
+      },
+      {
+        text: "",
+        processedCandidateIds: [candidate.candidateId],
+        citedCandidateIds: [],
+      },
+    );
+    expect(result).toEqual({
+      text: "",
+      sources: [],
+      candidateIds: [candidate.candidateId],
+      citedCandidateIds: [],
+    });
+    expect(
+      validateSummaryRewrite(
+        {
+          current: {
+            schemaVersion: 1,
+            revisionId: SummaryRevisionId.makeUnsafe("prior"),
+            scope: candidate.scope,
+            revision: 1,
+            previousRevisionId: null,
+            text: "Active summary",
+            sources: candidate.sources,
+            processedThrough: candidate.sourceWatermark,
+            generation: null,
+            createdAt: candidate.createdAt,
+          },
+          candidates: [candidate],
+          processedThrough: candidate.sourceWatermark,
+        },
+        { text: "", processedCandidateIds: [candidate.candidateId], citedCandidateIds: [] },
+      ),
+    ).toMatchObject({ text: "Active summary", sources: candidate.sources });
+  });
 });

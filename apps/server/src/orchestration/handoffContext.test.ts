@@ -45,7 +45,7 @@ describe("handoff context refresh gate", () => {
           (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
            command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json)
           VALUES (${eventId}, 'thread', 'thread', ${sequence}, 'thread.message-sent', '2026-01-01',
-            NULL, NULL, NULL, 'user', '{}', '{}')`;
+            NULL, NULL, NULL, 'user', ${JSON.stringify({ role: "assistant", streaming: false, text: eventId })}, '{}')`;
       yield* event("covered-event", 1);
       yield* event("uncovered-event", 2);
       const revisionId = "chat-summary-1";
@@ -59,7 +59,7 @@ describe("handoff context refresh gate", () => {
           previousRevisionId: null,
           text: "existing summary",
           sources: [],
-          processedThrough: { orchestrationSequence: 1, captureSequence: 0 },
+          processedThrough: { orchestrationSequence: 2, captureSequence: 0 },
           generation: null,
           createdAt: "2026-01-01T00:00:00.000Z",
         })})`;
@@ -76,6 +76,9 @@ describe("handoff context refresh gate", () => {
         (owner_kind, owner_id, source_key, source_thread_id, capture_id, event_id)
         VALUES ('candidate', 'pending-one', 'same-source', ${threadId}, NULL, 'covered-event'),
           ('candidate', 'pending-two', 'same-source', ${threadId}, NULL, 'covered-event')`;
+      yield* sql`INSERT INTO retention_jobs
+        (job_key, thread_id, reason, boundary_sequence, through_sequence)
+        VALUES ('unfinished-job', ${threadId}, 'objective-change', 2, 2)`;
       const load = yield* makeHandoffContextLoader;
       return yield* load({
         thread: {

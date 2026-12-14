@@ -81,6 +81,26 @@ export const makeHandoffContextLoader = Effect.gen(function* () {
       SELECT 'capture:' || capture_id AS source_id FROM native_captures
       WHERE project_id = ${thread.projectId} AND thread_id = ${thread.id}
         AND capture_sequence > ${through?.captureSequence ?? 0}
+      UNION
+      -- A classified section may carry its job's full watermark before the
+      -- job has reached its final section. Count the remaining source events
+      -- themselves, deduplicating them against pending candidate references.
+      SELECT 'event:' || event.event_id AS source_id
+      FROM retention_jobs AS job
+      JOIN orchestration_events AS event ON event.stream_id = job.thread_id
+      WHERE job.thread_id = ${thread.id} AND job.done = 0
+        AND ((job.reason <> 'coding-turn' AND event.sequence = job.boundary_sequence)
+          OR (job.reason = 'coding-turn' AND event.sequence >= job.source_sequence
+            AND event.sequence <= job.through_sequence AND (
+              (event.event_type = 'thread.message-sent' AND json_extract(event.payload_json, '$.streaming') = 0
+                AND json_extract(event.payload_json, '$.role') IN ('user', 'assistant') AND (
+                  json_extract(event.payload_json, '$.turnId') = job.turn_id OR (
+                    json_extract(event.payload_json, '$.role') = 'user'
+                    AND json_extract(event.payload_json, '$.turnId') IS NULL
+                    AND event.sequence < job.boundary_sequence)))
+              OR (event.event_type = 'thread.activity-appended'
+                AND json_extract(event.payload_json, '$.activity.kind') = 'tool.completed'
+                AND json_extract(event.payload_json, '$.activity.turnId') = job.turn_id))))
     )`;
               const messages = listPriorTranscriptMessages(thread, input.boundaryMessageId);
               const packet: PreparedHandoffPacket = yield* Effect.try({
