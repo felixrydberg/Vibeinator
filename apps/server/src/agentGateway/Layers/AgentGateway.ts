@@ -47,6 +47,7 @@ import { deriveProviderInstances, isProviderKind } from "@synara/shared/provider
 import { Effect, Layer, Option } from "effect";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
+import { WorkspaceFileSystem } from "../../workspace/Services/WorkspaceFileSystem.ts";
 import { GitManager } from "../../git/Services/GitManager.ts";
 import { ServerConfig } from "../../config.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
@@ -131,7 +132,10 @@ import { makeProjectAgentTools } from "../projectAgentTools.ts";
 import { isServerGroupsEnabled } from "../../projectAgent/groupsBetaGate.ts";
 import { makeThreadReadTools } from "../threadReadTools.ts";
 import { makeHistoryTools } from "../historyTools.ts";
+import { makeVibeFacadeTools } from "../vibeTools.ts";
 import { ProjectHistoryRepository } from "../../persistence/Services/ProjectHistory.ts";
+import { NativeArchiveRepository } from "../../persistence/Services/NativeArchive.ts";
+import { DecisionEngine } from "../../decisionEngine/Services/DecisionEngine.ts";
 import { makeThreadDiagnosticTools } from "../threadDiagnosticTools.ts";
 import { makeAgentGatewayKanbanTools } from "../kanbanTools.ts";
 import { makeAgentGatewayTodoTools } from "../todoTools.ts";
@@ -195,6 +199,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   const projectAgentService = yield* ProjectAgentService;
   const todoService = yield* TodoService;
   const git = yield* GitCore;
+  const workspaceFileSystem = yield* Effect.serviceOption(WorkspaceFileSystem);
   const gitManager = yield* GitManager;
   const providerDiscovery = yield* ProviderDiscoveryService;
   const providerHealth = yield* ProviderHealth;
@@ -206,6 +211,8 @@ export const makeAgentGateway = Effect.gen(function* () {
   const providerRuntimeEvents = yield* ProviderRuntimeEventRepository;
   const diagnostics = yield* ThreadDiagnosticsQuery;
   const serverConfig = yield* ServerConfig;
+  const decisionEngine = Option.getOrUndefined(yield* Effect.serviceOption(DecisionEngine));
+  const nativeArchive = Option.getOrUndefined(yield* Effect.serviceOption(NativeArchiveRepository));
   const summaryMaintenance = yield* Effect.serviceOption(SummaryRewriteMaintenance);
   const browserAutomationHost = Option.getOrElse(
     yield* Effect.serviceOption(BrowserAutomationHost),
@@ -1352,6 +1359,64 @@ export const makeAgentGateway = Effect.gen(function* () {
   const browserTools = makeAgentGatewayBrowserTools(browserAutomationHost, {
     resolveWorkspaceRoot,
   });
+  const routeVibeIntent = decisionEngine
+    ? ({
+        facade,
+        intent,
+        operations,
+      }: {
+        facade: string;
+        intent: string;
+        operations: ReadonlyArray<string>;
+      }) =>
+        decisionEngine
+          .decide(
+            { facade, intent },
+            {
+              operation: {
+                type: "choice",
+                instructions:
+                  "Choose exactly one allowlisted operation for this untrusted user intent. Never invent an operation or arguments.",
+                criteria: Object.fromEntries(operations.map((operation) => [operation, operation])),
+              },
+            },
+          )
+          .pipe(
+            Effect.map((result) =>
+              result.status === "decided" ? (result.answers.operation?.choice ?? null) : null,
+            ),
+          )
+    : undefined;
+  const captureVibeOutput = nativeArchive
+    ? (context: ToolContext, value: unknown) =>
+        Effect.gen(function* () {
+          const thread = yield* requireThreadShell(context.callerThreadId);
+          const text = JSON.stringify(value);
+          const descriptor = yield* nativeArchive.appendPayload({
+            projectId: thread.projectId,
+            threadId: ThreadId.makeUnsafe(context.callerThreadId),
+            payloadKey: `vibe-facade:${randomUUID()}`,
+            content: { encoding: "utf8-json", text },
+          });
+          return {
+            threadId: context.callerThreadId,
+            sourceKind: "payload" as const,
+            sourceId: descriptor.payloadId,
+            sourceVersion: descriptor.sha256,
+          };
+        })
+    : undefined;
+  const vibeTools = makeVibeFacadeTools({
+    git,
+    historyTools,
+    browserTools,
+    ...(Option.isSome(workspaceFileSystem)
+      ? { workspaceFileSystem: workspaceFileSystem.value }
+      : {}),
+    resolveWorkspaceRoot,
+    ...(routeVibeIntent ? { routeIntent: routeVibeIntent } : {}),
+    ...(captureVibeOutput ? { captureOutput: captureVibeOutput } : {}),
+  });
   const projectAgentTools = makeProjectAgentTools({
     projectAgent: projectAgentService,
   });
@@ -1845,6 +1910,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   const tools: ReadonlyArray<ToolEntry> = [
     ...readTools,
     ...historyTools,
+    ...vibeTools,
     ...diagnosticTools,
     createThreads,
     createThread,

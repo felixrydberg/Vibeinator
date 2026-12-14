@@ -256,6 +256,10 @@ const SYNARA_GATEWAY_TOOL_NAME_SET: ReadonlySet<string> = new Set<string>([
   ...SYNARA_GATEWAY_OWNED_TOOL_NAMES,
   ...SYNARA_COMPUTER_TOOL_NAMES,
   ...BROWSER_TOOL_NAMES,
+  "vibe.files",
+  "vibe.repo",
+  "vibe.history",
+  "vibe.browser",
 ]);
 
 const SYNARA_MCP_QUALIFIED_PREFIX = "mcp__synara__";

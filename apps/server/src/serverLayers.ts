@@ -288,6 +288,8 @@ export function makeServerRuntimeServicesLayer(
         ProjectHistoryRepositoryLive.pipe(Layer.provideMerge(NativeArchiveRepositoryLive)),
         ProjectionThreadMessageRepositoryLive,
         OrchestrationCommandReceiptRepositoryLive,
+        decisionEngineLayer,
+        NativeArchiveRepositoryLive,
         // The same instance the todo.* RPCs use, so a to-do an agent adds reaches open windows.
         todoServiceLayer,
       ),
@@ -307,7 +309,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
     Layer.provideMerge(ThreadDiagnosticsQueryLive),
     Layer.provideMerge(serverSettingsLayer),
-    Layer.provideMerge(providerHealthLayer),
+    Layer.provideMerge(Layer.mergeAll(providerHealthLayer, WorkspaceLayerLive)),
     Layer.provideMerge(BrowserAutomationHostLive),
     // The gateway exposes device_* tools only where a backend can exist, but it
     // resolves the service on every platform to make that decision.
