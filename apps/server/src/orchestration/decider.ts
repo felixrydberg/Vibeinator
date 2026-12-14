@@ -1544,6 +1544,36 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         },
       };
 
+      const handoffActivity: Omit<OrchestrationEvent, "sequence"> = {
+        ...withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        }),
+        type: "thread.activity-appended",
+        payload: {
+          threadId: command.threadId,
+          activity: {
+            id: EventId.makeUnsafe(`provider-handoff:${command.commandId}`),
+            tone: "info",
+            kind: "provider.handoff",
+            summary: `Handed off from ${sourceThread.modelSelection.provider} to ${command.modelSelection.provider}`,
+            payload: {
+              sourceProvider: sourceThread.modelSelection.provider,
+              sourceModel: sourceThread.modelSelection.model,
+              targetProvider: command.modelSelection.provider,
+              targetModel: command.modelSelection.model,
+              sourceModelSelection: JSON.parse(JSON.stringify(sourceThread.modelSelection)),
+              targetModelSelection: JSON.parse(JSON.stringify(command.modelSelection)),
+              handoffPacketExpected: true,
+            },
+            turnId: null,
+            createdAt: command.createdAt,
+          },
+        },
+      };
+
       // Imported messages keep their source-thread timestamps so the transcript still
       // reads chronologically. They are not activity in this thread: the retention
       // clock floors on the new thread's own createdAt/updatedAt (see
@@ -1572,7 +1602,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           },
         }));
 
-      return [createdEvent, ...importedMessageEvents];
+      return [createdEvent, ...importedMessageEvents, handoffActivity];
     }
 
     case "thread.fork.create": {

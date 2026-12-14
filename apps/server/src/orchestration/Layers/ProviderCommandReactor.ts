@@ -8386,6 +8386,7 @@ const make = Effect.gen(function* () {
       // composer's model trigger for both sides.
       sourceModelSelection: modelSelectionJson(input.sourceModelSelection),
       targetModelSelection: modelSelectionJson(input.targetModelSelection),
+      handoffPacketExpected: true,
     };
     if (startFailure === null) {
       threadSessionModelSelections.set(input.threadId, input.targetModelSelection);

@@ -26,7 +26,7 @@ export function useContextPanels(input: {
     const scopeKey = `${input.projectId}:${input.threadId}:${input.handoffActivityId ?? ""}`;
     setSnapshot(null);
     setError(null);
-    setPending(true);
+    setPending(Boolean(input.handoffActivityId));
     let requestUrl: string;
     try {
       requestUrl = resolveWsHttpUrl(
@@ -57,9 +57,12 @@ export function useContextPanels(input: {
             return;
           setSnapshot({ key: scopeKey, data: next });
           setError(null);
-          packetResolved = next.packet !== null;
-          setPending(Boolean(input.handoffActivityId) && next.packet === null);
-          if (next.packet !== null && refresh !== undefined) {
+          const hasPacketRequest = Boolean(input.handoffActivityId);
+          const packetStatus =
+            next.packetStatus ?? (next.packet !== null ? "available" : "unavailable");
+          packetResolved = hasPacketRequest && packetStatus !== "pending";
+          setPending(hasPacketRequest && packetStatus === "pending");
+          if (packetResolved && refresh !== undefined) {
             window.clearInterval(refresh);
             refresh = undefined;
           }

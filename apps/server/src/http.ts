@@ -8,6 +8,7 @@ import {
   AuthCreatePairingCredentialInput,
   AuthRevokeClientSessionInput,
   AuthRevokePairingLinkInput,
+  ContextPanelsResponse,
   ProjectId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -242,6 +243,17 @@ function localPreviewCorsHeaders(input: {
     "Access-Control-Allow-Origin": origin,
     Vary: "Origin",
   };
+}
+
+function contextPanelsCorsHeaders(input: {
+  readonly config: ServerConfigShape;
+  readonly request: HttpServerRequest.HttpServerRequest;
+  readonly url: URL;
+}): Record<string, string> {
+  const headers = localPreviewCorsHeaders(input);
+  return headers["Access-Control-Allow-Origin"]
+    ? { ...headers, "Access-Control-Allow-Credentials": "true" }
+    : headers;
 }
 
 export function makeEffectHttpRouteLayer(
@@ -642,28 +654,43 @@ export const authEffectRouteLayer = HttpRouter.add(
     });
 
     if (request.method === "GET" && url.pathname === "/api/auth/context-panels") {
-      if (!(config.authToken && isLegacyTokenAuthorized({ config, url }))) yield* ownerSession;
+      const corsHeaders = contextPanelsCorsHeaders({ config, request, url });
+      if (!(config.authToken && isLegacyTokenAuthorized({ config, url }))) {
+        const authorization = yield* ownerSession.pipe(
+          Effect.map(() => null),
+          Effect.catchTag("AuthError", (error) => Effect.succeed(error)),
+        );
+        if (authorization instanceof AuthError) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: authorization.message },
+            { status: authorization.status, headers: corsHeaders },
+          );
+        }
+      }
       const projectIdParam = url.searchParams.get("projectId")?.trim();
       const threadIdParam = url.searchParams.get("threadId")?.trim();
       const handoffActivityId = url.searchParams.get("handoffActivityId")?.trim();
       if (!projectIdParam || !threadIdParam) {
         return HttpServerResponse.jsonUnsafe(
           { error: "projectId and threadId are required" },
-          { status: 400 },
+          { status: 400, headers: corsHeaders },
         );
       }
       const projectId = ProjectId.makeUnsafe(projectIdParam);
       const threadId = ThreadId.makeUnsafe(threadIdParam);
       const snapshotQuery = yield* ProjectionSnapshotQuery;
-      const thread = yield* snapshotQuery.getThreadDetailById(threadId);
+      const thread = yield* snapshotQuery.getThreadShellById(threadId);
       if (Option.isNone(thread) || thread.value.projectId !== projectId) {
-        return HttpServerResponse.jsonUnsafe({ error: "Not Found" }, { status: 404 });
+        return HttpServerResponse.jsonUnsafe(
+          { error: "Not Found" },
+          { status: 404, headers: corsHeaders },
+        );
       }
       const summaries = Option.getOrUndefined(yield* Effect.serviceOption(SummaryStoreRepository));
       if (!summaries)
         return HttpServerResponse.jsonUnsafe(
           { error: "Context panels unavailable" },
-          { status: 503 },
+          { status: 503, headers: corsHeaders },
         );
       const [project, chat, projectRefresh, chatRefresh] = yield* Effect.all([
         summaries.get({ kind: "project", projectId }),
@@ -672,6 +699,7 @@ export const authEffectRouteLayer = HttpRouter.add(
         summaries.getRefreshState({ kind: "chat", projectId, threadId }),
       ]);
       const scope = { projectId, threadId };
+      let packetStatus: ContextPanelsResponse["packetStatus"] = "unavailable";
       const handoff =
         handoffActivityId && handoffActivityId.length > 0
           ? yield* Effect.serviceOption(HandoffStore).pipe(
@@ -684,11 +712,18 @@ export const authEffectRouteLayer = HttpRouter.add(
           : null;
       let packet = null;
       if (handoff) {
+        packetStatus = "available";
         const archive = Option.getOrUndefined(yield* Effect.serviceOption(NativeArchiveRepository));
         if (archive) {
           const bytes = yield* Stream.runCollect(
             archive.streamPayload({ ...scope, payloadId: handoff.packet.dispatchInput.payloadId }),
-          );
+          ).pipe(Effect.catch(() => Effect.succeed(null)));
+          if (bytes === null) {
+            return HttpServerResponse.jsonUnsafe(
+              { error: "Stored handoff input is unavailable" },
+              { status: 503, headers: corsHeaders },
+            );
+          }
           const byteValues = Buffer.concat(bytes.map((chunk) => Buffer.from(chunk)));
           let dispatchInput: typeof ProviderSendTurnInput.Type;
           try {
@@ -698,19 +733,33 @@ export const authEffectRouteLayer = HttpRouter.add(
           } catch {
             return HttpServerResponse.jsonUnsafe(
               { error: "Stored handoff input is invalid" },
-              { status: 503 },
+              { status: 503, headers: corsHeaders },
             );
           }
           packet = { packet: handoff.packet, prepared: handoff.prepared, dispatchInput };
+        } else {
+          packetStatus = "unavailable";
         }
+      } else if (handoffActivityId && handoffActivityId.length > 0) {
+        packetStatus = yield* Effect.serviceOption(HandoffStore).pipe(
+          Effect.flatMap((store) =>
+            Option.isSome(store)
+              ? store.value.getForActivityStatus(scope, handoffActivityId)
+              : Effect.succeed("unavailable" as const),
+          ),
+        );
       }
-      return HttpServerResponse.jsonUnsafe({
-        project,
-        chat,
-        projectRefresh,
-        chatRefresh,
-        packet,
-      });
+      return HttpServerResponse.jsonUnsafe(
+        {
+          project,
+          chat,
+          projectRefresh,
+          chatRefresh,
+          packet,
+          packetStatus,
+        },
+        { headers: corsHeaders },
+      );
     }
 
     if (request.method === "GET" && url.pathname === "/api/auth/pairing-links") {

@@ -135,10 +135,29 @@ describe("durable handoff dispatch", () => {
     );
   });
 
+  it("classifies a durable new-thread activity as pending, then unavailable after a superseding switch", async () => {
+    await run(
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        const activity = (id: string, sequence: number, kind = "provider.handoff") =>
+          sql`INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+            VALUES (${`status-${id}`}, 'thread', 'a', ${sequence}, 'thread.activity-appended', ${time}, ${`command-status-${id}`}, 'system', ${JSON.stringify({ activity: { id, kind, payload: { handoffPacketExpected: true } } })}, '{}')`;
+        yield* activity("status-pending", 2);
+        const store = yield* HandoffStore;
+        expect(yield* store.getForActivityStatus(scope, "status-pending")).toBe("pending");
+        yield* activity("status-next", 3);
+        expect(yield* store.getForActivityStatus(scope, "status-pending")).toBe("unavailable");
+        expect(yield* store.getForActivityStatus(scope, "missing")).toBe("unavailable");
+      }),
+    );
+  });
+
   it("attaches explicit delivery reconciliation to the latest dispatch attempt without rewriting earlier failed packets", async () => {
     await run(
       Effect.gen(function* () {
         yield* seed;
+        const sql = yield* SqlClient.SqlClient;
         const deliveries = yield* OrchestrationEventDeliveryRepository;
         const store = yield* HandoffStore;
         const key = {
@@ -176,6 +195,38 @@ describe("durable handoff dispatch", () => {
         expect(
           (yield* store.get(scope, last))?.outcomes.map((entry) => entry.outcome).toSorted(),
         ).toEqual(["accepted", "uncertain"]);
+
+        yield* sql`INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+          VALUES ('handoff-accepted', 'thread', 'a', 2, 'thread.activity-appended', ${time}, 'command-handoff-accepted', 'system', ${JSON.stringify({ activity: { id: "handoff-accepted", kind: "provider.handoff", payload: { handoffPacketExpected: true } } })}, '{}')`;
+        yield* sql`INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+          VALUES ('handoff-dispatch', 'thread', 'a', 3, 'thread.turn-start-requested', ${time}, 'command-handoff-dispatch', 'system', '{}', '{}')`;
+        const acceptedPacket = yield* prepare("generation-3", 3);
+        yield* store.recordFailure(acceptedPacket);
+        const acceptedKey = { ...key, eventSequence: 3 };
+        yield* deliveries.claim({
+          ...acceptedKey,
+          claimOwner: "worker-accepted",
+          claimedAt: time,
+          claimExpiresAt: "2026-11-08T12:01:00.000Z",
+        });
+        yield* deliveries.markTerminalFailure({
+          ...acceptedKey,
+          expectedClaimOwner: "worker-accepted",
+          state: "uncertain",
+          error: "lost acknowledgement",
+          updatedAt: time,
+        });
+        yield* deliveries.reconcile({
+          ...acceptedKey,
+          reconciliationId: "reconciliation-accepted-only",
+          expectedState: "uncertain",
+          outcome: "accepted",
+          reconciledBy: "operator",
+          reconciledAt: time,
+        });
+        expect((yield* store.getForActivity(scope, "handoff-accepted"))?.packet.packetId).toBe(
+          acceptedPacket,
+        );
       }),
     );
   });

@@ -53,6 +53,11 @@ export interface HandoffStoreShape {
     scope: ArchiveScope,
     activityId: string,
   ) => Effect.Effect<StoredHandoffPacket | null, NativeArchiveRepositoryError>;
+  /** Classify a handoff activity when no accepted packet is available yet. */
+  readonly getForActivityStatus: (
+    scope: ArchiveScope,
+    activityId: string,
+  ) => Effect.Effect<"pending" | "unavailable", NativeArchiveRepositoryError>;
   readonly prepareStart: (input: {
     readonly threadId: ThreadId;
     readonly eventSequence: number;
