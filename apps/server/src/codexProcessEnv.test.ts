@@ -413,7 +413,12 @@ describe("buildCodexProcessEnv", () => {
   });
 
   it("pins app-server continuation and credential-store config at CLI precedence", async () => {
-    const codexHome = mkdtempSync(path.join(os.tmpdir(), 'synara-codex-home-"quoted"-'));
+    const codexHome = mkdtempSync(
+      path.join(
+        os.tmpdir(),
+        process.platform === "win32" ? "synara-codex-home-quoted-" : 'synara-codex-home-"quoted"-',
+      ),
+    );
     const runtimeHome = mkdtempSync(path.join(os.tmpdir(), "synara-runtime-home-"));
     writeFileSync(path.join(codexHome, "config.toml"), "", "utf8");
 
@@ -1107,7 +1112,8 @@ describe("buildCodexProcessEnv account overlays", () => {
 
   it("fails when shadow-home auth cannot be linked into the account overlay", async () => {
     const fixture = makeAccountFixture();
-    writeFileSync(path.join(fixture.shadowHomePath, "auth.json"), '{"account":"work"}', "utf8");
+    const shadowAuthPath = path.join(fixture.shadowHomePath, "auth.json");
+    writeFileSync(shadowAuthPath, '{"account":"work"}', "utf8");
     const firstEnv = await buildCodexProcessEnv({
       env: fixture.env,
       homePath: fixture.homePath,
@@ -1121,6 +1127,42 @@ describe("buildCodexProcessEnv account overlays", () => {
       throw new Error("Expected Codex overlay home path.");
     }
     unlinkSync(path.join(overlayHomePath, "auth.json"));
+    if (process.platform === "win32") {
+      const symlink = vi.fn(async () => {
+        throw Object.assign(new Error("EACCES: link denied"), { code: "EACCES" });
+      });
+      const copyFile = vi.fn(async () => {
+        throw Object.assign(new Error("EACCES: copy denied"), { code: "EACCES" });
+      });
+      const failLinker = {
+        symlink,
+        copyFile,
+      } as unknown as CodexOverlayEntryLinker;
+      try {
+        await expect(
+          buildCodexProcessEnv({
+            env: fixture.env,
+            homePath: fixture.homePath,
+            shadowHomePath: fixture.shadowHomePath,
+            accountId: "work",
+            platform: "win32",
+            overlayEntryLinker: failLinker,
+          }),
+        ).rejects.toThrow("EACCES: copy denied");
+        expect(symlink).toHaveBeenCalledWith(
+          shadowAuthPath,
+          path.join(overlayHomePath, "auth.json"),
+          "file",
+        );
+        expect(copyFile).toHaveBeenCalledWith(
+          shadowAuthPath,
+          path.join(overlayHomePath, "auth.json"),
+        );
+      } finally {
+        rmSync(fixture.root, { recursive: true, force: true });
+      }
+      return;
+    }
     chmodSync(overlayHomePath, 0o500);
     try {
       await expect(

@@ -361,7 +361,7 @@ describe("createCachedLoginShellEnvironmentReader", () => {
 describe("loginShellEnvironmentCachePath", () => {
   it("anchors the cache in the Synara home both processes resolve", () => {
     expect(loginShellEnvironmentCachePath({ env: { VIBEINATOR_HOME: "/tmp/synara-home" } })).toBe(
-      Path.join("/tmp/synara-home", "cache", "login-shell-environment.json"),
+      Path.resolve("/tmp/synara-home", "cache", "login-shell-environment.json"),
     );
     expect(loginShellEnvironmentCachePath({ env: {}, homeDirectory: "/users/test" })).toBe(
       Path.join("/users/test", ".vibeinator", "cache", "login-shell-environment.json"),
