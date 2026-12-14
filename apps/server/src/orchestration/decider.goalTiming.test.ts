@@ -14,7 +14,7 @@ import {
   type OrchestrationReadModel,
 } from "@synara/contracts";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { decideOrchestrationCommand } from "./decider.ts";
 import { createEmptyReadModel, projectEvent } from "./projector.ts";
@@ -236,62 +236,71 @@ describe("decider thread goal timing", () => {
   });
 
   it("rejects same-text replacement completion with a stale goal generation", async () => {
-    const now = new Date().toISOString();
-    let readModel = await createThreadReadModel(now);
-    const first = await decideGoalUpdate(readModel, {
-      commandId: "cmd-goal-first",
-      goal: "Objective",
-    });
-    readModel = await applyEvent(readModel, first, 3);
-    const startedAt = readModel.threads[0]!.goalStartedAt!;
-    const cleared = await decideGoalUpdate(readModel, {
-      commandId: "cmd-goal-replacement-clear",
-      goal: "",
-    });
-    readModel = await applyEvent(readModel, cleared, 4);
-    const replacement = await decideGoalUpdate(readModel, {
-      commandId: "cmd-goal-replacement",
-      goal: "Objective",
-    });
-    readModel = await applyEvent(readModel, replacement, 5);
-    const stale = await Effect.runPromise(
-      Effect.flip(
-        decideOrchestrationCommand({
-          command: {
-            type: "thread.meta.update",
-            commandId: CommandId.makeUnsafe("cmd-goal-stale-achieve"),
-            threadId: THREAD_ID,
-            goalAchieved: true,
-            expectedGoalStartedAt: "2020-01-01T00:00:00.000Z",
-          },
-          readModel,
-        }),
-      ),
-    );
-    expect(stale._tag).toBe("OrchestrationCommandInvariantError");
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const now = new Date().toISOString();
+      let readModel = await createThreadReadModel(now);
+      const first = await decideGoalUpdate(readModel, {
+        commandId: "cmd-goal-first",
+        goal: "Objective",
+      });
+      readModel = await applyEvent(readModel, first, 3);
+      const startedAt = readModel.threads[0]!.goalStartedAt!;
+      const cleared = await decideGoalUpdate(readModel, {
+        commandId: "cmd-goal-replacement-clear",
+        goal: "",
+      });
+      readModel = await applyEvent(readModel, cleared, 4);
+      // Keep the replacement generation distinct from the original captured
+      // timestamp so the stale-generation assertion is deterministic.
+      vi.setSystemTime(new Date("2026-01-01T00:00:01.000Z"));
+      const replacement = await decideGoalUpdate(readModel, {
+        commandId: "cmd-goal-replacement",
+        goal: "Objective",
+      });
+      readModel = await applyEvent(readModel, replacement, 5);
+      const stale = await Effect.runPromise(
+        Effect.flip(
+          decideOrchestrationCommand({
+            command: {
+              type: "thread.meta.update",
+              commandId: CommandId.makeUnsafe("cmd-goal-stale-achieve"),
+              threadId: THREAD_ID,
+              goalAchieved: true,
+              expectedGoalStartedAt: startedAt,
+            },
+            readModel,
+          }),
+        ),
+      );
+      expect(stale._tag).toBe("OrchestrationCommandInvariantError");
 
-    const textStale = await Effect.runPromise(
-      Effect.flip(
-        decideOrchestrationCommand({
-          command: {
-            type: "thread.meta.update",
-            commandId: CommandId.makeUnsafe("cmd-goal-text-stale-achieve"),
-            threadId: THREAD_ID,
-            goalAchieved: true,
-            expectedGoalStartedAt: readModel.threads[0]!.goalStartedAt,
-            expectedGoal: "A different objective",
-          },
-          readModel,
-        }),
-      ),
-    );
-    expect(textStale._tag).toBe("OrchestrationCommandInvariantError");
+      const textStale = await Effect.runPromise(
+        Effect.flip(
+          decideOrchestrationCommand({
+            command: {
+              type: "thread.meta.update",
+              commandId: CommandId.makeUnsafe("cmd-goal-text-stale-achieve"),
+              threadId: THREAD_ID,
+              goalAchieved: true,
+              expectedGoalStartedAt: readModel.threads[0]!.goalStartedAt,
+              expectedGoal: "A different objective",
+            },
+            readModel,
+          }),
+        ),
+      );
+      expect(textStale._tag).toBe("OrchestrationCommandInvariantError");
 
-    const current = await decideGoalUpdate(readModel, {
-      commandId: "cmd-goal-current-achieve",
-      goalAchieved: true,
-    });
-    expect(current.type).toBe("thread.meta-updated");
+      const current = await decideGoalUpdate(readModel, {
+        commandId: "cmd-goal-current-achieve",
+        goalAchieved: true,
+      });
+      expect(current.type).toBe("thread.meta-updated");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("pauses once and rebases goalStartedAt on resume so paused time never counts", async () => {

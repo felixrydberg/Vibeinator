@@ -92,6 +92,32 @@ const seedTurns = (count: number) =>
 
 const seedFiveTurns = seedTurns(5);
 
+const seedLargeTwoTurnHistory = Effect.gen(function* () {
+  yield* seedTurns(1);
+  yield* append("large-message", "thread.message-sent", {
+    threadId: "chat",
+    messageId: "large-message",
+    role: "assistant",
+    text: "Durable architecture fact ".repeat(16_000),
+    turnId: "turn-large",
+    streaming: false,
+    createdAt: time,
+    updatedAt: time,
+  });
+  yield* append("large-terminal", "thread.activity-appended", {
+    threadId: "chat",
+    activity: {
+      id: "large-terminal",
+      kind: "turn.completed",
+      summary: "Terminal",
+      tone: "info",
+      turnId: "turn-large",
+      payload: { state: "completed" },
+      createdAt: time,
+    },
+  });
+});
+
 describe("summary rewrite maintenance", () => {
   it("reports fallback after a partial forced refresh and leaves the next batch pending", async () => {
     const program = Effect.gen(function* () {
@@ -117,7 +143,20 @@ describe("summary rewrite maintenance", () => {
           cursor: number;
         }>`SELECT completed_turn_cursor AS cursor FROM summary_rewrite_maintenance WHERE scope_key = (SELECT scope_key FROM summary_scopes WHERE thread_id = 'chat')`)[0]!
           .cursor,
-      ).toBe(0);
+      ).toBe(210);
+      expect(
+        (yield* sql<{
+          lastError: string | null;
+        }>`SELECT last_error AS lastError FROM summary_rewrite_maintenance WHERE scope_key = (SELECT scope_key FROM summary_scopes WHERE thread_id = 'chat')`)[0]!
+          .lastError,
+      ).toBeNull();
+      expect(
+        (yield* sql<{
+          continuation: number;
+        }>`SELECT json_extract(record_json, '$.continuationPending') AS continuation
+          FROM summary_revisions AS revision JOIN summary_scopes AS scope ON scope.head_revision_id = revision.revision_id
+          WHERE scope.thread_id = 'chat'`)[0]!.continuation,
+      ).toBe(1);
     }).pipe(
       Effect.provide(SummaryRewriteMaintenanceLive),
       Effect.provide(RetentionClassificationLive),
@@ -521,6 +560,42 @@ describe("summary rewrite maintenance", () => {
     await Effect.runPromise(program);
   });
 
+  it("defers a forced refresh while retention classification is unfinished", async () => {
+    const rewrite = {
+      rewrite: (input: SummaryRewriteRequest) =>
+        Effect.succeed({
+          text: "Unexpected rewrite",
+          sources: input.candidates.flatMap((candidate) => candidate.sources),
+          candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+        }),
+    } satisfies SummaryRewriteShape;
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      yield* (yield* RetentionClassification).drain;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE retention_jobs SET done = 0`;
+      const result = yield* (yield* SummaryRewriteMaintenance).refresh({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      expect(result).toBe("fallback");
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(0);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+
   it("returns fallback and preserves pending state when forced refresh fails", async () => {
     const rewrite = {
       rewrite: () =>
@@ -537,6 +612,12 @@ describe("summary rewrite maintenance", () => {
         threadId: ThreadId.makeUnsafe("chat"),
       });
       expect(result).toBe("fallback");
+      const deferred = yield* (yield* SummaryRewriteMaintenance).refresh({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      expect(deferred).toBe("fallback");
       const sql = yield* SqlClient.SqlClient;
       expect(
         (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
@@ -558,4 +639,60 @@ describe("summary rewrite maintenance", () => {
     );
     await Effect.runPromise(program);
   });
+
+  it("continues a forced partial below cadence after fewer than five turns", async () => {
+    const rewrite = {
+      rewrite: (input: SummaryRewriteRequest) =>
+        Effect.succeed({
+          text: "Batch summary",
+          sources: input.candidates
+            .flatMap((candidate) => candidate.sources)
+            .filter(
+              (source, index, sources) =>
+                sources.findIndex((other) => JSON.stringify(other) === JSON.stringify(source)) ===
+                index,
+            ),
+          candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+        }),
+    } satisfies SummaryRewriteShape;
+    const program = Effect.gen(function* () {
+      yield* seedLargeTwoTurnHistory;
+      yield* (yield* RetentionClassification).drain;
+      const result = yield* (yield* SummaryRewriteMaintenance).refresh({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      expect(result).toBe("fallback");
+      const sql = yield* SqlClient.SqlClient;
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_candidates AS candidate
+          JOIN summary_scopes AS scope ON scope.scope_key = candidate.scope_key
+          WHERE scope.thread_id = 'chat' AND candidate.state = 'pending'`)[0]!.count,
+      ).toBeGreaterThan(0);
+      expect(
+        (yield* sql<{
+          continuation: number;
+        }>`SELECT json_extract(record_json, '$.continuationPending') AS continuation
+          FROM summary_revisions AS revision JOIN summary_scopes AS scope ON scope.head_revision_id = revision.revision_id
+          WHERE scope.thread_id = 'chat'`)[0]!.continuation,
+      ).toBe(1);
+      yield* (yield* SummaryRewriteMaintenance).drain;
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_candidates AS candidate
+          JOIN summary_scopes AS scope ON scope.scope_key = candidate.scope_key
+          WHERE scope.thread_id = 'chat' AND candidate.state = 'pending'`)[0]!.count,
+      ).toBe(0);
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  }, 30_000);
 });

@@ -233,6 +233,9 @@ export const DurableSummaryRevision = Schema.Struct({
   // distinguishable.
   processedCandidateIds: Schema.optional(Schema.Array(RetentionCandidateId)),
   citedCandidateIds: Schema.optional(Schema.Array(RetentionCandidateId)),
+  // Set on the current head when a forced rewrite consumed only part of the
+  // durable candidate queue. It is intentionally optional for old revisions.
+  continuationPending: Schema.optional(Schema.Boolean),
   processedThrough: InformationWatermark,
   generation: Schema.NullOr(
     Schema.Struct({
