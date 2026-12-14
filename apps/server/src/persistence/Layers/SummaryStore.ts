@@ -273,7 +273,17 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
           const rows = yield* sql<{
             json: string;
           }>`SELECT record_json AS json FROM summary_candidates
-      WHERE scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending' ORDER BY candidate_id LIMIT ${limit}`;
+      WHERE scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending'
+      ORDER BY CASE WHEN (SELECT MIN(events.sequence) FROM retention_sections AS sections
+          JOIN summary_source_refs AS refs ON refs.owner_kind = 'candidate' AND refs.owner_id = summary_candidates.candidate_id
+          JOIN orchestration_events AS events ON events.event_id = refs.event_id
+          WHERE sections.candidate_id = summary_candidates.candidate_id) IS NULL THEN 1 ELSE 0 END,
+        (SELECT MIN(events.sequence) FROM retention_sections AS sections
+          JOIN summary_source_refs AS refs ON refs.owner_kind = 'candidate' AND refs.owner_id = summary_candidates.candidate_id
+          JOIN orchestration_events AS events ON events.event_id = refs.event_id
+          WHERE sections.candidate_id = summary_candidates.candidate_id),
+        (SELECT MIN(start_offset) FROM retention_sections AS sections WHERE sections.candidate_id = summary_candidates.candidate_id),
+        candidate_id LIMIT ${limit}`;
           return yield* Effect.forEach(rows, (row) => parse(DurableRetentionCandidate, row.json));
         }),
       ),
@@ -299,7 +309,13 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
           const refs = yield* validateSources(input.scope, input.sources, input.processedThrough);
           if (new Set(input.candidateIds).size !== input.candidateIds.length)
             return yield* Effect.fail(failure("invalid-input"));
-          const cited = new Set(input.sources.map(sourceKey));
+          const citedCandidateIds = input.citedCandidateIds ?? input.candidateIds;
+          if (
+            new Set(citedCandidateIds).size !== citedCandidateIds.length ||
+            citedCandidateIds.some((id) => !input.candidateIds.includes(id))
+          )
+            return yield* Effect.fail(failure("invalid-input"));
+          const cited = new Set(citedCandidateIds);
           for (const id of input.candidateIds) {
             const rows = yield* sql<{
               json: string;
@@ -307,9 +323,14 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
         WHERE candidate_id = ${id} AND scope_key = ${state.key} AND epoch = ${state.epoch} AND state = 'pending'`;
             if (!rows[0]) return yield* Effect.fail(failure("conflict"));
             const candidate = yield* parse(DurableRetentionCandidate, rows[0].json);
+            if (!covers(input.processedThrough, candidate.sourceWatermark))
+              return yield* Effect.fail(failure("source-unavailable"));
             if (
-              !covers(input.processedThrough, candidate.sourceWatermark) ||
-              candidate.sources.some((source) => !cited.has(sourceKey(source)))
+              cited.has(id) &&
+              candidate.sources.some(
+                (source) =>
+                  !input.sources.some((retained) => sourceKey(retained) === sourceKey(source)),
+              )
             )
               return yield* Effect.fail(failure("source-unavailable"));
           }
@@ -321,6 +342,8 @@ export const makeSummaryStoreRepository = Effect.gen(function* () {
             previousRevisionId: state.headId,
             text: input.text,
             sources: input.sources,
+            processedCandidateIds: input.candidateIds,
+            citedCandidateIds,
             processedThrough: input.processedThrough,
             generation: input.generation,
             createdAt: new Date().toISOString(),

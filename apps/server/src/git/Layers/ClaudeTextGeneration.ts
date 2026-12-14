@@ -25,6 +25,7 @@ import {
   buildPrContentPrompt,
   buildProjectDigestPrompt,
   buildThreadRecapPrompt,
+  buildSummaryRewritePrompt,
   buildThreadTitlePrompt,
   sanitizeCommitSubject,
   sanitizeDiffSummary,
@@ -448,6 +449,7 @@ const makeClaudeTextGeneration = Effect.gen(function* () {
       "generateThreadRecap",
       input.modelSelection,
     );
+
     const { prompt, outputSchemaJson } = buildThreadRecapPrompt({
       ...(input.previousRecap ? { previousRecap: input.previousRecap } : {}),
       newMaterial: input.newMaterial,
@@ -464,6 +466,27 @@ const makeClaudeTextGeneration = Effect.gen(function* () {
     return {
       recap: sanitizeThreadRecap(generated.recap, input.previousRecap),
     } satisfies ThreadRecapGenerationResult;
+  });
+
+  const rewriteSummary: NonNullable<TextGenerationShape["rewriteSummary"]> = Effect.fn(
+    "ClaudeTextGeneration.rewriteSummary",
+  )(function* (input) {
+    const modelSelection = yield* requireClaudeModelSelection(
+      "rewriteSummary",
+      input.modelSelection,
+    );
+    const { prompt, outputSchemaJson } = buildSummaryRewritePrompt({
+      ...(input.previousSummary ? { previousSummary: input.previousSummary } : {}),
+      sections: input.sections,
+    });
+    return yield* runClaudeJson({
+      operation: "rewriteSummary",
+      cwd: input.cwd,
+      prompt,
+      outputSchemaJson,
+      modelSelection,
+      ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+    });
   });
 
   const generateProjectDigest: TextGenerationShape["generateProjectDigest"] = Effect.fn(
@@ -535,6 +558,7 @@ const makeClaudeTextGeneration = Effect.gen(function* () {
     generateBranchName,
     generateThreadTitle,
     generateThreadRecap,
+    rewriteSummary,
     generateProjectDigest,
     generateAutomationIntent,
     evaluateAutomationCompletion,

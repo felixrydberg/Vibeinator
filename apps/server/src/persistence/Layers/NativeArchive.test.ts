@@ -548,6 +548,7 @@ describe("native archive", () => {
           [145, "DurableSummaryRevisions"],
           [146, "DurableHandoffDispatch"],
           [147, "RetentionClassification"],
+          [148, "SummaryRewriteMaintenance"],
         ]);
         expect(yield* sql`SELECT * FROM native_recording_sessions`).toEqual(recording);
         expect(yield* sql`SELECT * FROM durable_archive_backfill ORDER BY source_kind`).toEqual(

@@ -23,6 +23,13 @@ export function hasDedicatedTextGenerationProvider(
   return provider !== undefined && GIT_TEXT_GENERATION_PROVIDER_SET.has(provider);
 }
 
+/** Providers whose dedicated driver can run a tools-off recap request. */
+export function hasToolsOffTextGenerationProvider(
+  provider: ProviderKind | undefined,
+): provider is "codex" | "claudeAgent" {
+  return provider === "codex" || provider === "claudeAgent";
+}
+
 export function resolveTextGenerationInputForSelection(
   modelSelection: ModelSelection | undefined,
   providerOptions: ProviderStartOptions | undefined,

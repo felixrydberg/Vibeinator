@@ -250,6 +250,17 @@ const makeProviderTextGeneration = Effect.gen(function* () {
       dispatch("generateThreadRecap", input, (service, routedInput) =>
         service.generateThreadRecap(routedInput),
       ),
+    rewriteSummary: (input) =>
+      dispatch("rewriteSummary", input, (service, routedInput) =>
+        service.rewriteSummary
+          ? service.rewriteSummary(routedInput)
+          : Effect.fail(
+              new TextGenerationError({
+                operation: "rewriteSummary",
+                detail: "Provider does not support summary rewrite.",
+              }),
+            ),
+      ),
     generateProjectDigest: (input) =>
       dispatch("generateProjectDigest", input, (service, routedInput) =>
         service.generateProjectDigest(routedInput),

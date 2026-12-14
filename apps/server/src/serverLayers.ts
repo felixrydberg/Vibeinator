@@ -8,6 +8,8 @@ import { ProjectHistoryRepositoryLive } from "./persistence/Layers/ProjectHistor
 import { SummaryStoreRepositoryLive } from "./persistence/Layers/SummaryStore";
 import { DecisionEngineLive } from "./decisionEngine/Layers/DecisionEngine.ts";
 import { RetentionClassificationLive } from "./retention/Layers/RetentionClassification.ts";
+import { SummaryRewriteLive } from "./retention/Layers/SummaryRewrite.ts";
+import { SummaryRewriteMaintenanceLive } from "./retention/Layers/SummaryRewriteMaintenance.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Layer } from "effect";
 
@@ -114,6 +116,12 @@ export function makeServerRuntimeServicesLayer(
   const retentionClassificationLayer = RetentionClassificationLive.pipe(
     Layer.provide(decisionEngineLayer),
     Layer.provide(SummaryStoreRepositoryLive),
+  );
+  const summaryRewriteLayer = SummaryRewriteLive.pipe(Layer.provide(TextGenerationLayerLive));
+  const summaryRewriteMaintenanceLayer = SummaryRewriteMaintenanceLive.pipe(
+    Layer.provideMerge(summaryRewriteLayer),
+    Layer.provideMerge(SummaryStoreRepositoryLive),
+    Layer.provideMerge(serverSettingsLayer),
   );
   const providerHealthLayer = ProviderHealthLive.pipe(Layer.provideMerge(serverSettingsLayer));
   const checkpointStoreLayer = CheckpointStoreLive.pipe(Layer.provide(GitCoreLive));
@@ -325,6 +333,8 @@ export function makeServerRuntimeServicesLayer(
 
   return Layer.mergeAll(
     decisionEngineLayer,
+    summaryRewriteLayer,
+    summaryRewriteMaintenanceLayer,
     SummaryStoreRepositoryLive,
     NativeArchiveRepositoryLive,
     agentGatewayCredentialsLayer,

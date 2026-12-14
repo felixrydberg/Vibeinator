@@ -31,12 +31,17 @@ export const CommitSummaryInput = Schema.Struct({
   sources: Schema.Array(InformationSource).check(Schema.isMaxLength(1000)),
   processedThrough: InformationWatermark,
   candidateIds: Schema.Array(RetentionCandidateId).check(Schema.isMaxLength(100)),
+  citedCandidateIds: Schema.optional(
+    Schema.Array(RetentionCandidateId).check(Schema.isMaxLength(100)),
+  ),
   generation: DurableSummaryRevision.fields.generation,
 }).check(
   Schema.makeFilter(
     (value) =>
       (value.text.length === 0 || value.sources.length > 0) &&
-      (value.candidateIds.length === 0 || value.text.length > 0),
+      (value.candidateIds.length === 0 ||
+        value.text.length > 0 ||
+        value.citedCandidateIds?.length === 0),
   ),
 );
 export type CommitSummaryInput = typeof CommitSummaryInput.Type;
