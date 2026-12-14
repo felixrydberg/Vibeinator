@@ -247,6 +247,35 @@ const make = Effect.gen(function* () {
             fresh[0].claimedAt !== work.claimToken
           )
             return false;
+          // Classification can publish a first candidate after the claim
+          // snapshot. Recheck the unfinished-job fence and completed-turn
+          // watermark inside the commit transaction before consuming any
+          // candidate carrying a full job watermark.
+          const retentionState = yield* sql<{
+            unfinished: number;
+            latestCompletedBoundary: number;
+          }>`SELECT
+            EXISTS (SELECT 1 FROM retention_jobs AS unfinished
+              JOIN projection_threads AS unfinished_thread ON unfinished_thread.thread_id = unfinished.thread_id
+              WHERE unfinished.done = 0 AND unfinished_thread.project_id = ${work.projectId}
+                AND (${work.threadId === null ? 1 : 0} = 1 OR unfinished.thread_id = ${work.threadId})
+                AND (unfinished.workspace_root IS NULL OR unfinished.workspace_root = ${work.root})) AS unfinished,
+            COALESCE((SELECT MAX(turns.boundary_sequence) FROM retention_jobs AS turns
+              JOIN projection_threads AS turn_thread ON turn_thread.thread_id = turns.thread_id
+              WHERE turns.reason = 'coding-turn' AND turns.done = 1
+                AND turn_thread.project_id = ${work.projectId}
+                AND (${work.threadId === null ? 1 : 0} = 1 OR turns.thread_id = ${work.threadId})
+                AND ((${work.threadId === null ? 1 : 0} = 1 AND turns.project_epoch = ${work.epoch})
+                  OR (${work.threadId === null ? 1 : 0} = 0 AND turns.chat_epoch = ${work.epoch}))
+                AND turns.workspace_root = ${work.root}), 0) AS "latestCompletedBoundary"`;
+          if (
+            retentionState[0]?.unfinished === 1 ||
+            (retentionState[0]?.latestCompletedBoundary ?? 0) > work.through
+          ) {
+            yield* sql`UPDATE summary_rewrite_maintenance SET claimed_at = NULL,
+              retry_after = NULL WHERE scope_key = ${work.key} AND claimed_at = ${work.claimToken}`;
+            return "deferred" as const;
+          }
           yield* store.commit({
             scope,
             expectedEpoch: work.epoch,
@@ -282,9 +311,11 @@ const make = Effect.gen(function* () {
       claimedWork = null;
       return didCommit === false
         ? ("skipped" as const)
-        : didCommit.partial
-          ? ("partial" as const)
-          : ("committed" as const);
+        : didCommit === "deferred"
+          ? ("deferred" as const)
+          : didCommit.partial
+            ? ("partial" as const)
+            : ("committed" as const);
     }).pipe(
       Effect.onInterrupt(() => {
         const work = claimedWork;

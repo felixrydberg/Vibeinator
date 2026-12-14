@@ -97,7 +97,13 @@ export const makeHandoffContextLoader = Effect.gen(function* () {
                   json_extract(event.payload_json, '$.turnId') = job.turn_id OR (
                     json_extract(event.payload_json, '$.role') = 'user'
                     AND json_extract(event.payload_json, '$.turnId') IS NULL
-                    AND event.sequence < job.boundary_sequence)))
+                    AND event.sequence < job.boundary_sequence
+                    AND event.sequence > COALESCE((SELECT MAX(previous.sequence)
+                      FROM orchestration_events AS previous
+                      WHERE previous.stream_id = job.thread_id
+                        AND previous.sequence < job.boundary_sequence
+                        AND previous.event_type = 'thread.activity-appended'
+                        AND json_extract(previous.payload_json, '$.activity.kind') = 'turn.completed'), 0))))
               OR (event.event_type = 'thread.activity-appended'
                 AND json_extract(event.payload_json, '$.activity.kind') = 'tool.completed'
                 AND json_extract(event.payload_json, '$.activity.turnId') = job.turn_id))))

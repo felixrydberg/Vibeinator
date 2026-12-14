@@ -596,6 +596,59 @@ describe("summary rewrite maintenance", () => {
     await Effect.runPromise(program);
   });
 
+  it("revalidates retention jobs after generation before consuming a batch", async () => {
+    let generated = false;
+    let publishUnfinishedJob: () => Effect.Effect<void> = () => Effect.void;
+    const rewrite = {
+      rewrite: (input: SummaryRewriteRequest) =>
+        Effect.gen(function* () {
+          generated = true;
+          yield* publishUnfinishedJob();
+          return {
+            text: "Deferred summary",
+            sources: input.candidates.flatMap((candidate) => candidate.sources),
+            candidateIds: input.candidates.map((candidate) => candidate.candidateId),
+          };
+        }),
+    } satisfies SummaryRewriteShape;
+    const program = Effect.gen(function* () {
+      yield* seedFiveTurns;
+      yield* (yield* RetentionClassification).drain;
+      const sql = yield* SqlClient.SqlClient;
+      publishUnfinishedJob = () =>
+        sql`UPDATE retention_jobs SET done = 0
+          WHERE job_key = (SELECT job_key FROM retention_jobs ORDER BY boundary_sequence LIMIT 1)`.pipe(
+          Effect.orDie,
+          Effect.asVoid,
+        );
+      const result = yield* (yield* SummaryRewriteMaintenance).refresh({
+        kind: "chat",
+        projectId: ProjectId.makeUnsafe("project"),
+        threadId: ThreadId.makeUnsafe("chat"),
+      });
+      expect(generated).toBe(true);
+      expect(result).toBe("fallback");
+      expect(
+        (yield* sql<{ count: number }>`SELECT COUNT(*) AS count FROM summary_revisions`)[0]!.count,
+      ).toBe(0);
+      expect(
+        (yield* sql<{
+          claimedAt: string | null;
+        }>`SELECT claimed_at AS claimedAt FROM summary_rewrite_maintenance`)[0]!.claimedAt,
+      ).toBeNull();
+    }).pipe(
+      Effect.provide(SummaryRewriteMaintenanceLive),
+      Effect.provide(RetentionClassificationLive),
+      Effect.provide(SummaryStoreRepositoryLive),
+      Effect.provide(OrchestrationEventStoreLive),
+      Effect.provide(Layer.succeed(SummaryRewrite, rewrite)),
+      Effect.provide(Layer.succeed(DecisionEngine, { decide: () => Effect.succeed(fallback) })),
+      Effect.provide(ServerSettingsService.layerTest()),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+    await Effect.runPromise(program);
+  });
+
   it("returns fallback and preserves pending state when forced refresh fails", async () => {
     const rewrite = {
       rewrite: () =>
