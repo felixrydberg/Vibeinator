@@ -1589,6 +1589,101 @@ describe("ProviderCommandReactor", () => {
       return previousTurnId;
     }
 
+    it("does not consume recovery for a same-project queue held by another chat", async () => {
+      vi.spyOn(providerUsageRecovery, "providerUsageRecoveryBindingKey").mockImplementation(() =>
+        Effect.succeed(bindingKey),
+      );
+      const harness = await createHarness({
+        ingestRuntimeEvents: true,
+        serverSettings: { autoResumeAfterUsageLimits: true },
+      });
+      const queuedThreadId = ThreadId.makeUnsafe("project-queued-cache-held");
+      const now = new Date().toISOString();
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.makeUnsafe("project-queued-cache-held-create"),
+          threadId: queuedThreadId,
+          projectId: asProjectId("project-1"),
+          title: "Queued cache-held chat",
+          modelSelection: { provider: "codex", model: "gpt-5-codex" },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          branch: null,
+          worktreePath: null,
+          createdAt: now,
+        }),
+      );
+      const queuedTurnId = asTurnId("project-queued-cache-held-turn");
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe("project-queued-cache-held-running"),
+          threadId: queuedThreadId,
+          session: {
+            threadId: queuedThreadId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "approval-required",
+            activeTurnId: queuedTurnId,
+            lastError: null,
+            updatedAt: now,
+          },
+          createdAt: now,
+        }),
+      );
+      const queued = await dispatchHarnessUserTurn(harness, {
+        threadId: queuedThreadId,
+        messageId: "project-queued-cache-held-message",
+        text: "Wait behind the cache review",
+        createdAt: now,
+      });
+      await harness.drain();
+      await Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.claude-cache.set",
+          commandId: CommandId.makeUnsafe("project-queued-cache-held-review"),
+          threadId: queuedThreadId,
+          expectedReviewId: null,
+          review: {
+            reviewId: "project-queued-cache-held-review",
+            messageId: asMessageId("project-queued-cache-held-message"),
+            sourceEventSequence: queued.sequence,
+            assessment: {
+              nativeSessionId: "cache-held-session",
+              lifecycleGeneration: "cache-held-generation",
+              model: "codex",
+              observedAt: now,
+              contextTokens: 120_000,
+              lastResponseAt: new Date(Date.now() - 120_000).toISOString(),
+              ttlSeconds: 3_600,
+              state: "likely-expired",
+              source: "request-usage",
+            },
+            status: "pending",
+            createdAt: now,
+          },
+          createdAt: now,
+        }),
+      );
+      expect((await readHarnessThread(harness, queuedThreadId))?.claudeCacheReview?.status).toBe(
+        "pending",
+      );
+
+      const wait = await seedLimitWait(harness);
+      await requestResume(harness, wait.id);
+      await waitFor(
+        async () => (await readHarnessThread(harness))?.usageLimitRecovery?.state === "waiting",
+      );
+      await harness.drain();
+
+      expect((await readHarnessThread(harness))?.usageLimitRecovery).toMatchObject({
+        id: wait.id,
+        state: "waiting",
+      });
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+    });
+
     it.each([
       { previousTurn: false, cancellation: "Stop" },
       { previousTurn: true, cancellation: "Stop" },
@@ -18774,6 +18869,157 @@ describe("ProviderCommandReactor", () => {
       providerRefs: {},
     } as ProviderRuntimeEvent);
   };
+
+  it("retries a project queue after terminal delivery races the committed session release", async () => {
+    const harness = await createHarness({ ingestRuntimeEvents: true });
+    const holderId = ThreadId.makeUnsafe("thread-1");
+    const queuedThreadId = ThreadId.makeUnsafe("project-terminal-race-queued");
+    const now = new Date().toISOString();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.makeUnsafe("project-terminal-race-queued-create"),
+        threadId: queuedThreadId,
+        projectId: asProjectId("project-1"),
+        title: "Queued terminal race",
+        modelSelection: { provider: "codex", model: "gpt-5-codex" },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        branch: null,
+        worktreePath: null,
+        createdAt: now,
+      }),
+    );
+    const queuedTurnId = asTurnId("project-terminal-race-queued-turn");
+    harness.setRuntimeSessionTurnState({
+      threadId: queuedThreadId,
+      status: "running",
+      activeTurnId: queuedTurnId,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("project-terminal-race-queued-running"),
+        threadId: queuedThreadId,
+        session: {
+          threadId: queuedThreadId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: queuedTurnId,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+    await dispatchHarnessUserTurn(harness, {
+      threadId: queuedThreadId,
+      messageId: "project-terminal-race-message",
+      text: "Run after the holder settles",
+      createdAt: now,
+    });
+    await harness.drain();
+
+    const holderTurnId = asTurnId("project-terminal-race-holder-turn");
+    harness.setRuntimeSessionTurnState({
+      threadId: holderId,
+      status: "running",
+      activeTurnId: holderTurnId,
+    });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("project-terminal-race-holder-running"),
+        threadId: holderId,
+        session: {
+          threadId: holderId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: holderTurnId,
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+
+    harness.setRuntimeSessionTurnState({ threadId: queuedThreadId, status: "ready" });
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("project-terminal-race-queued-ready"),
+        threadId: queuedThreadId,
+        session: {
+          threadId: queuedThreadId,
+          status: "ready",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: new Date().toISOString(),
+        },
+        createdAt: new Date().toISOString(),
+      }),
+    );
+
+    const originalDispatch = harness.engine.dispatch;
+    let releaseReady!: () => void;
+    const readyGate = new Promise<void>((resolve) => {
+      releaseReady = resolve;
+    });
+    let readyBlocked = true;
+    let contentionAttempts = 0;
+    harness.interceptEngineDispatch((command) => {
+      if (command.type === "thread.turn.dispatch-queued" && command.threadId === queuedThreadId) {
+        contentionAttempts += 1;
+      }
+      if (
+        readyBlocked &&
+        command.type === "thread.session.set" &&
+        command.threadId === holderId &&
+        command.session.status === "ready"
+      ) {
+        return Effect.promise(() => readyGate).pipe(Effect.andThen(originalDispatch(command)));
+      }
+      return undefined;
+    });
+
+    expect(
+      await Effect.runPromise(harness.queuedTurnPromotionRepository.listPendingThreadIds),
+    ).toContain(queuedThreadId);
+    try {
+      harness.setRuntimeSessionTurnState({ threadId: holderId, status: "ready" });
+      await harness.emitRuntimeEvent({
+        type: "turn.completed",
+        eventId: asEventId("project-terminal-race-holder-completed"),
+        provider: "codex",
+        threadId: holderId,
+        createdAt: new Date().toISOString(),
+        turnId: holderTurnId,
+        payload: { state: "completed" },
+        providerRefs: {},
+      } as ProviderRuntimeEvent);
+      await waitFor(() => contentionAttempts === 1);
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+
+      readyBlocked = false;
+      releaseReady();
+      await harness.drain();
+      await waitFor(
+        () =>
+          harness.sendTurn.mock.calls.filter((call) => call[0]?.threadId === queuedThreadId)
+            .length === 1,
+      );
+      expect(
+        harness.sendTurn.mock.calls.filter((call) => call[0]?.threadId === queuedThreadId),
+      ).toHaveLength(1);
+    } finally {
+      readyBlocked = false;
+      releaseReady();
+    }
+  });
 
   it("drains a thread again after a promotion dispatch failed", async () => {
     const harness = await createHarness();

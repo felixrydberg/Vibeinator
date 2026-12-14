@@ -27,6 +27,7 @@ function changesRecovery(event: OrchestrationEvent): boolean {
   return (
     event.type === "thread.archived" ||
     event.type === "thread.deleted" ||
+    event.type === "thread.claude-cache-set" ||
     (event.type === "thread.session-set" &&
       (event.payload.session.status === "ready" ||
         event.payload.session.status === "error" ||
@@ -83,7 +84,11 @@ export const makeUsageLimitRecoveryReactorLive = () =>
                 if (previous && previous.id !== event.payload.usageLimitRecovery.id)
                   retryNotBefore.delete(recoveryKey(event.payload.threadId, previous.id));
                 recoveries.set(event.payload.threadId, event.payload.usageLimitRecovery);
-              } else if (event.type !== "thread.session-set" && "threadId" in event.payload) {
+              } else if (
+                event.type !== "thread.session-set" &&
+                event.type !== "thread.claude-cache-set" &&
+                "threadId" in event.payload
+              ) {
                 const previous = recoveries.get(event.payload.threadId);
                 if (previous)
                   retryNotBefore.delete(recoveryKey(event.payload.threadId, previous.id));

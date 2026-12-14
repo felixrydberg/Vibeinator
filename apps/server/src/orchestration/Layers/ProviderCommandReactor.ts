@@ -6340,6 +6340,22 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  // Usage-limit recovery must only yield to work already queued on its own
+  // provider session. A same-project queue belongs to a different admission
+  // lane and must not consume this recovery episode as if it were user work
+  // for the recovering thread.
+  const hasPendingQueuedTurnForProviderSession = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const sessionThreadId = (yield* resolveProviderSessionThread(threadId))?.id ?? threadId;
+    if (pendingQueuedDispatchBySessionThread.has(sessionThreadId)) return true;
+    for (const queuedThreadId of yield* queuedTurnPromotions.listPendingThreadIds) {
+      if (restoredQueuedThreads.has(queuedThreadId)) continue;
+      const queuedThread = ThreadId.makeUnsafe(queuedThreadId);
+      const providerThread = yield* resolveProviderSessionThread(queuedThread);
+      if ((providerThread?.id ?? queuedThread) === sessionThreadId) return true;
+    }
+    return false;
+  });
+
   const scheduleBlockedGoalContinuationRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
     if (queuedGoalContinuationRetries.has(threadId)) {
       return;
@@ -6580,7 +6596,7 @@ const make = Effect.gen(function* () {
     // A due quota wait releases already accepted user work first. It must not
     // manufacture another prompt ahead of that durable queue.
     yield* drainQueuedTurnsForSession(thread.id);
-    if (yield* hasPendingQueuedTurnForSession(thread.id)) {
+    if (yield* hasPendingQueuedTurnForProviderSession(thread.id)) {
       yield* orchestrationEngine.dispatch({
         type: "thread.usage-limit.finish",
         commandId: serverCommandId("usage-limit-user-queue"),
@@ -6589,6 +6605,13 @@ const make = Effect.gen(function* () {
         turnId: recovery.turnId,
         createdAt: new Date().toISOString(),
       });
+      return;
+    }
+    // A queued turn owned by another chat in this project is contention, not
+    // user work for this recovery episode. Preserve the quota wait until that
+    // queue can drain instead of consuming the episode with `finish`.
+    if (yield* hasPendingQueuedTurnForSession(thread.id)) {
+      yield* deferForContention();
       return;
     }
     const holder = activeProjectCodingTurn({
@@ -8811,10 +8834,8 @@ const make = Effect.gen(function* () {
           }
           if (
             thread &&
-            event.payload.session.status === "error" &&
+            ["ready", "interrupted", "stopped", "error"].includes(event.payload.session.status) &&
             thread.usageLimitRecovery == null &&
-            (thread.usageLimitRecoverySource != null ||
-              (yield* serverSettings.getSettings).autoResumeAfterUsageLimits) &&
             !(yield* hasLiveProviderTurn(thread.id))
           ) {
             yield* drainQueuedTurnsForSession(thread.id);
