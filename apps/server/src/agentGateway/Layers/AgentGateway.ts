@@ -1214,6 +1214,16 @@ export const makeAgentGateway = Effect.gen(function* () {
         const caller = yield* requireThreadShell(context.callerThreadId);
         const target = yield* requireThreadShell(threadId);
         yield* assertCallerMayDriveThread(caller, target);
+        if (progressReport && (target.goal ?? "").trim().length === 0) {
+          return yield* Effect.fail(
+            new ToolInputError("Thread has no active goal to report progress for."),
+          );
+        }
+        if (progressReport && !evidence) {
+          return yield* Effect.fail(
+            new ToolInputError('Argument "evidence" must be non-empty when reporting progress.'),
+          );
+        }
         if ((achieved || blocked) && (target.goal ?? "").trim().length === 0) {
           return yield* Effect.fail(
             new ToolInputError(

@@ -1000,6 +1000,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           snoozeReminderAt: null,
           deletedAt: null,
           handoff: null,
+          goalRevisionId: null,
           messages: [
             {
               id: asMessageId("message-0"),
@@ -3184,6 +3185,40 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         completedModel.threads[0]?.activities.map((activity) => activity.kind),
         ["checkpoint.revert.succeeded"],
       );
+    }),
+  );
+
+  it.effect("hydrates the persisted goal revision in the full command model", () =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM projection_threads`;
+      yield* sql`DELETE FROM projection_projects`;
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, default_model_selection_json,
+          scripts_json, created_at, updated_at, deleted_at
+        ) VALUES (
+          'project-goal-revision', 'Goal revision', '/tmp/goal-revision',
+          '{"provider":"codex","model":"gpt-5-codex"}', '[]',
+          '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z', NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json,
+          goal, goal_started_at, goal_revision_id, created_at, updated_at, deleted_at
+        ) VALUES (
+          'thread-goal-revision', 'project-goal-revision', 'Goal revision',
+          '{"provider":"codex","model":"gpt-5-codex"}',
+          'Finish the restart-safe goal', '2026-07-21T00:00:01.000Z',
+          'goal-revision-1', '2026-07-21T00:00:00.000Z',
+          '2026-07-21T00:00:01.000Z', NULL
+        )
+      `;
+
+      const model = yield* snapshotQuery.getCommandReadModel();
+      assert.equal(model.threads[0]?.goalRevisionId, CommandId.makeUnsafe("goal-revision-1"));
     }),
   );
 

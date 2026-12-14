@@ -229,7 +229,7 @@ import { TurnCheckpointCoordinator } from "../Services/TurnCheckpointCoordinator
 import { makeKeyedSingleFlightCache } from "@synara/shared/KeyedSingleFlightCache";
 import { resolveProviderSessionThread as resolveProviderSessionThreadFromProjection } from "../providerSessionThread.ts";
 import { threadHasInFlightTurn } from "../commandInvariants.ts";
-import { activeProjectCodingTurn } from "../goalAdmission.ts";
+import { activeProjectCodingTurn, isProjectCodingAdmissionDetail } from "../goalAdmission.ts";
 
 class ProviderSessionOwnerUnavailable extends Schema.TaggedErrorClass<ProviderSessionOwnerUnavailable>()(
   "ProviderSessionOwnerUnavailable",
@@ -1787,6 +1787,7 @@ const make = Effect.gen(function* () {
     readonly goalContinuationAdmission?: {
       readonly goalRevisionId: CommandId | null;
       readonly goalStartedAt: string | null;
+      readonly expectedUsageLimitRecoveryId?: string;
     };
     readonly createdAt: string;
   }) =>
@@ -6511,6 +6512,14 @@ const make = Effect.gen(function* () {
         recoveryId: recovery.id,
         createdAt: new Date().toISOString(),
       });
+    const deferForContention = () =>
+      orchestrationEngine.dispatch({
+        type: "thread.usage-limit.defer",
+        commandId: serverCommandId("usage-limit-project-admission"),
+        threadId: thread.id,
+        recoveryId: recovery.id,
+        createdAt: new Date().toISOString(),
+      });
     const workingDirectory = yield* resolveProjectedThreadWorkspaceCwd(thread);
     const identityProject = yield* resolveThreadWorkspaceProject(thread);
     const bindingResult = yield* providerUsageRecoveryBindingKey({
@@ -6582,6 +6591,15 @@ const make = Effect.gen(function* () {
       });
       return;
     }
+    const holder = activeProjectCodingTurn({
+      readModel: yield* orchestrationEngine.getReadModel(),
+      projectId: thread.projectId,
+      targetThreadId: thread.id,
+    });
+    if (holder) {
+      yield* deferForContention();
+      return;
+    }
     const latest = (yield* orchestrationEngine.getReadModel()).threads.find(
       (entry) => entry.id === thread.id,
     );
@@ -6618,12 +6636,42 @@ const make = Effect.gen(function* () {
           createdAt: new Date().toISOString(),
         });
       });
-    if (startSession)
+    if (startSession) {
+      let deferredForContention = false;
       yield* setThreadSession({
         threadId: thread.id,
         session: startSession,
         createdAt: event.payload.createdAt,
-      });
+        goalContinuationAdmission: {
+          goalRevisionId: thread.goalRevisionId ?? null,
+          goalStartedAt: thread.goalStartedAt ?? null,
+          expectedUsageLimitRecoveryId: recovery.id,
+        },
+        ...(thread.session
+          ? {
+              expectedSession: {
+                status: thread.session.status,
+                updatedAt: thread.session.updatedAt,
+              },
+            }
+          : {}),
+      }).pipe(
+        Effect.catchTag("OrchestrationCommandInvariantError", (error) =>
+          isProjectCodingAdmissionDetail(error.detail)
+            ? Effect.sync(() => {
+                deferredForContention = true;
+              })
+            : Effect.fail(error),
+        ),
+      );
+      if (deferredForContention) {
+        yield* deferForContention();
+        return;
+      }
+    } else {
+      yield* deferForContention();
+      return;
+    }
     const admitted = (yield* orchestrationEngine.getReadModel()).threads.find(
       (entry) => entry.id === thread.id,
     );
@@ -8026,8 +8074,20 @@ const make = Effect.gen(function* () {
         threadId: input.thread.id,
         parentThreadId: input.thread.parentThreadId,
       });
-      // The parent owns this runtime; deleting the child must not stop or
-      // block the parent's session. Child-local cleanup can complete safely.
+      // The parent owns this runtime; deleting the child must not stop the
+      // parent's session. Retire only the child-local projection so it no
+      // longer holds project admission after the parent eventually settles.
+      yield* setThreadSession({
+        threadId: input.thread.id,
+        session: {
+          ...session,
+          status: "stopped",
+          activeTurnId: null,
+          updatedAt: input.createdAt,
+        },
+        expectedSession: session,
+        createdAt: input.createdAt,
+      });
       return true;
     }
     if (!providerService.stopRuntimeSession) {

@@ -76,6 +76,7 @@ import {
   isQuiescingCommandAdmissible,
 } from "../orchestrationAdmission.ts";
 import { decideOrchestrationCommand } from "../decider.ts";
+import { isProjectCodingAdmissionDetail } from "../goalAdmission.ts";
 import {
   discardMaterializedThreadGoalFile,
   isOversizedThreadGoal,
@@ -1572,7 +1573,14 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             error = resolvedTimeoutOutcome.left;
           }
 
-          if (Schema.is(OrchestrationCommandInvariantError)(error)) {
+          if (
+            Schema.is(OrchestrationCommandInvariantError)(error) &&
+            !(
+              (error.commandType === "thread.turn.dispatch-queued" ||
+                error.commandType === "thread.session.set") &&
+              isProjectCodingAdmissionDetail(error.detail)
+            )
+          ) {
             const aggregateRef = commandToAggregateRef(envelope.command);
             yield* maintenanceLock.withPriority(commandPriority(envelope))(
               commandReceiptRepository

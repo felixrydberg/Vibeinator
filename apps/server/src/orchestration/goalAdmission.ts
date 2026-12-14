@@ -78,3 +78,10 @@ export function projectCodingAdmissionDetail(
 ): string {
   return `Project '${projectId}' already has an active coding turn on thread '${holder.id}'. Interrupt or wait for that turn before starting another.`;
 }
+
+export function isProjectCodingAdmissionDetail(detail: string): boolean {
+  return (
+    detail.startsWith("Project '") &&
+    detail.includes("' already has an active coding turn on thread '")
+  );
+}

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { ProjectId, ThreadId, TurnId } from "@synara/contracts";
 
-import { activeProjectCodingTurn, projectCodingAdmissionDetail } from "./goalAdmission.ts";
+import {
+  activeProjectCodingTurn,
+  isProjectCodingAdmissionDetail,
+  projectCodingAdmissionDetail,
+} from "./goalAdmission.ts";
 
 const projectId = ProjectId.makeUnsafe("project-1");
 const threadId = ThreadId.makeUnsafe("thread-1");
@@ -132,6 +136,9 @@ describe("project coding admission", () => {
   });
 
   it("explains the authoritative holder", () => {
-    expect(projectCodingAdmissionDetail(projectId, thread(otherThreadId))).toContain("thread-2");
+    const detail = projectCodingAdmissionDetail(projectId, thread(otherThreadId));
+    expect(detail).toContain("thread-2");
+    expect(isProjectCodingAdmissionDetail(detail)).toBe(true);
+    expect(isProjectCodingAdmissionDetail("not a project admission failure")).toBe(false);
   });
 });

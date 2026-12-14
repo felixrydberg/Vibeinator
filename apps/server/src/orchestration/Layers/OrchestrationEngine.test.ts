@@ -702,6 +702,102 @@ describe("OrchestrationEngine", () => {
     }
   });
 
+  it("does not persist a receipt for temporary project contention so the command can retry", async () => {
+    const system = await createOrchestrationSystem();
+    const projectId = asProjectId("queued-contention-project");
+    const holderId = ThreadId.makeUnsafe("queued-contention-holder");
+    const queuedId = ThreadId.makeUnsafe("queued-contention-thread");
+    const commandId = CommandId.makeUnsafe("queued-contention-promotion");
+    const createdAt = now();
+    try {
+      await system.run(
+        system.engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.makeUnsafe("queued-contention-project-create"),
+          projectId,
+          title: "Queued contention",
+          workspaceRoot: "/tmp/queued-contention",
+          defaultModelSelection: null,
+          createdAt,
+        }),
+      );
+      for (const [threadId, title] of [
+        [holderId, "Holder"],
+        [queuedId, "Queued"],
+      ] as const) {
+        await system.run(
+          system.engine.dispatch({
+            type: "thread.create",
+            commandId: CommandId.makeUnsafe(`queued-contention-${threadId}-create`),
+            threadId,
+            projectId,
+            title,
+            modelSelection: { provider: "codex", model: "gpt-5-codex" },
+            interactionMode: "default",
+            runtimeMode: "approval-required",
+            branch: null,
+            worktreePath: null,
+            createdAt,
+          }),
+        );
+      }
+      await system.run(
+        system.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe("queued-contention-holder-running"),
+          threadId: holderId,
+          session: {
+            threadId: holderId,
+            status: "running",
+            providerName: "codex",
+            runtimeMode: "approval-required",
+            activeTurnId: asTurnId("queued-contention-holder-turn"),
+            lastError: null,
+            updatedAt: createdAt,
+          },
+          createdAt,
+        }),
+      );
+      const promotion = {
+        type: "thread.turn.dispatch-queued" as const,
+        commandId,
+        threadId: queuedId,
+        messageId: asMessageId("queued-contention-message"),
+        dispatchMode: "queue" as const,
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+        createdAt,
+      };
+      await expect(system.run(system.engine.dispatch(promotion))).rejects.toThrow(
+        "already has an active coding turn",
+      );
+      expect(
+        Option.isNone(await system.run(system.receiptRepository.getByCommandId({ commandId }))),
+      ).toBe(true);
+
+      await system.run(
+        system.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe("queued-contention-holder-ready"),
+          threadId: holderId,
+          session: {
+            threadId: holderId,
+            status: "ready",
+            providerName: "codex",
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: now(),
+          },
+          createdAt: now(),
+        }),
+      );
+      await expect(system.run(system.engine.dispatch(promotion))).resolves.toBeDefined();
+    } finally {
+      await system.dispose();
+    }
+  });
+
   it("refreshes purged command rows when the hot fence is current and deferred summaries lag", async () => {
     const system = await createOrchestrationSystem();
     const projectId = asProjectId("refresh-purged-project");

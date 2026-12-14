@@ -904,6 +904,7 @@ function toProjectedThread(input: {
     ...(threadRow.goalAchievements !== null
       ? { goalAchievements: threadRow.goalAchievements }
       : {}),
+    goalRevisionId: threadRow.goalRevisionId ?? null,
     session: input.session,
   };
 }

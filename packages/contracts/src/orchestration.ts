@@ -2017,6 +2017,7 @@ const ThreadSessionSetCommand = Schema.Struct({
     Schema.Struct({
       goalRevisionId: Schema.NullOr(CommandId),
       goalStartedAt: Schema.NullOr(IsoDateTime),
+      expectedUsageLimitRecoveryId: Schema.optional(TrimmedNonEmptyString),
       expectedSessionStatus: Schema.optional(OrchestrationSessionStatus),
       expectedSessionUpdatedAt: Schema.optional(IsoDateTime),
     }),

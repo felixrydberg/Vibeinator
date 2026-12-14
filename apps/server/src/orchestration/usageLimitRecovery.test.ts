@@ -550,6 +550,86 @@ describe("usage-limit recovery command ownership", () => {
     expect(continuations(changed.events)).toHaveLength(0);
   });
 
+  it("serializes a goal-less recovery reservation against project admission", async () => {
+    vi.setSystemTime(RESET);
+    const initial = readModel({
+      usageLimitRecovery: recovery({ state: "resuming" }),
+      goalRevisionId: null,
+      goalStartedAt: null,
+    });
+    const waiting = await apply(initial, {
+      type: "thread.session.set",
+      commandId: CommandId.makeUnsafe("recovery-session-reservation"),
+      threadId: THREAD_ID,
+      session: {
+        threadId: THREAD_ID,
+        status: "starting",
+        providerName: "codex",
+        providerInstanceId: "codex",
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: NOW,
+      },
+      goalContinuationAdmission: {
+        goalRevisionId: null,
+        goalStartedAt: null,
+        expectedUsageLimitRecoveryId: "limit-episode",
+      },
+      createdAt: NOW,
+    });
+    expect(waiting.thread.session?.status).toBe("starting");
+    expect(waiting.thread.usageLimitRecovery?.state).toBe("resuming");
+
+    const holder = {
+      ...waiting.thread,
+      id: ThreadId.makeUnsafe("project-holder"),
+      session: {
+        threadId: ThreadId.makeUnsafe("project-holder"),
+        status: "running" as const,
+        providerName: "codex" as const,
+        runtimeMode: "full-access" as const,
+        activeTurnId: TurnId.makeUnsafe("holder-turn"),
+        lastError: null,
+        updatedAt: NOW,
+      },
+      latestTurn: {
+        turnId: TurnId.makeUnsafe("holder-turn"),
+        state: "running" as const,
+        requestedAt: START,
+        startedAt: START,
+        completedAt: null,
+        assistantMessageId: null,
+      },
+    };
+    await expect(
+      decide(
+        { ...initial, threads: [initial.threads[0]!, holder] },
+        {
+          type: "thread.session.set",
+          commandId: CommandId.makeUnsafe("recovery-session-contention"),
+          threadId: THREAD_ID,
+          session: {
+            threadId: THREAD_ID,
+            status: "starting",
+            providerName: "codex",
+            providerInstanceId: "codex",
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: NOW,
+          },
+          goalContinuationAdmission: {
+            goalRevisionId: null,
+            goalStartedAt: null,
+            expectedUsageLimitRecoveryId: "limit-episode",
+          },
+          createdAt: NOW,
+        },
+      ),
+    ).rejects.toThrow(/active coding turn/);
+  });
+
   it("does not arm a goal that was already paused deliberately", async () => {
     const result = await apply(
       readModel({ goal: "Keep paused", goalStartedAt: START, goalPausedAt: START }),

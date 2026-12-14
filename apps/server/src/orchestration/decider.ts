@@ -3238,12 +3238,16 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       }
       const continuationAdmission = command.goalContinuationAdmission;
       if (continuationAdmission) {
+        const hasGoal = Boolean(thread.goal?.trim());
+        const expectedRecoveryId = continuationAdmission.expectedUsageLimitRecoveryId;
         if (
           (thread.goalRevisionId ?? null) !== continuationAdmission.goalRevisionId ||
           (thread.goalStartedAt ?? null) !== continuationAdmission.goalStartedAt ||
-          !thread.goal?.trim() ||
-          thread.goalPausedAt != null ||
-          thread.goalBlockedAt != null ||
+          (!hasGoal && expectedRecoveryId === undefined) ||
+          (hasGoal && (thread.goalPausedAt != null || thread.goalBlockedAt != null)) ||
+          (expectedRecoveryId !== undefined &&
+            (thread.usageLimitRecovery?.id !== expectedRecoveryId ||
+              thread.usageLimitRecovery?.state !== "resuming")) ||
           threadHasInFlightTurn(thread)
         ) {
           return yield* new OrchestrationCommandInvariantError({

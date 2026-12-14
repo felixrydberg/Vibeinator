@@ -29408,6 +29408,79 @@ describe("ProviderCommandReactor", () => {
     expect(harness.stopRuntimeSession).not.toHaveBeenCalledWith({ threadId: parentId });
   });
 
+  it("settles a deleted synthetic child locally without stopping its parent", async () => {
+    const harness = await createHarness();
+    const parentId = ThreadId.makeUnsafe("thread-1");
+    const childId = ThreadId.makeUnsafe("subagent:thread-1:deleted-child");
+    const now = new Date().toISOString();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("cmd-seed-synthetic-parent-session"),
+        threadId: parentId,
+        session: {
+          threadId: parentId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: asTurnId("turn-synthetic-parent"),
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.makeUnsafe("cmd-create-synthetic-deleted-child"),
+        threadId: childId,
+        projectId: asProjectId("project-1"),
+        title: "Synthetic child",
+        modelSelection: { provider: "codex", model: "gpt-5-codex" },
+        runtimeMode: "approval-required",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        parentThreadId: parentId,
+        branch: null,
+        worktreePath: null,
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.makeUnsafe("cmd-seed-synthetic-child-session"),
+        threadId: childId,
+        session: {
+          threadId: childId,
+          status: "running",
+          providerName: "codex",
+          runtimeMode: "approval-required",
+          activeTurnId: asTurnId("turn-synthetic-child"),
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.makeUnsafe("cmd-delete-synthetic-child"),
+        threadId: childId,
+      }),
+    );
+    await waitFor(async () => {
+      const readModel = await Effect.runPromise(harness.engine.getReadModel());
+      const child = readModel.threads.find((thread) => thread.id === childId);
+      return child?.session?.status === "stopped" && child.latestTurn?.state === "interrupted";
+    });
+    const readModel = await Effect.runPromise(harness.engine.getReadModel());
+    const parent = readModel.threads.find((thread) => thread.id === parentId);
+    expect(parent?.session?.status).toBe("running");
+    expect(harness.stopRuntimeSession).not.toHaveBeenCalled();
+  });
+
   it("serializes archive cleanup through the durable provider intent source", async () => {
     const harness = await createHarness();
     const now = new Date().toISOString();
