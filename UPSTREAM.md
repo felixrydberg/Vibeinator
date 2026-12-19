@@ -1,13 +1,9 @@
-# Source provenance
+# Source provenance and notices
 
-Vibeinator adopts [Synara](https://github.com/Emanuele-web04/synara) at commit `3e72c70af1f9bfe1fdf3eeafd7fa9e0ba0d5f3b4` (2 November 2026). This is an owned baseline; ongoing upstream merges are not planned.
+Vibeinator contains work adapted from [Synara](https://github.com/Emanuele-web04/synara), pinned at commit **3e72c70af1f9bfe1fdf3eeafd7fa9e0ba0d5f3b4** from 2 November 2026. This records the source of inherited code. Ongoing upstream merges are not planned.
 
-The original MIT [LICENSE](LICENSE), source copyright notices, dependency patches, lockfile, and [upstream README](docs/upstream/SYNARA-README.md) are retained. The original README's relative links refer to the upstream checkout. Historical Synara documentation, changelogs, assets, and attribution are retained as reference; the Vibeinator README and implementation tracker describe this fork's current product and commands.
+The original MIT license is retained in [LICENSE](LICENSE). Keep its terms, original copyright notices, and third-party notices with redistributed source and binaries. Preserve dependency patches required by the shared runtime.
 
-Imported runtime packages: Electron host, embedded React renderer, private backend, contracts, shared utilities, and build/test scripts. The standalone `apps/marketing` website, upstream workflow automation, selected operator instructions/work plans, and local audit/dependency artifacts are excluded. A desktop verification workflow on Windows and Linux replaces the upstream workflows; there is no automated release publication.
+Commander is the product in the Vibeinator repository, with a CLI and one Electron desktop app. The retained workspace separates the Commander runtime, Electron host, embedded renderer, cross-process contracts, shared utilities, and build scripts. Historical names in source or retained notices do not change the product name or create a separate shipped application.
 
-Vibeinator changes the app display name, app protocol, bundle identity, Electron profile directories, backend home environment/defaults, and Windows installer GUIDs. Internal `@synara/*` imports, storage keys, and most implementation names remain deliberately unchanged. Existing artwork and inherited in-app copy still include Synara branding; a complete visual rebrand is outside this adoption step.
-
-Builds contain no update feed unless `VIBEINATOR_UPDATE_REPOSITORY=owner/repository` is explicitly set. Neither `GITHUB_REPOSITORY` nor Synara's update repository environment variable supplies a default. Keep this unset until an owned feed has been qualified. The inherited Beta installer is disabled at the desktop entry point.
-
-The adoption merge preserves Vibeinator's original history and the pinned upstream commit's ancestry (4,812 commits). Only the pinned revision is adopted; fetched tags and the source reference are provenance, not an upstream synchronization policy. The local audit clone remains ignored and is not required to install, build, or run this repository.
+Vibeinator owns its application identity, protocol, data home, and release destinations. Do not restore inherited publishing or update feeds as defaults. No automatic update feed is configured by this repository.

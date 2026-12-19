@@ -1,23 +1,29 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
   "ignorePatterns": [
-    "dist",
-    "dist-electron",
-    "node_modules",
-    "bun.lock",
-    "*.tsbuildinfo",
-    "**/routeTree.gen.ts",
-    ".synara-*"
+    "**/dist/**",
+    "**/dist-electron/**",
+    "**/node_modules/**",
+    ".tmp/**",
+    ".synara-*/**",
+    ".tools/**",
+    "release/**"
   ],
-  "plugins": ["eslint", "oxc", "react", "unicorn", "typescript"],
+  "plugins": ["eslint", "oxc", "unicorn", "typescript"],
   "categories": {
     "correctness": "warn",
     "suspicious": "warn",
     "perf": "warn"
   },
   "rules": {
-    "react-in-jsx-scope": "off",
-    "eslint/no-shadow": "off",
-    "eslint/no-await-in-loop": "off"
-  }
+    "eslint/no-await-in-loop": "off",
+    "eslint/no-shadow": "off"
+  },
+  "overrides": [
+    {
+      "files": ["apps/shell/main.ts", "apps/shell/worker.ts"],
+      "rules": {
+        "unicorn/require-post-message-target-origin": "off"
+      }
+    }
+  ]
 }

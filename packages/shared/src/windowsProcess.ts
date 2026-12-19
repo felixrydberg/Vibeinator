@@ -1,16 +1,11 @@
-// FILE: windowsProcess.ts
-// Purpose: Prepares Windows child-process launches without Node's `shell: true`.
-// Layer: Shared Node runtime utility
-// Exports: command resolution plus safe spawn/spawnSync argument preparation.
-
 import * as Path from "node:path";
 
-import { resolveExecutable } from "./executable";
+import { resolveExecutable } from "./executable.ts";
 import {
   resolveWindowsComSpec,
   resolveWindowsSystemRoot,
   resolveWindowsWslExecutable,
-} from "./platformEnvironment";
+} from "./platformEnvironment.ts";
 
 export interface WindowsSafeProcessInput {
   readonly platform?: NodeJS.Platform | undefined;

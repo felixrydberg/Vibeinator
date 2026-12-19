@@ -1,0 +1,143 @@
+@import "tailwindcss" source(".");
+@custom-variant dark (&:where(.dark, .dark *));
+:root {
+  color-scheme: light;
+  --background: #fcfcfc;
+  --foreground: var(--color-neutral-800);
+  --card: white;
+  --muted: var(--color-neutral-100);
+  --muted-foreground: #656565;
+  --primary: var(--color-neutral-900);
+  --primary-foreground: white;
+  --accent: #ebebeb;
+  --sidebar: #f6f6f6;
+  --border: rgb(0 0 0 / 9%);
+  --input: rgb(0 0 0 / 15%);
+  --ring: var(--color-neutral-500);
+  --destructive: #ae3426;
+  --radius: 0.625rem;
+}
+.dark {
+  color-scheme: dark;
+  --background: #0e0e0e;
+  --foreground: #f2f2f2;
+  --card: #181818;
+  --sidebar: #141414;
+  --muted: #202020;
+  --muted-foreground: #ababab;
+  --primary: #f5f5f5;
+  --primary-foreground: #151515;
+  --border: rgb(255 255 255 / 10%);
+  --input: rgb(255 255 255 / 17%);
+  --accent: #2a2a2a;
+  --destructive: #ff998b;
+}
+@theme inline {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-sidebar: var(--sidebar);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --text-ui: 13px;
+  --text-ui-sm: 12px;
+  --text-chat: 14px;
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+@layer base {
+  * {
+    @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: var(--input) transparent;
+  }
+  body {
+    @apply overflow-hidden bg-background font-sans text-ui text-foreground antialiased;
+  }
+  button,
+  summary,
+  select,
+  input[type="checkbox"] {
+    cursor: pointer;
+  }
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  svg {
+    flex-shrink: 0;
+  }
+  #root {
+    isolation: isolate;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}
+
+.activity-mark,
+.activity-label {
+  color: #aa4925;
+}
+.dark .activity-mark,
+.dark .activity-label {
+  color: #e58b65;
+}
+.activity-mark {
+  font-family: "Segoe UI Symbol", monospace;
+}
+.activity-mark > span {
+  transform: translateY(-72px);
+}
+@keyframes activity-bloom {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-90px);
+  }
+}
+@keyframes activity-sheen {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .activity-mark > span {
+    animation: activity-bloom 720ms steps(6, jump-none) infinite alternate;
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .activity-label {
+    background-image: linear-gradient(
+      90deg,
+      currentColor 35%,
+      var(--foreground) 50%,
+      currentColor 65%
+    );
+    background-size: 300% 100%;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: activity-sheen 1.8s linear infinite;
+  }
+}

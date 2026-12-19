@@ -1,4 +1,4 @@
-name: Desktop
+name: Commander
 
 on:
   pull_request:
@@ -11,15 +11,8 @@ permissions:
 
 jobs:
   verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Linux qualification is deferred under VIB-001; Windows is the current gate.
-        os: [windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    env:
-      NODE_OPTIONS: --max-old-space-size=4096
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -32,52 +25,8 @@ jobs:
       - run: bun run fmt:check
       - run: bun run lint
       - run: bun run typecheck
-      - run: bun run windows-runtime:check
       - run: bun run migrations:check
-      - name: Provider capture boundaries
-        run: bun run --cwd apps/server test src/codexAppServerManager.test.ts src/provider/Layers/ClaudeAdapter.test.ts -t 'Codex durable native capture|Claude durable native capture'
-      - name: Durable migration fixtures and recovery
-        run: bun run --cwd apps/server test src/persistence/Layers/NativeArchive.test.ts src/persistence/nativeArchiveBackfill.test.ts src/persistence/DurableMigrationFixtures.test.ts src/persistence/Migrations.test.ts src/persistence/Migrations/MigrationReplay.test.ts src/persistence/Migrations/149_ProjectionThreadsGoalBlocked.test.ts src/persistence/MigrationBackup.test.ts src/persistence/NodeSqliteClient.test.ts src/profileStatsArchive.test.ts src/orchestration/Layers/OrchestrationEngine.test.ts
-      - name: Project history search and exact reads
-        run: bun run --cwd apps/server test src/persistence/Layers/ProjectHistory.test.ts src/threadSearch.test.ts
-      - name: Durable summary revisions
-        run: bun run --cwd apps/server test src/persistence/Layers/SummaryStore.test.ts src/retention/summaryRewrite.test.ts src/retention/Layers/SummaryRewriteMaintenance.test.ts src/git/Layers/ProviderTextGeneration.test.ts
-      - name: Decision engine and private settings
-        run: bun run --cwd apps/server test src/decisionEngine/Layers/DecisionEngine.test.ts src/serverSettings.test.ts
-      - name: Durable retention classification and startup
-        run: bun run --cwd apps/server test src/retention/Layers/RetentionClassification.test.ts src/orchestration/Layers/OrchestrationReactor.test.ts
-      - name: Project admission and goal evidence
-        run: bun run --cwd apps/server test src/orchestration/goalAdmission.test.ts src/orchestration/decider.goalTiming.test.ts
-      - name: Project admission queue regressions
-        run: bun run --cwd apps/server test src/orchestration/Layers/ProviderCommandReactor.test.ts -t 'rejects queued promotion while another project owner is active|queues a child-thread turn|discards queued child turns|drains sibling child queues|drains a shared child queue|steers attachment-only turns|re-queues a direct turn start'
-      - name: Embedded settings transport
-        run: bun run test:web:focused src/providerUpdates.test.ts src/wsNativeApi.test.ts src/workLog.test.ts src/components/chatHotPath.compiler.test.ts
-      - name: Bounded handoff packets
-        run: bun run --cwd apps/server test src/orchestration/handoff.test.ts src/orchestration/handoffPacket.test.ts src/orchestration/decider.providerHandoff.test.ts
-      - name: Durable handoff dispatch records
-        run: bun run --cwd apps/server test src/persistence/Layers/HandoffStore.test.ts
-      - name: Provider handoff dispatch boundary
-        run: bun run --cwd apps/server test src/provider/Layers/ProviderService.test.ts -t 'handoff dispatch before'
-      - name: Handoff and recovery send boundaries
-        run: bun run --cwd apps/server test src/orchestration/Layers/ProviderCommandReactor.test.ts -t 'handoff|bootstrap|prior transcript|stale resume'
-      # The inherited full suite includes Unix sockets and POSIX path/mode fixtures.
-      # Keep the Windows adoption checks explicit; remaining qualification is VIB-001.
-      - name: Windows contracts
-        if: runner.os == 'Windows'
-        run: bun run test --filter=@synara/contracts
-      - name: Windows shared identity
-        if: runner.os == 'Windows'
-        run: bun run test --filter=@synara/shared -- desktopIdentity.test.ts synaraHome.test.ts betaFeatures.test.ts browserAutomationCatalogue.test.ts
-      - name: Windows build and publication policy
-        if: runner.os == 'Windows'
-        run: bun run test --filter=@synara/scripts -- desktop-artifact-identity.test.ts desktop-publish-config.test.ts build-desktop-artifact-mac-config.test.ts dev-runner.test.ts i18n.test.ts verify-packaged-desktop-startup.test.ts
-      - name: Windows desktop boundaries
-        if: runner.os == 'Windows'
-        run: bun run test --filter=@synara/desktop -- betaChannel.test.ts betaInstaller.test.ts source-desktop-launch.test.mjs smoke-test.test.mjs clipboardPermissions.test.ts mediaPermissions.test.ts desktopStaticProtocol.test.ts subframeNavigationGuard.test.ts backendShutdown.windows.integration.test.ts
-      - name: Windows backend homes
-        if: runner.os == 'Windows'
-        run: bun run test --filter=@synara/cli -- codexHomePaths.test.ts providerChildEnvironment.test.ts
-      - run: bun run build
-      - name: Windows desktop startup
-        if: runner.os == 'Windows'
-        run: bun run test:desktop-smoke
+      - run: bun run windows-runtime:check
+      - run: bun run test
+      - run: bun run commander --help
+      - run: bun run smoke:desktop

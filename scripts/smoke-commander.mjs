@@ -1,0 +1,767 @@
+import assert from "node:assert/strict";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron as electron } from "playwright";
+import { resolveProviderExecutable } from "../packages/shared/src/executable.ts";
+import { runGit } from "../apps/commander/src/worktree.ts";
+
+const require = createRequire(import.meta.url);
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const mainPath = resolve(root, "apps/shell/dist/main.cjs");
+await access(mainPath);
+
+const tempRoot = await mkdtemp(join(tmpdir(), "commander-electron-smoke-"));
+const tempPrefix = `${resolve(tmpdir())}${sep}`;
+if (!resolve(tempRoot).startsWith(tempPrefix))
+  throw new Error("Smoke data must be created under the system temp directory.");
+const home = join(tempRoot, "commander-home");
+const userData = join(tempRoot, "electron-user-data");
+const projectRoot = join(tempRoot, "project-root");
+const fakeBin = join(tempRoot, "fake-bin");
+const appData = join(tempRoot, "appdata");
+const localAppData = join(tempRoot, "localappdata");
+const temp = join(tempRoot, "temp");
+const codexHome = join(tempRoot, "codex-home");
+const claudeConfig = join(tempRoot, "claude-config");
+await Promise.all(
+  [home, userData, projectRoot, fakeBin, appData, localAppData, temp, codexHome, claudeConfig].map(
+    (path) => mkdir(path),
+  ),
+);
+
+const fakeCliSource = String.raw`
+import {appendFileSync,existsSync} from "node:fs";
+import {createInterface} from "node:readline";
+const provider = process.argv[2];
+const args = process.argv.slice(3);
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const emit = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+
+if (provider === "gh") {
+  if(args.join(" ") !== "issue list --repo github.com/example/demo --state open --limit 200 --json number,title,body") process.exit(1);
+  emit([{number:42,title:"Compare audit designs",body:"Record an audit log"},{number:21,title:"Other work",body:""}]);
+  process.exit(0);
+}
+if (args.includes("--version")) {
+  process.stdout.write(provider + " smoke-cli 2.1.285\n");
+  process.exit(0);
+}
+if (provider === "codex" && args[0] === "login" && args[1] === "status") process.exit(0);
+if (provider === "claude" && args[0] === "auth" && args[1] === "status") {
+  process.stdout.write('{"loggedIn":true}\n');
+  process.exit(0);
+}
+if (provider === "agy" && args[0] === "login" && args[1] === "--status") process.exit(0);
+if (provider === "agy" && args[0] === "models") {
+  process.stdout.write("smoke-model\n");
+  process.exit(0);
+}
+if (provider === "agy" && args[0] === "usage" && args[1] === "--json") {
+  appendFileSync(new URL("./agy-reads",import.meta.url),"1");
+  process.stdout.write('{"quotas":[{"label":"Gemini Models · Weekly Limit Remaining","window":"weekly","usedPercent":50},{"label":"Gemini Models · Five Hour Limit Remaining","window":"5h","usedPercent":12},{"label":"Claude and GPT models · Five Hour Limit Remaining","window":"5h","usedPercent":85.7}]}\n');
+  process.exit(0);
+}
+
+if (provider==="codex" && args[0]==="app-server"){
+  for await (const line of createInterface({input:process.stdin})){
+    const packet=JSON.parse(line);
+    if(packet.method==="initialize") emit({id:packet.id,result:{userAgent:"fixture"}});
+    if(packet.method==="account/rateLimits/read") emit({id:packet.id,result:{rateLimits:{primary:{windowDurationMins:300,usedPercent:22,resetsAt:Math.floor(Date.now()/1000)+1800}}}});
+  }
+  process.exit(0);
+}
+if(provider==="claude" && args.includes("/usage")){
+  if(existsSync(new URL("./offline",import.meta.url))) process.exit(1);
+  emit({type:"assistant",usage_report:{rate_limits:{limits:[
+    {kind:"session",percent:18,resets_at:new Date(Date.now()+45000).toISOString()},
+    {kind:"weekly_all",percent:45,resets_at:new Date(Date.now()+345600000).toISOString()}
+  ]}}});
+  emit({type:"result",subtype:"success"});
+  process.exit(0);
+}
+let prompt = "";
+for await (const chunk of process.stdin) prompt += chunk.toString();
+const normalizedPrompt = prompt.toLowerCase();
+if (normalizedPrompt.includes("read-only planning")) {
+  if (normalizedPrompt.includes("compare audit designs") && !prompt.includes("https://github.com/example/demo/issues/42")) process.exit(2);
+  if (normalizedPrompt.includes("missing audit record") && !prompt.includes("https://github.com/example/demo/issues/21")) process.exit(2);
+}
+const hold = normalizedPrompt.includes("hold generation");
+const follow = normalizedPrompt.includes("follow behavior");
+const resume = args.includes("resume") || args.includes("--resume");
+const label = provider === "codex" ? "Codex" : "Claude";
+
+if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
+ emit({type:"thread.started",thread_id:"uncertain-smoke"});
+ emit({type:"item.updated",item:{type:"agent_message",id:"missing-end",text:"Partial response without terminal evidence"}});
+}else if(!args.includes("quota-fixture") && normalizedPrompt.includes("missing audit record") && normalizedPrompt.includes("read-only planning") && provider!=="agy"){
+  const codex=provider==="codex";
+  const plan=codex?[
+    "Approach","Write the audit entry in the same transaction as the retry. Keep the existing request ID as the idempotency key.",
+    "","Phases","1. Reproduce the dropped entry with a retry fixture.","2. Move the write inside the transaction.","3. Check rollback and replay behavior.",
+    "","Files","src/retry.ts and src/audit.ts","","Risks","Longer transactions may delay concurrent writes.","","Verification","Replay a request twice and check that one entry survives.",
+    "","Assumptions","The audit store shares the request database."
+  ]:[
+    "Approach","Persist a pending event with each retry and let the existing worker deliver it after commit.",
+    "","Phases","1. Record a pending event with the request.","2. Drain the queue in order.","3. Deduplicate deliveries by event ID.",
+    "","Files","src/worker.ts and src/events.ts","","Risks","A stalled worker delays visibility.","","Verification","Interrupt delivery and restart the worker. Confirm there is one audit record.",
+    "","Assumptions","The worker can read pending events."
+  ];
+  const text=plan.join(String.fromCharCode(10));
+  if(codex){
+    emit({type:"thread.started",thread_id:"smoke-bug-codex"});
+    emit({type:"item.updated",item:{type:"agent_message",id:"bug",text}});
+    emit({type:"turn.completed",usage:{input_tokens:40,output_tokens:120,total_tokens:160}});
+  }else{
+    emit({type:"system",subtype:"init",session_id:"smoke-bug-claude"});
+    emit({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text}}});
+    emit({type:"result",subtype:"success",usage:{input_tokens:60,output_tokens:112,total_tokens:172}});
+  }
+}else if(provider==="agy"){
+ emit({event:"init",conversation_id:"smoke-agy-session"});
+ const plan=["Approach","Trace the missing audit record through the write path.","","Files","src/audit.ts and tests/audit.test.ts","","Risks","Retries could duplicate an entry.","","Verification","Replay the failing request and assert one entry.","","Assumptions","The store supports transactions.","",...Array.from({length:24},(_,i)=>"Phase "+(i+1)+": Reproduce the failure on fixture "+(i+1)+". Check the persisted audit trail before continuing.")].join(String.fromCharCode(10));
+ emit({event:"step_update",step_update:{state:"ACTIVE",step_type:"agent_response",text_delta:plan}});
+ emit({event:"result",result:{status:"SUCCESS",usage:{input_tokens:8,output_tokens:2}}});
+}else if (provider === "codex") {
+  emit({ type: "thread.started", thread_id: "smoke-codex-session" });
+  if (!hold && !resume) {
+    const item = { id:"call-1", type:"collab_tool_call", tool:"spawn_agent", sender_thread_id:"smoke-codex-session",
+      receiver_thread_ids:["smoke-child"], prompt:"Check the fixture", status:"completed" };
+    emit({type:"item.completed",item:{...item,agents_states:{"smoke-child":{status:"running",message:null}}}});
+    emit({type:"item.completed",item:{...item,id:"call-2",tool:"wait",prompt:null,
+      agents_states:{"smoke-child":{status:"completed",message:"Fixture checked"}}}});
+  }
+  const responseStart = "Fake " + label + (resume ? " resumed " : " first ");
+  emit({ type: "item.updated", item: { type: "agent_message", id: "smoke-agent-message", text: hold ? "Cancellation target " : responseStart } });
+  if (hold) {
+    setInterval(() => {}, 1000);
+  } else {
+    await delay(600);
+    emit({ type: "item.updated", item: { type: "agent_message", id: "smoke-agent-message", text: responseStart + "response." } });
+    await delay(100);
+    emit({ type: "turn.completed", usage: { input_tokens: 3, output_tokens: 5, total_tokens: 8 } });
+  }
+} else if (provider === "claude") {
+  emit({ type: "system", subtype: "init", session_id: "smoke-claude-session" });
+  if (normalizedPrompt.includes("hand off to claude") && !resume) {
+    const id = "toolu_review";
+    emit({type:"assistant",message:{id:"delegate",content:[{type:"tool_use",id,name:"Agent",input:{subagent_type:"Reviewer"}}]}});
+    emit({type:"user",parent_tool_use_id:id,message:{content:"Review the changes"}});
+    emit({type:"assistant",parent_tool_use_id:id,message:{id:"reply",content:[{type:"text",text:"The changes look good."}]}});
+    emit({type:"user",message:{content:[{type:"tool_result",tool_use_id:id,content:"Done"}]}});
+  }
+  if(args.includes("quota-fixture")){
+    emit({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text:"Completed: traced retry. Remaining: regression test."}}});
+    emit({type:"rate_limit_event",rate_limit_info:{status:"rejected",rateLimitType:"five_hour"}});
+    emit({type:"result",subtype:"error_during_execution"});
+    process.exitCode=1;
+  } else if (follow) {
+    emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Follow start " } } });
+    for (let index = 0; index < 16; index += 1) {
+      await delay(120);
+      const text = ("follow-chunk-" + index + " ").repeat(200);
+      emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+    }
+    emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Follow stream finished." } } });
+    await delay(100);
+    emit({ type: "result", subtype: "success", usage: { input_tokens: 4, output_tokens: 80, total_tokens: 84 } });
+  } else if (hold) {
+    emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Cancellation target " } } });
+    setInterval(() => {}, 1000);
+  } else {
+    emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: resume && normalizedPrompt.includes("approved multiphase") ? "Fake Claude resumed " : "Fake Claude " } } });
+    await delay(250);
+    emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "response." } } });
+    await delay(100);
+    emit({ type: "result", subtype: "success", usage: { input_tokens: 4, output_tokens: 6, total_tokens: 10 } });
+  }
+} else {
+  process.exit(2);
+}
+`;
+
+const nodePath = process.execPath.replaceAll('"', '""');
+const fakeCli = join(fakeBin, "fake-provider.mjs");
+await writeFile(fakeCli, fakeCliSource, "utf8");
+const wrapperPaths = {};
+for (const provider of ["codex", "claude", "agy", "gh"]) {
+  const wrapper = join(fakeBin, `${provider}.cmd`);
+  await writeFile(
+    wrapper,
+    `@echo off\r\n"${nodePath}" "%~dp0fake-provider.mjs" ${provider} %*\r\n`,
+    "utf8",
+  );
+  wrapperPaths[provider] = wrapper;
+}
+
+const environmentKeys = new Set([
+  "SYSTEMROOT",
+  "WINDIR",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "COMMONPROGRAMFILES",
+  "PATHEXT",
+  "PROCESSOR_ARCHITECTURE",
+  "PROCESSOR_IDENTIFIER",
+  "NUMBER_OF_PROCESSORS",
+  "PUBLIC",
+]);
+const smokeEnvironment = {};
+for (const [key, value] of Object.entries(process.env)) {
+  if (value !== undefined && environmentKeys.has(key.toUpperCase())) smokeEnvironment[key] = value;
+}
+const systemRoot =
+  Object.entries(smokeEnvironment).find(([key]) => key.toUpperCase() === "SYSTEMROOT")?.[1] ??
+  Object.entries(smokeEnvironment).find(([key]) => key.toUpperCase() === "WINDIR")?.[1];
+if (!systemRoot) throw new Error("Windows system root is not available for the Electron smoke.");
+const git = resolveProviderExecutable("git");
+assert.ok(git, "The desktop smoke needs Git on PATH.");
+smokeEnvironment.PATH = [fakeBin, join(systemRoot, "System32"), systemRoot, dirname(git)].join(";");
+smokeEnvironment.COMSPEC = join(systemRoot, "System32", "cmd.exe");
+smokeEnvironment.TEMP = temp;
+smokeEnvironment.TMP = temp;
+smokeEnvironment.USERPROFILE = tempRoot;
+smokeEnvironment.HOME = tempRoot;
+smokeEnvironment.APPDATA = appData;
+smokeEnvironment.LOCALAPPDATA = localAppData;
+smokeEnvironment.HOMEDRIVE = tempRoot.slice(0, 2);
+smokeEnvironment.HOMEPATH = tempRoot.slice(2);
+smokeEnvironment.CODEX_HOME = codexHome;
+smokeEnvironment.CLAUDE_CONFIG_DIR = claudeConfig;
+smokeEnvironment.VIBEINATOR_HOME = home;
+
+const electronPath = require("electron");
+let electronApp = null;
+
+async function launch() {
+  electronApp = await electron.launch({
+    executablePath: electronPath,
+    args: [`--user-data-dir=${userData}`, mainPath],
+    env: smokeEnvironment,
+  });
+}
+
+async function configureProvider(page, provider, executablePath) {
+  await page.locator("#configure-provider").click();
+  await page.locator("#provider").selectOption(provider);
+  await page.locator("#provider-executable-input").fill(executablePath);
+  await page.locator("#provider-form button[type=submit]").click();
+  await page.locator("#provider-dialog").waitFor({ state: "hidden" });
+}
+
+async function gracefulQuit() {
+  if (!electronApp) return;
+  const child = electronApp.process();
+  const exited = new Promise((resolveExit, rejectExit) => {
+    const timer = setTimeout(
+      () => rejectExit(new Error("Electron did not finish graceful shutdown.")),
+      20_000,
+    );
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolveExit();
+      else rejectExit(new Error(`Electron exited with code ${code}.`));
+    });
+  });
+  await electronApp.evaluate(({ app }) => {
+    setTimeout(() => app.quit(), 0);
+  });
+  await exited;
+  await electronApp.close();
+  electronApp = null;
+}
+
+try {
+  const init = await runGit(projectRoot, ["init", "-b", "smoke"], 15000, smokeEnvironment);
+  assert.equal(init.status, 0, init.stderr);
+  await writeFile(join(projectRoot, "summary.txt"), "tracked change\n");
+  const add = await runGit(projectRoot, ["add", "summary.txt"], 15000, smokeEnvironment);
+  assert.equal(add.status, 0, add.stderr);
+  await launch();
+  let page = await electronApp.firstWindow();
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.locator("#welcome").waitFor({ state: "visible" });
+  await page.locator("#projects").waitFor();
+
+  await page.waitForFunction(
+    () => {
+      const canvas = document.querySelector("#welcome canvas");
+      if (!canvas || canvas.width <= 300) return false;
+      return canvas
+        .getContext("2d")
+        .getImageData(0, 0, canvas.width, canvas.height)
+        .data.some((value) => value > 0);
+    },
+    undefined,
+    { polling: 250 },
+  );
+  await page.locator("#welcome-new-project").click();
+  await page.locator("#project-dialog").waitFor({ state: "visible" });
+  await page.locator("#project-name-input").fill("Commander smoke project");
+  await page.locator("#project-root-input").fill(projectRoot);
+  const setupPstack = page.getByRole("checkbox", { name: "Set up pstack" });
+  assert.equal(await setupPstack.isChecked(), false);
+  await setupPstack.check();
+  await page.locator("#project-form button[type=submit]").click();
+  await page
+    .locator("#projects .item-button")
+    .filter({ hasText: "Commander smoke project" })
+    .waitFor();
+
+  await configureProvider(page, "antigravity", wrapperPaths.agy);
+  const agyRow = page.locator("#usage-overview button").filter({ hasText: "Antigravity" });
+  await agyRow.getByText("88% left").waitFor();
+  const readsPath = join(fakeBin, "agy-reads");
+  const reads = await readFile(readsPath, "utf8");
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  await agyRow.hover();
+  const tip = page.getByRole("tooltip");
+  await tip.getByText("Gemini · Weekly").waitFor();
+  await tip.getByText("Gemini · 5h").waitFor();
+  await tip.getByText(/Updated/).waitFor();
+  await page.mouse.move(0, 0);
+  assert.equal(await readFile(readsPath, "utf8"), reads);
+  await page.locator("#configure-provider").click();
+  await page.locator("#show-usage").click();
+  await page.locator("#usage-result").getByText("88% left").waitFor();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await configureProvider(page, "codex", wrapperPaths.codex);
+  await page.locator("#configure-provider").click();
+  await page.locator("#show-usage").click();
+  await page.locator("#usage-result").getByText("78% left").waitFor();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.locator("#new-task").click();
+  await page.locator("#task-dialog").waitFor({ state: "visible" });
+  await page.locator("#task-title-input").fill("Streaming and recovery smoke");
+  await page.locator("#task-form button[type=submit]").click();
+  await page.locator("#task-title").getByText("Streaming and recovery smoke").waitFor();
+
+  await page.locator("#chat-tokens").getByText("0 tokens", { exact: true }).waitFor();
+  if ((await page.locator("#toggle-summary").getAttribute("aria-expanded")) !== "true")
+    await page.locator("#toggle-summary").click();
+  await page.getByRole("button", { name: "View diff for summary.txt" }).click();
+  await page.locator("#summary-diff pre").filter({ hasText: "+tracked change" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#toggle-summary").click();
+  await page.locator("#task-summary").waitFor({ state: "hidden" });
+  await page.locator("#toggle-summary").click();
+  await page.locator("#thread-details-button").click();
+  await page.locator("#thread-details").waitFor();
+  await page.keyboard.press("Tab");
+  assert.ok(
+    await page
+      .locator("#thread-details")
+      .evaluate((dialog) => dialog.contains(document.activeElement)),
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("#thread-details").waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.activeElement?.id === "thread-details-button");
+  await page.getByRole("button", { name: "Thread actions" }).click();
+  await page.getByRole("menu").waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  await page.locator("#prompt").fill("First Codex turn");
+  await page.locator("#send-turn").click();
+  await page.waitForFunction(() =>
+    Array.from(document.querySelectorAll(".message-content")).some(
+      (node) => node.textContent === "Fake Codex first ",
+    ),
+  );
+  assert.equal(await page.locator(".message-content").last().textContent(), "Fake Codex first ");
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Codex first response." })
+    .waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
+  );
+  assert.equal(await page.locator("#turn-mode").inputValue(), "resume");
+
+  assert.equal(await page.locator("#chat-tokens").textContent(), "8 tokens");
+  const agentThread = (provider) =>
+    page.locator("#summary-agents button").filter({ hasText: provider });
+  const childChat = page.locator("#task-summary #summary-chat");
+  await agentThread("Codex").click();
+  await childChat.filter({ hasText: "Fixture checked" }).waitFor();
+  assert.match(await childChat.innerText(), /Check the fixture/);
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.doesNotMatch(await page.locator("#chat").innerText(), /Fixture checked/);
+  await page.locator("#prompt").fill("Resume Codex session");
+  await page.locator("#send-turn").click();
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Codex resumed response." })
+    .waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
+  );
+
+  assert.ok(await childChat.isVisible());
+  await configureProvider(page, "claude", wrapperPaths.claude);
+  assert.equal(await page.locator("#turn-mode").inputValue(), "handoff");
+  await page.locator("#prompt").fill("Hand off to Claude");
+  await page.locator("#send-turn").click();
+  await page.locator(".message-content").filter({ hasText: "Fake Claude response." }).waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
+  );
+  assert.equal(await page.locator("#turn-mode").inputValue(), "resume");
+
+  assert.equal(await page.locator("#chat-tokens").textContent(), "26 tokens");
+  await agentThread("Claude").click();
+  await childChat.filter({ hasText: "The changes look good." }).waitFor();
+  assert.match(await childChat.innerText(), /Review the changes/);
+  assert.doesNotMatch(await childChat.innerText(), /Fixture checked/);
+  assert.doesNotMatch(await page.locator("#chat").innerText(), /The changes look good/);
+  await agentThread("Codex").click();
+  await childChat.filter({ hasText: "Fixture checked" }).waitFor();
+  await page.getByRole("button", { name: "Back to summary" }).click();
+  await page.locator("#summary-files").waitFor();
+  assert.equal(await childChat.count(), 0);
+  await page.locator("#prompt").fill("Follow behavior in transcript");
+  await page.locator("#send-turn").click();
+  await page.waitForFunction(() => {
+    const bodies = document.querySelectorAll(".message[data-role='assistant'] .message-content");
+    const body = bodies.item(bodies.length - 1);
+    return body?.textContent?.includes("follow-chunk-3") ?? false;
+  });
+  const attachedGap = await page.evaluate(() => {
+    const view = document.querySelector("#messages");
+    return view ? view.scrollHeight - view.clientHeight - view.scrollTop : Number.POSITIVE_INFINITY;
+  });
+  assert.ok(attachedGap <= 24, "an attached transcript reader should follow streamed growth");
+  await page.evaluate(() => {
+    const view = document.querySelector("#messages");
+    if (view) view.scrollTop = 0;
+  });
+  await page.waitForFunction(() => {
+    const bodies = document.querySelectorAll(".message[data-role='assistant'] .message-content");
+    const body = bodies.item(bodies.length - 1);
+    return body?.textContent?.includes("follow-chunk-7") ?? false;
+  });
+  const detachedTop = await page.evaluate(
+    () => document.querySelector("#messages")?.scrollTop ?? -1,
+  );
+  assert.equal(detachedTop, 0, "stream growth should not pull a reader away from older messages");
+  await page.evaluate(() => {
+    const view = document.querySelector("#messages");
+    if (view) view.scrollTop = view.scrollHeight;
+  });
+  await page.waitForFunction(() => {
+    const bodies = document.querySelectorAll(".message[data-role='assistant'] .message-content");
+    const body = bodies.item(bodies.length - 1);
+    return body?.textContent?.includes("follow-chunk-11") ?? false;
+  });
+  const reattachedGap = await page.evaluate(() => {
+    const view = document.querySelector("#messages");
+    return view ? view.scrollHeight - view.clientHeight - view.scrollTop : Number.POSITIVE_INFINITY;
+  });
+  assert.ok(reattachedGap <= 24, "scrolling back to the bottom should restore end-follow");
+  await page.locator(".message-content").filter({ hasText: "Follow stream finished." }).waitFor();
+  await page.waitForFunction(
+    () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
+  );
+  const settledGap = await page.evaluate(() => {
+    const view = document.querySelector("#messages");
+    return view ? view.scrollHeight - view.clientHeight - view.scrollTop : Number.POSITIVE_INFINITY;
+  });
+  assert.ok(settledGap <= 24, "the final settled transcript should remain attached to the bottom");
+
+  await page.evaluate(() => {
+    window.__commanderSmokeEvents = [];
+    window.commander.onEvent((event) => window.__commanderSmokeEvents.push(event));
+  });
+  const cancelEventOffset = await page.evaluate(() => window.__commanderSmokeEvents.length);
+  await page.locator("#prompt").fill("Hold generation for cancellation");
+  await page.locator("#send-turn").click();
+  await page.locator(".message-content").filter({ hasText: "Cancellation target" }).waitFor();
+  assert.equal(await page.locator("#messages canvas").count(), 0);
+  const mark = page.locator("#messages [role=status] .activity-mark");
+  await mark.waitFor();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const strip = mark.locator(":scope > span");
+  const offset = await strip.evaluate((el) => getComputedStyle(el).transform);
+  await page.waitForFunction((previous) => {
+    const strip = document.querySelector("#messages [role=status] .activity-mark > span");
+    return getComputedStyle(strip).transform !== previous;
+  }, offset);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await mark.evaluate((el) => el.getAnimations({ subtree: true }).length), 0);
+  await page.emulateMedia({ reducedMotion: null });
+  await page.locator("#stop-turn").click();
+  await page.locator("#send-turn").waitFor({ state: "visible" });
+  await page.waitForFunction(
+    () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
+  );
+  const cancelEvents = await page.evaluate(
+    (offset) => window.__commanderSmokeEvents.slice(offset),
+    cancelEventOffset,
+  );
+  const cancelRequestIds = new Set(cancelEvents.map((event) => event.requestId));
+  assert.equal(
+    cancelRequestIds.size,
+    1,
+    "all events from the cancelled generation must share its request ID",
+  );
+  const cancelRequestId = [...cancelRequestIds][0];
+  assert.ok(
+    cancelEvents.some(
+      (event) => event.type === "turn.stop-requested" && event.requestId === cancelRequestId,
+    ),
+  );
+  assert.ok(
+    cancelEvents.some(
+      (event) =>
+        event.type === "turn.finished" &&
+        event.requestId === cancelRequestId &&
+        event.outcome === "cancelled",
+    ),
+  );
+
+  await page.locator("#configure-provider").click();
+  await page.locator("#show-usage").click();
+  await page.locator("#usage-result").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#chat-tokens").textContent(), "110 tokens · 4/5 turns");
+  assert.match(await page.locator("#usage-result").textContent(), /82% left/);
+  assert.match(await page.locator("#usage-result").textContent(), /94 total/);
+  const meters = page.locator("#usage-result").getByRole("meter");
+  assert.deepEqual(
+    await meters.evaluateAll((nodes) =>
+      nodes.map((node) => Number(node.getAttribute("aria-valuenow"))).sort(),
+    ),
+    [55, 82],
+  );
+  assert.equal(
+    await page
+      .locator("#usage-overview button")
+      .filter({ hasText: "Claude" })
+      .locator("circle[pathLength]")
+      .getAttribute("stroke-dasharray"),
+    "82 100",
+  );
+  const countdown = await page.locator("#usage-result small").first().textContent();
+  assert.match(countdown, /Resets in/);
+  await page.waitForFunction(
+    (old) => document.querySelector("#usage-result small")?.textContent !== old,
+    countdown,
+  );
+  await writeFile(join(fakeBin, "offline"), "");
+  await page.locator("#refresh-usage").click();
+  await page
+    .locator("#usage-status")
+    .getByText(/Refresh failed/)
+    .waitFor();
+  assert.match(await page.locator("#usage-result").textContent(), /55% left/);
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+
+  const readResult = await page.evaluate(async () =>
+    window.commander.dispatch(crypto.randomUUID(), { type: "projects.list" }),
+  );
+  assert.equal(readResult.ok, true, "a project read should work after cancelling one generation");
+  await gracefulQuit();
+
+  await launch();
+  page = await electronApp.firstWindow();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.locator("#chat").waitFor({ state: "visible" });
+  await page.locator("#task-title").getByText("Streaming and recovery smoke").waitFor();
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Codex first response." })
+    .waitFor();
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Codex resumed response." })
+    .waitFor();
+  await page.locator(".message-content").filter({ hasText: "Fake Claude response." }).waitFor();
+  await page
+    .locator("#usage-overview")
+    .getByText(/82% left.*stale/)
+    .waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "claude");
+  assert.equal(await page.locator("#chat-tokens").textContent(), "110 tokens · 4/5 turns");
+  if ((await page.locator("#toggle-summary").getAttribute("aria-expanded")) !== "true")
+    await page.locator("#toggle-summary").click();
+  await agentThread("Claude").click();
+  await page.locator("#summary-chat").filter({ hasText: "The changes look good." }).waitFor();
+  await agentThread("Codex").click();
+  await page.locator("#summary-chat").filter({ hasText: "Fixture checked" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#summary-files").waitFor();
+  await page.locator("#configure-provider").click();
+  await page.waitForFunction(() => {
+    const text = document.querySelector("#provider-status")?.textContent ?? "";
+    return text.includes("Installed") && text.includes("signed in");
+  });
+  await page.locator("#show-usage").click();
+  await page
+    .locator("#usage-status")
+    .getByText(/Refresh failed/)
+    .waitFor();
+  await page.locator("#usage-result").getByText("55% left").waitFor();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.locator("#new-task").click();
+  await page.locator('.creation-segment[data-value="feature"]').click();
+  await page.getByRole("button", { name: "Link GitHub repository" }).click();
+  await page
+    .getByLabel("GitHub repository", { exact: true })
+    .fill("https://github.com/example/demo.git");
+  await page.locator("#task-form").getByRole("button", { name: "Save", exact: true }).click();
+  const search = page.getByLabel("Search open issues");
+  await search.fill("record an audit");
+  assert.equal(await page.getByText("Other work", { exact: true }).count(), 0);
+  await page.getByText("Compare audit designs", { exact: true }).click();
+  assert.equal(await page.locator("#task-title-input").inputValue(), "Compare audit designs");
+  assert.equal(await page.locator("#task-objective-input").inputValue(), "Record an audit log");
+  const guidance = () => page.getByRole("checkbox", { name: "Use pstack guidance", exact: true });
+  assert.equal(await guidance().isChecked(), true);
+  await page.getByRole("checkbox", { name: "Codex planner", exact: true }).check();
+  await page.getByRole("checkbox", { name: "Claude planner", exact: true }).check();
+  await page.locator("#task-form button[type=submit]").click();
+  await page
+    .locator(".workflow-plan-select")
+    .filter({ hasText: "Fake Claude response." })
+    .waitFor();
+  await page
+    .locator(".workflow-plan-select")
+    .filter({ hasText: "Fake Codex first response." })
+    .click();
+  await page.locator("#expand-plans").click();
+  await page
+    .locator("#plan-reader-content article")
+    .filter({ hasText: "Fake Claude response." })
+    .getByRole("button", { name: "Use this plan" })
+    .click();
+  assert.equal(await page.locator("#workflow-implement-provider").inputValue(), "claude");
+  await page.locator("#workflow-implement-model").fill("different");
+  assert.match(await page.locator("#workflow-reuse-note").textContent(), /fresh handoff/i);
+  await page.locator("#workflow-implement-model").fill("");
+  await page.getByRole("checkbox", { name: "Allow workspace writes", exact: true }).check();
+  assert.match(await page.locator("#workflow-reuse-note").textContent(), /reus|resum/i);
+  await page.locator("#workflow-implement-button").click();
+  await page.locator("#workflow-phase").getByText("implemented", { exact: true }).waitFor();
+  if ((await page.locator("#workflow-toggle").getAttribute("aria-expanded")) === "false")
+    await page.locator("#workflow-toggle").click();
+  await page.locator("#workflow-verify").waitFor();
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Claude resumed response." })
+    .waitFor({ state: "attached" });
+  assert.equal(await page.locator("#chat-tokens").textContent(), "28 tokens");
+  await page.locator("#workflow-verify-provider").selectOption("codex");
+  await page.locator("#workflow-verify-button").click();
+  await page.locator("#chat-tokens").getByText("36 tokens", { exact: true }).waitFor();
+  await gracefulQuit();
+  await launch();
+  page = await electronApp.firstWindow();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.locator("#chat-tokens").getByText("36 tokens", { exact: true }).waitFor();
+  await page.locator("#workflow-panel").waitFor();
+  await page.locator("#expand-plans").click();
+  await page.locator("#plan-reader-content").waitFor();
+  assert.equal(await page.locator("#plan-reader-content article").count(), 2);
+  await page.keyboard.press("Escape");
+  await page.locator("#plan-reader").waitFor({ state: "hidden" });
+  await page.locator("#workflow-toggle").click();
+  await page.getByRole("button", { name: "Mark complete" }).click();
+  await page.locator("#task-status").getByText("completed", { exact: true }).waitFor();
+  await page.locator("#toggle-nav").click();
+  assert.equal(await page.locator(".sidebar").isVisible(), false);
+  await page.keyboard.press("Control+b");
+  assert.equal(await page.locator(".sidebar").isVisible(), true);
+  await page.locator("#theme-toggle").click();
+  await page.locator("#new-task").click();
+  await page.locator('.creation-segment[data-value="bug"]').click();
+  await page.getByLabel("Search open issues").fill("#21");
+  await page.locator("#task-form").getByText("Other work", { exact: true }).click();
+  assert.equal(await page.locator("#task-title-input").inputValue(), "Other work");
+  assert.equal(await page.locator("#task-objective-input").inputValue(), "");
+  await page.locator("#task-title-input").fill("");
+  assert.equal(await guidance().isChecked(), true);
+  await guidance().uncheck();
+  assert.equal(await guidance().isChecked(), false);
+  await page.locator("#task-objective-input").fill("Missing audit record after retry");
+  await page.getByRole("checkbox", { name: "Antigravity planner", exact: true }).check();
+  await page.locator("#task-submit").click();
+  await page.locator(".workflow-plan-select").filter({ hasText: "Phase 24" }).waitFor();
+  await page.locator("#expand-plans").click();
+  assert.equal(await page.locator("#plan-reader-content article").count(), 3);
+  await page.locator(".comparison-topic select").selectOption("risks");
+  const third = page.locator("#plan-reader-content article").nth(2);
+  assert.match(await third.textContent(), /duplicate an entry/);
+  assert.doesNotMatch(await third.textContent(), /Phase 24/);
+  await page.locator(".comparison-topic select").selectOption("all");
+  await third.getByRole("button", { name: "Use this plan" }).click();
+  assert.equal(await page.locator("#workflow-implement-provider").inputValue(), "antigravity");
+  assert.equal(
+    await page.getByRole("checkbox", { name: "Allow workspace writes", exact: true }).isChecked(),
+    false,
+  );
+  await page.locator("#usage-overview button").filter({ hasText: "Antigravity" }).click();
+  await page.locator("#usage-result").getByText("88% left").waitFor();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "codex");
+  await page.locator("#workflow-implement-provider").selectOption("claude");
+  await page.locator("#workflow-implement-model").fill("quota-fixture");
+  await page.locator("#workflow-fallbacks summary").click();
+  await page.getByRole("checkbox", { name: "Allow fallback to Codex", exact: true }).check();
+  await page.getByRole("checkbox", { name: "Allow workspace writes", exact: true }).check();
+  await page.locator("#workflow-implement-button").click();
+  await page.locator("#workflow-phase").getByText("implemented", { exact: true }).waitFor();
+  const checkpoint = await page.locator("#workflow-checkpoint").textContent();
+  assert.match(checkpoint, /claude · quota exhausted/);
+  assert.match(checkpoint, /traced retry/);
+  assert.match(checkpoint, /codex · completed/);
+  assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "codex");
+  await page.keyboard.press("Control+n");
+  await page.locator("#task-title-input").fill("Delivery recovery fixture");
+  await page.locator("#task-submit").click();
+  await page.locator("#task-title").getByText("Delivery recovery fixture").waitFor();
+  await page.locator("#prompt").fill("Uncertain delivery fixture");
+  await page.locator("#send-turn").click();
+  await page.locator("#recovery-panel").waitFor();
+  assert.ok(await page.locator("#send-turn").isDisabled());
+  await gracefulQuit();
+  await launch();
+  page = await electronApp.firstWindow();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.locator("#recovery-panel").waitFor();
+  assert.ok(await page.locator("#send-turn").isDisabled());
+  assert.equal(
+    await page
+      .locator(".message-content")
+      .filter({ hasText: "Uncertain delivery fixture" })
+      .count(),
+    1,
+  );
+  await page.locator("#recovery-panel button").click();
+  assert.ok(await page.getByRole("button", { name: "Save recovery note" }).isDisabled());
+  await page.locator("#recovery-dialog select").selectOption("failed");
+  await page
+    .locator("#recovery-dialog textarea")
+    .fill("Offline fixture exited without a terminal record.");
+  await page.getByRole("button", { name: "Save recovery note" }).click();
+  await page.locator("#recovery-panel").waitFor({ state: "hidden" });
+  await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
+  assert.deepEqual(pageErrors, [], "the renderer should not throw during startup or recovery");
+  console.log(
+    "Commander Electron smoke passed: Git diff, subagent chat, streaming, resume, handoff, exact cancellation, usage, comparison, session reuse, verification, completion, three-way bug planning, quota fallback, keyboard focus, uncertain delivery, reconciliation and state roundtrip.",
+  );
+} finally {
+  if (electronApp) {
+    try {
+      await electronApp.close();
+    } catch {
+      /* The smoke failure remains the useful error. */
+    }
+  }
+  await rm(tempRoot, { recursive: true, force: true });
+}

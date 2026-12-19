@@ -1,17 +1,14 @@
 {
-  "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "ignorePatterns": [
-    ".plans",
-    "dist",
-    "dist-electron",
-    "node_modules",
+    "**/dist/**",
+    "**/dist-electron/**",
+    "**/node_modules/**",
+    ".tmp/**",
+    ".synara-*/**",
+    ".tools/**",
+    "release/**",
     "bun.lock",
-    "*.tsbuildinfo",
-    "**/routeTree.gen.ts",
-    "apps/web/public/mockServiceWorker.js",
-    ".synara-audit-source",
-    ".tmp",
-    ".tools"
+    "*.tsbuildinfo"
   ],
   "sortPackageJson": {}
 }

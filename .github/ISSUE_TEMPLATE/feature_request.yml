@@ -27,11 +27,12 @@ body:
       label: Area
       description: Which part of the project would this change affect?
       options:
-        - apps/web
-        - apps/server
-        - apps/desktop
-        - packages/contracts or packages/shared
-        - Build, CI, or release tooling
+        - apps/commander (CLI, providers, storage)
+        - apps/shell (Electron host)
+        - apps/chat (renderer)
+        - packages/contracts
+        - packages/shared
+        - scripts, build, or verification
         - Docs
         - Not sure
     validations:
@@ -42,7 +43,7 @@ body:
     attributes:
       label: Problem or use case
       description: What are you trying to do? What is hard, slow, or impossible today?
-      placeholder: I want to reconnect to an existing provider session after a browser refresh without losing the current thread state.
+      placeholder: I want to stop a turn from the CLI and inspect the same durable task history in the desktop app.
     validations:
       required: true
 
@@ -51,7 +52,7 @@ body:
     attributes:
       label: Proposed solution
       description: Describe the behavior, API, or UX you want.
-      placeholder: Persist enough session metadata so the client can discover and reattach to the active provider session on load.
+      placeholder: Persist the turn's recovery state and let the user reconcile uncertain delivery before explicitly continuing.
     validations:
       required: true
 
@@ -60,7 +61,7 @@ body:
     attributes:
       label: Why this matters
       description: Who benefits, and what outcome does this unlock?
-      placeholder: This would make reconnects predictable during network drops and reduce accidental duplicate sessions.
+      placeholder: This would make cross-client recovery predictable and reduce accidental duplicate sends.
     validations:
       required: true
 
@@ -69,7 +70,7 @@ body:
     attributes:
       label: Smallest useful scope
       description: What is the narrowest version of this request that would still solve your problem?
-      placeholder: A first pass only needs to support restoring the active session for the current thread.
+      placeholder: A first pass should report observed turn evidence and keep uncertain requests from replaying automatically.
     validations:
       required: true
 
@@ -78,7 +79,7 @@ body:
     attributes:
       label: Alternatives considered
       description: Workarounds, prior art, or other approaches you considered.
-      placeholder: I currently work around this by manually restarting the provider session, but that loses in-flight context.
+      placeholder: I currently avoid retrying an uncertain turn until I can determine whether the provider received it.
 
   - type: textarea
     id: tradeoffs
