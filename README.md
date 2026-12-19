@@ -192,7 +192,9 @@ Clef receives a bounded, credential-redacted source excerpt to classify retentio
 
 ## Importing an offline Vibeinator database
 
-The importer accepts supported Vibeinator database versions 141 through 147. Before importing, stop the old app and provider processes and make an offline copy of the entire old data home, including SQLite sidecars and managed files. Use the copy as the source and keep it unchanged.
+The importer accepts Vibeinator database versions 141 through 147. If Vibeinator has already upgraded your database to version 148 or 149, Commander cannot import it. Keep the upgraded database intact. You can import an earlier supported backup, but it will only contain history through the backup date.
+
+Before importing, stop the old app and provider processes and make an offline copy of the entire old data home, including SQLite sidecars and managed files. Use the copy as the source and keep it unchanged.
 
 Point VIBEINATOR_HOME at a separate Commander home. Replace the source path below with the backed-up `userdata/state.sqlite` path:
 
