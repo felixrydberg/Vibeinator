@@ -1,160 +1,226 @@
-# Vibeinator
+# Commander
 
-A desktop app for working with Codex and Claude while preserving project context across sessions and provider switches.
+Commander is a local-first coding-agent workspace with a CLI and one Electron desktop app. The Vibeinator repository stores project and task history in SQLite and supports Codex, Claude Code, and Antigravity provider CLIs.
 
-Status: the desktop baseline, SQLite archive storage, Codex/Claude native capture, [capture failure/replay guarantees](docs/CAPTURE-REPLAY.md), [project history search/exact reads](docs/PROJECT-HISTORY.md), [summary revision storage](docs/SUMMARY-REVISIONS.md), [bounded, durable handoff dispatch](docs/HANDOFF-PACKETS.md), the [decision-engine client](docs/DECISION-ENGINE.md) and [durable retention classification](docs/RETENTION-CLASSIFICATION.md) are implemented. Conversations restore paused after restart. Automatic summary generation and summary/context panels remain planned. Windows is the current CI gate; Linux qualification is deferred.
+Try the standalone CLI with Node.js 24.13.1 or later in the Node 24 series. No dependency installation is needed for this command:
 
-The [Synara audit](docs/SYNARA-AUDIT.md) maps the existing implementation and confirmed gaps. The [implementation draft](docs/IMPLEMENTATION-DRAFT.md) defines issues, dependencies, acceptance criteria, and milestone order. The [tracker](docs/IMPLEMENTATION-TRACKER.md) links twenty GitHub issues and records delivery state. The [adoption report](docs/BASELINE-ADOPTION.md) records passing checks and remaining qualification. [UPSTREAM.md](UPSTREAM.md) records the source revision and retained notices.
+    node apps/commander/src/bin.ts --help
 
-## Run the desktop app
+The replacement and recovery rationale is recorded in [docs/COMMANDER.md](docs/COMMANDER.md), with implementation decisions in [docs/decisions.tsv](docs/decisions.tsv). [UPSTREAM.md](UPSTREAM.md) records source provenance and license notices.
 
-Use Node 24.13.1 or newer within Node 24, and Bun 1.4.4.
+## Requirements and desktop setup
 
-```sh
-bun install --frozen-lockfile
-bun run dev --dry-run
-bun run dev
-```
+- Node.js 24.13.1 or later in the Node 24 series (the package engine is below 25).
+- Bun 1.4.4.
+- Install and authenticate any provider CLI you plan to use. Commander uses the installed provider's own login and permission behavior.
 
-`bun run build` builds the desktop and its backend/renderer dependencies. `bun run start` opens that build. `bun run package:desktop` creates an unsigned installer for the current platform; on Windows, `bun run dist:desktop:win` creates the x64 NSIS installer. Packaging does not publish a release. Native packaging requirements are documented in the inherited [release guide](docs/release.md); its Synara publishing instructions do not apply to Vibeinator.
+From the repository root:
 
-The desktop is the only product. Bun workspaces and Turborepo keep `apps/desktop` (Electron), `apps/web` (embedded React renderer), `apps/server` (private backend), `packages/contracts`, `packages/shared`, and `scripts` separate. The renderer and backend are internal components, not separately shipped apps. New applications or libraries can be added under `apps/*` or `packages/*`; internal `@synara/*` names remain for now to preserve existing imports.
+    bun install --frozen-lockfile
+    bun run typecheck
+    bun run dev
 
-Vibeinator uses `~/.vibeinator` for packaged backend data, `~/.vibeinator-dev` during desktop development, and separate Electron profiles. Override backend data with `VIBEINATOR_HOME` or `--home-dir`; inherited `SYNARA_HOME` is ignored. To test with disposable data, run `bun run dev --home-dir ./.vibeinator/test-run --dry-run` before removing `--dry-run`. Automatic updates have no feed by default, and parallel Beta installation is disabled until Vibeinator owns its release channel.
+The development command builds and starts the desktop app. Use `bun run build` to build it, then `bun run start` to open the existing build. The `commander` script runs the local CLI:
 
-## Synara foundation
+    bun run commander help
+    bun run commander project list
 
-Use [Synara](https://github.com/Emanuele-web04/synara) as the application base and retain as much of its working implementation as possible. Take ownership of a pinned source revision without planning ongoing upstream merges. Preserve its license and copyright notices.
+## Local data
 
-Keep the Electron/React interface, provider adapters, streaming pipeline, authentication, approval handling, session lifecycle, editor, Git/browser tools, and packaging wherever they satisfy the requirements below. The main changes are how conversation information is stored, summarized, retrieved, and handed between providers. Assess existing behavior before replacing a component; remove features only when they interfere with the intended workflow or impose a demonstrated maintenance or performance cost.
+Commander stores its database at `VIBEINATOR_HOME/userdata/commander.sqlite`. VIBEINATOR_HOME defaults to `~/.vibeinator`. Keep this directory outside any working project so provider tools cannot read Commander history through the project root. Set VIBEINATOR_HOME to a separate directory for an isolated project, migration, or verification run. The database uses SQLite WAL mode with full synchronous commits. Close Commander before copying its home so the database and sidecars form a consistent backup.
 
-## Implementation order
+For example, set a private workspace home outside the repository before adding a project.
 
-1. Import a pinned Synara baseline and verify its Windows build, Codex/Claude streaming, approvals, and session recovery.
-2. Adapt existing SQLite persistence and event capture to the authoritative conversation-storage requirements below.
-3. Add separate project and chat/goal summaries, with Cloudflare Clef through Ollama for retention classification.
-4. Adapt provider handoffs to use persisted summaries and bounded recent history while retaining the existing provider integrations.
-5. Fill gaps in goals, tool routing, context limits, and editor/Git review by extending the retained components.
+PowerShell:
 
-## Desktop and storage
+    $env:VIBEINATOR_HOME = "$env:LOCALAPPDATA\Commander-dev"
+    bun run commander project create . --name "Vibeinator" --objective "Improve the Commander workspace"
 
-Retain Synara's Electron + TypeScript/React desktop, Bun/Effect backend, SQLite integration, build tooling, and test framework. Target Windows first, keeping path and process handling portable. Preserve the existing typed frontend/backend transport and isolated preload boundary; database access, subprocesses, and privileged tools belong outside the renderer. Avoid changing runtimes, database drivers, or packaging tools as part of the storage and handoff work.
+POSIX shell:
 
-Provide projects/chats, a streaming conversation with expandable tool activity, provider/model selection, goal controls, history search, separate summary panels, and executable/decision-engine settings.
+    export VIBEINATOR_HOME="$HOME/.vibeinator-commander-dev"
+    bun run commander project create . --name "Vibeinator" --objective "Improve the Commander workspace"
 
-SQLite is the full source of truth. Store projects, chats, goals, turns, provider sessions, ordered events, summary revisions, and classification results in application data. Enable foreign keys, WAL, transactional migrations, and FTS5 history search.
+The CLI resolves a local project path such as `.` to an absolute path. Stored and imported project roots must already be absolute.
 
-The [durable information contract](docs/DURABLE-INFORMATION.md) defines the storage records, source identities, migration/backout rules and synthetic upgrade fixtures. Full conversation and objective text belongs in SQLite. Binary attachment bytes remain in the existing managed file store with durable SQLite metadata, availability and references; a SQLite-only backup does not include those external bytes. Retain WAL/NORMAL durability across process crashes; recent commits may be lost after an OS crash or power failure.
+## CLI
 
-The [archive storage layer](docs/NATIVE-ARCHIVE.md) provides transactional, chunked payloads, integrity-checked paged reads and a resumable backfill of surviving normalized content. [Codex capture](docs/CODEX-CAPTURE.md) and [Claude capture](docs/CLAUDE-CAPTURE.md) record owned coding-session data before preview clipping or native dispatch, with credential exclusions and bounded archive queues. Shared durable projection/replay guarantees follow in VIB-007. Old materialized-goal file references are explicitly marked as not imported, rather than presented as recovered full objectives.
+Create a task from the project ID returned by project creation, then start a provider turn:
 
-Extend the existing event store, schema, migrations, and UI projections where practical. Audit which raw and normalized events Synara already persists, then add the missing capture and metadata at those boundaries. Maintain one authoritative conversation history and keep retained UI projections consistent with it. Schema changes must preserve existing conversations and be verified against a database from the pinned baseline.
+    bun run commander task create <project-id> "Review storage recovery" --objective "Find and fix recovery defects"
+    bun run commander provider list
+    bun run commander provider probe codex
+    bun run commander chat <task-id> codex "Inspect the recovery path and report findings"
 
-Persist user input before dispatch and incoming events before display. Preserve raw provider payloads alongside normalized messages, tool calls/results, timestamps, approvals, usage, errors, and interruption state. Context filtering must not delete stored history.
+Prompt text can be passed as arguments or read from standard input. When a prompt is omitted, the CLI reads the full non-interactive stdin stream:
 
-Reconstruct the UI from SQLite on restart. Mark unfinished turns interrupted and goals paused. Require explicit Resume or new input before continuing restored coding work, including saved queues and usage-limit waits. See the implemented [restart policy](docs/RESTART-POLICY.md). Database write failures stop dispatch and interrupt active work.
+    Get-Content .\prompt.txt -Raw | bun run commander chat <task-id> codex
 
-## Embedded editor and Git review
+The same input rule applies to resume and handoff send:
 
-Reuse Synara's existing editor and Git review surfaces, extending them to meet these requirements. Embed [Monaco Editor](https://github.com/microsoft/monaco-editor), the editor used by VS Code, in a resizable panel alongside the conversation. Provide project-file navigation, file tabs, syntax highlighting, editing, and explicit save with an unsaved-change indicator. Monaco supplies the editor; the full VS Code workbench and extension system are outside V1 scope.
+    bun run commander resume <task-id> <latest-turn-id> codex "Continue with this new request"
+    bun run commander handoff send <latest-turn-id> claude "Continue the task with this request"
 
-Show added, modified, and deleted lines through Monaco gutter decorations. Provide a changed-file list and inline or side-by-side review through Monaco's diff editor. Distinguish unstaged changes (index versus working copy) from staged changes (HEAD versus index). Update editor markers against the index as the user edits, including unsaved text; handle untracked files and repositories without a first commit.
+Use `bun run commander help <topic>` for command-specific syntax. The command groups are:
 
-Run Git operations, file reads/writes, and file watching outside the renderer, using the Git CLI and existing typed frontend/backend bridge. Monaco receives file contents, comparison baselines, and change markers; it does not access the filesystem or launch commands directly. Restrict file access to the current project with resolved-path and symlink checks. Detect external edits, including agent writes, and require conflict resolution before overwriting a changed file with an unsaved buffer.
+| Group               | Commands                                                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Projects and tasks  | `project list/create/show/update/doctor`, `task list/create/show/update/usage/overview/diff`, `task worktree create/status/remove` |
+| Provider turns      | `chat`, `continue`, `resume`, `handoff send`, `stop`, `reconcile`, `panel run/show/list`                                           |
+| History and context | `history get/search`, `events get`, `summary get/refresh`, `handoff prepare`, `recall`, `artifacts`, `decisions`                   |
+| Providers           | `provider list/probe/configure/usage`                                                                                              |
+| Import              | `migrate`                                                                                                                          |
 
-Load Monaco and its language workers only when the editor is opened. Reuse the editor surface across tabs, preserve per-file view state, and dispose unused models and listeners. Bundle editor assets locally and keep file loading and Git refreshes asynchronous so they do not block conversation streaming.
+Add `--json` to emit committed stream events as JSON lines and the final command result as JSON. In normal mode, streamed assistant text goes to stdout and status messages go to stderr. A failed or uncertain provider turn exits nonzero. Ctrl+C exits with status 130.
 
-## Providers and handoff
+## Thread summary
 
-Retain Synara's provider interfaces and adapters for availability, session start/resume, streamed turns, permission responses, interruption, and disposal. Add persistence and handoff integration at the existing lifecycle boundaries rather than introducing a parallel provider abstraction.
+Use **Toggle summary** in the thread header to show or hide the right sidebar. Select a tracked file to preview its diff. **Refresh summary** picks up edits made outside Commander. The CLI uses the same commands as the desktop.
 
-- Codex: retain the existing `codex app-server` integration.
-- Claude: retain the existing Claude Agent SDK/Claude Code integration and session handling.
-- Preserve existing authentication, permission settings, approval UI, and cancellation behavior. Storage and handoff changes must not broaden permissions or replace the provider approval mechanisms.
+Select a Codex or Claude subagent to read the main agent's requests and the subagent's replies alongside the main conversation. You can keep chatting in the main thread, switch subagents in the list or select **Back to summary** to see Git changes again.
 
-Resume the current native session for ordinary same-provider turns, sending only new input. Native sessions are execution state, not the authoritative conversation store.
+    bun run commander task overview <task-id>
+    bun run commander task overview <task-id> --json
+    bun run commander task diff <task-id> "src/example.ts" --json
 
-Every provider switch starts a fresh native session, including a switch back to a previously used provider. Bootstrap it with the project summary, chat/goal summary, objective/status, and recent raw messages. Use the same recovery path if a native session is unavailable.
+Git shows staged and unstaged changes together against HEAD in the task worktree or project folder. Other tasks can edit the same folder. The list includes untracked filenames and excludes submodules. Renames appear as a deletion and an addition. A new repository uses an empty tree as its base. Commander skips Git for imported projects. File lists stop at 200 entries and diff previews at 65,536 characters. Check the truncation flags in the JSON before treating a result as complete.
 
-Keep the app conversation identity and its stored history across switches. Adapt Synara's existing handoff workflow so a provider session is linked to that conversation and its exact bootstrap packet. Do not copy the conversation into a second authoritative transcript or replay stored tool calls for execution.
+The count covers distinct subagents reported in the task's latest 256 subagent events. Older turns without these events have no subagent history. The JSON field `value.overview.subagents` includes the read-only messages, each limited to 4,096 characters. A subagent with no reported final state shows as unknown after its parent turn ends.
 
-Default handoff: latest 12 user/agent messages within 24,000 characters, plus summaries capped at 8,000 characters each. Preserve chronological order and the latest user request. Identify omitted context, provide SQLite history-search instructions, and store the exact handoff packet. A switch during a turn waits for completion unless the user chooses interruption.
+- [Codex](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs) can report child thread IDs, requests and final replies.
+- [Claude Code](https://code.claude.com/docs/en/headless#follow-subagent-messages) can forward child messages. Commander sets `CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1` for Claude turns unless you already set it. Commander ignores thinking blocks.
 
-## Goals
+## Providers, models, and usage
 
-Goals behave like Codex goals: persist an objective and continue at idle turn boundaries until completion, a blocker, or a user pause. Default to no time, turn, or cost cap.
+Provider probes report installation, version, authentication state, supported session and usage capabilities, and any model information the provider exposes. Codex's visible model list comes from its `debug models --bundled` probe. Treat those entries as suggestions. Commander also accepts a custom safe Codex model ID. Claude accepts a supplied model ID or alias and lets Claude validate it. When Antigravity reports a model catalog, Commander checks supplied IDs against that catalog.
 
-Track active, paused, blocked, and completed states. Pending approvals, failures, queued user input, and turns without meaningful progress stop automatic continuation. The coding agent reports progress/completion with evidence through `vibe.repo`; Clef does not judge coding correctness. Allow one active coding turn per project. Do not run goals while the app is closed or silently resume them after restart.
+Configure a provider executable with `provider configure <provider> --executable <path>`. Use a bare command name resolved through PATH, such as `codex`, or an absolute executable path. Absolute paths can contain spaces. Do not append shell arguments. Use `--clear-executable` to restore the provider default.
 
-## Summaries
+New tasks default to the `read-only` permission profile (Codex `--sandbox read-only`, Claude `--permission-mode plan`, Antigravity [`--mode plan`](https://antigravity.google/docs/cli/modes/)). Tasks can opt into `--permission-profile workspace-write` (Codex `--sandbox workspace-write`, Claude `--permission-mode acceptEdits`, Antigravity `--mode accept-edits`). The provider CLI enforces its own mode and approvals. An approval request in headless mode can result in a `turn.approval` event and an `approval_required` failure.
 
-Maintain two independently revisioned summaries:
+## Compare plans and implement a feature or bug fix
 
-| Project summary                  | Chat/goal summary            |
-| -------------------------------- | ---------------------------- |
-| Architecture decisions           | Current objective            |
-| Important implementation details | Current implementation state |
-| Completed major work             | Recent decisions             |
-| Known problems                   | Active problems/blockers     |
-| Failed approaches to avoid       | Outstanding work             |
+To start from a GitHub issue, sign in with `gh auth login` and enter `owner/repository` or a GitHub.com repository URL when creating the project. For an existing project, open **New thread**, choose **Feature** or **Bug**, then **Link GitHub repository**. Use **Change** to edit or unlink it. The CLI accepts `--github owner/repository` on `project create` and `project update`, and `--github -` on `project update` to unlink.
 
-After each successful coding turn, Clef [classifies bounded source sections](docs/RETENTION-CLASSIFICATION.md) for retention and category. Candidate source-event IDs, classifications and resumable section positions are stored atomically. An unavailable decision engine conservatively leaves information pending. Explicit objective/status changes always enter the chat-summary candidate queue without inference.
+Commander loads up to 200 recent open issues through the GitHub CLI. Search locally by number, title or description. Selecting a result replaces the thread name and description. Review the copied text before choosing **Start planning**. Commander saves the original repository and issue number with the workflow. Each planner, including the one combining proposals, receives the issue URL and your edited text. With pstack enabled, the same prompt requests the appropriate pstack playbook. Comments and labels are not fetched automatically. Manual entry remains available offline.
 
-The active coding provider rewrites summaries in a separate, tool-disabled maintenance session after five completed turns with pending retained information, and before handoff or goal completion. Deduplicate, replace superseded facts, and resolve completed blockers; do not append every message.
+In **New thread** (Ctrl+N), choose **Feature** or **Bug**. Chat keeps the ordinary conversation flow. Auto suggests T1 through T4 from the title and description locally. Override it to control planning depth. T4 requires manual handoffs. Select one or more planners, optional model IDs, pstack guidance, and whether to isolate each proposal in its own Git worktree. Planning is read-only. Worktrees run in parallel from the Git base and exclude uncommitted changes from the original directory. Shared-root plans run in sequence.
 
-Save revisions atomically with source references and processed-event watermarks. Failed rewrites preserve previous summaries and pending candidates. If refresh fails during handoff, use existing summaries plus a bounded, marked unsummarized excerpt.
+Use **Full comparison** for a larger reader. Topic filters show matching passages from each proposal. You can ask a judge for a combined proposal. Selecting a plan sets the implementer to its author. Change the provider or model independently, then authorize workspace writes. This grants write access for that implementation and its selected fallback turns only. Verify separately to get a read-only review. Open **Review & verify** to inspect the result, request revisions or explicitly mark the thread complete. **Details** holds permissions, instructions, worktrees, summaries, evidence and decisions. Ctrl+B toggles the sidebar.
 
-## Local decision engine: Cloudflare Clef
+Commander resumes the selected planner's latest session when the task, provider, requested model, worktree and session support match. A blank model means the provider default. Pin a model for a reproducible selection. Resume sends a short instruction and retains the session's context. Cache hits depend on the provider. Cards and checkpoints show cached input when reported. Changing models or providers uses a fresh handoff with the selected plan. Stale source turns or changed working directories require review.
 
-Use Cloudflare Clef through Ollama as the default local decision model. Clef requires **Ollama 0.35.1 or later** and supports the Jev/System One API. See the [official Ollama model page](https://ollama.com/library/clef) and [Cloudflare announcement](https://developers.cloudflare.com/changelog/post/2026-10-01-clef-workers-ai/).
+Fallbacks are opt-in per implementation and tried in your selected order. A confirmed terminal quota failure can trigger a fresh handoff to an authorized provider with a live quota reading. Missing, stale, expired or exhausted quota readings cannot authorize automatic dispatch. Stop, generic rate limits, ambiguous delivery, approval failures and restart never trigger automatic retries. A paused task remains available for manual recovery.
 
-Install the model separately:
+CLI examples use explicit routes. Substitute the current task ID returned by each command, since implementing another planner's proposal activates its task. Use `--json` to see full proposals or `task show <task-id> --json` to reopen a comparison.
 
-```powershell
-ollama pull clef
-```
+    bun run commander workflow plan <project-id> "Add audit events" --kind feature --tier 3 --planners codex,claude --pstack --worktrees --json
+    bun run commander workflow synthesize <task-id> --judge codex --json
+    bun run commander workflow implement <task-id> <plan-turn-id> --implementer claude --allow-workspace-write --fallbacks antigravity:<model-id>
+    bun run commander workflow verify <active-task-id> --verifier codex --json
 
-[Decision-engine client](docs/DECISION-ENGINE.md) defaults:
+## pstack harness workflows
 
-```json
-{
-  "endpoint": "http://localhost:11434/v1/systemone",
-  "model": "clef"
-}
-```
+Commander supports developing external repositories with pstack skills across Codex, Claude, and Antigravity:
 
-Define `DecisionEngine.decide(state, questions)` using typed System One questions, initially `choice`. Requests carry `model`, `state`, and named `questions`; responses contain named `answers`. Use the HTTP API directly rather than generating classifications through a chat prompt.
+- **Permission profiles & pinned mode:** Pass `--permission-profile workspace-write`, `--pin "<instruction>"`, `--pin-path <abs-path>`, and `--finish-condition "<text>"` on `task create` or `task update`. Every turn records its profile, exact pinned preamble, and resolved path. `provider probe` reports pstack installation per provider.
+- **Worktree-backed parallel tasks:** Use `task worktree create <task-id> [--base <branch>]`, `task worktree status <task-id>`, and `task worktree remove <task-id> [--dry-run]`. Worktrees live under `VIBEINATOR_HOME/worktrees/<project-id>/<task-id>` outside every project root, and owner leases scope to `(project_id, execution_root)` so parallel worktree tasks run concurrently while shared-root tasks remain serialized. Removal refuses when the worktree is dirty.
+- **Cross-vendor panels & seat tasks:** Run `panel run <project-id> <prompt...> --providers codex,claude,antigravity --judge claude [--worktrees] [--base <branch>]` to fan out across sibling read-only `seat` tasks and hand results to a judge on another vendor. Create standalone seats with `task create <project-id> "<title>" --seat` and consume `chat ... --json` (which includes `assistantText`, `turn`, and `task`).
+- **Bounded recall:** Prepare a redacted, bounded recall packet with `recall <task-id> [--scope task|project] [--days <N>] [--query <text>]` and attach it to the next turn with `chat ... --recall <handoff-id>` or `continue ... --recall <handoff-id>`. Providers never read SQLite directly.
+- **Continue turns & finish conditions:** Start a user-initiated continue turn with `continue <task-id> <provider> [prompt...]`. Each continue turn records a new request before dispatch and stores `finishVerdict` (`met`, `not-met`, or `inconclusive`) plus `finishEvidence` without auto-completing the task.
+- **Evidence & project doctor:** Inspect recorded artifacts (screenshots, videos, traces, `decisions.tsv`, PR links) with `artifacts <task-id>` and `decisions <task-id>`. Run `project doctor <project-id> --json` for a read-only readiness check (pstack per provider, `AGENTS.md`, `verify-<app>` skill, git/worktree state, permission profile, `~/.agents/pstack-models.md`) with fix suggestions.
 
-Configure the endpoint, model, timeout, and optional credential so a hosted Jev/System One-compatible engine can replace Ollama mainly through configuration. `clef-flash` is an optional smaller model selection; `clef` remains the default.
+### Account quota
 
-The backend client is implemented; classification and summary refresh remain planned. It runs only when called, returns conservative typed fallbacks when unavailable or invalid, and keeps optional credentials in the existing secret store. Settings UI remains deferred.
+The desktop displays saved quota at startup while checking for updates. It checks the shared cache every minute, when a quota resets, when the window regains focus and after a turn finishes. Hover over a provider for reset times and the last update. The sidebar prioritizes session or five-hour limits and uses the selected Antigravity model group when known. Rings turn amber below 25% and red below 10%. Click a provider row for details, or open the **Configure providers** gear to change the active provider and view **Usage**. Each available limit shows the remaining percentage or count and a countdown when the provider supplies a reset time. **Refresh** requests a new reading. The same operations work from the CLI.
 
-Clef selects information worth retaining, categorizes it, chooses among allowed local operations, and filters irrelevant context. Claude/Codex write summaries and make coding and architectural decisions. Clef never grants permissions or decides that a goal is correctly implemented.
+    bun run commander provider usage codex
+    bun run commander provider usage claude --refresh
+    bun run commander provider usage antigravity --json
 
-Validate responses. Confidence measures concentration of model probabilities, not a guarantee of correctness. On timeouts, unavailable models, or malformed responses, retain uncertain candidates and use deterministic routing/filtering rather than losing context or blocking ordinary chats.
+| Provider    | Source                                                                                                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Codex       | The local [app-server](https://learn.chatgpt.com/docs/app-server) supplies ChatGPT quota windows through `account/rateLimits/read` and a credit balance when available.                                                                          |
+| Claude      | Commander requests the built-in `/usage` report with tools and session persistence disabled. [Structured limits](https://code.claude.com/docs/en/agent-sdk/typescript#sdkusagereport) depend on the CLI version, account plan and authorization. |
+| Antigravity | [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/) requires version 1.5.22 or later and a supported sign-in.                                                                                                              |
 
-## Tools and context efficiency
+The CLI and desktop share a five-minute SQLite cache. A passed reset time triggers a new read on the next request. If refresh fails, the last successful snapshot keeps its original timestamp and is marked stale. Automatic retries wait one minute. Use `--refresh` at any time. A passed reset never implies replenishment. JSON includes `source` (live, cached, stale or unavailable), `observedAt` and the available `remainingPercent`, `remaining`, `resetsAt` and `resetInSeconds` for each window. Recorded tokens cover local turns for the selected provider and cannot establish account quota.
 
-Expose four working MCP capabilities alongside native provider tools:
+### Chat tokens
 
-| Capability     | Initial operations                                                           |
-| -------------- | ---------------------------------------------------------------------------- |
-| `vibe.files`   | List, search, read relevant file sections                                    |
-| `vibe.repo`    | Status, diff hunks, goal-state reporting                                     |
-| `vibe.history` | Project-scoped SQLite search and event retrieval                             |
-| `vibe.browser` | Controlled Chromium navigation, text, screenshots, clicks, typing, scrolling |
+The chat header shows the total recorded for the selected task across resumes and provider handoffs. Run either command without contacting a provider.
 
-Each accepts an intent plus an optional explicit operation and structured arguments. When the operation is omitted, Clef chooses among allowlisted operations. The coding agent supplies targets and arguments; the router validates them and never invents commands or destinations. Ambiguous requests return clarification requirements. Permission plumbing stays separate from working capabilities.
+    bun run commander task usage <task-id>
+    bun run commander task usage <task-id> --json
 
-Default text results to 12,000 characters with source identifiers and pagination. Return relevant sections, diff hunks, and ranked history excerpts. Preserve complete captured results in SQLite and allow retrieval of omissions. Native tool outputs can only be filtered when routed through Vibe.
+Each turn contributes its reported total once. If that field is absent, Commander adds the input and output counts when both are available. Claude's separate cache reads and writes count toward input. Older records can only contribute the fields saved at the time. A display of `110 tokens · 4/5 turns` means four of the five turns supplied enough information to count. The fifth is excluded. Empty chats start at zero. A chat with turns but no usable counts shows an unavailable total. Both `task usage` and `task show` expose `tokenUsage` with `totalTokens`, `reportedTurns` and `turnCount`.
 
-Scope file/history operations to the current project, including resolved-path and symlink checks. Validate browser URLs, isolate browser profiles per project, and require approval for browser actions with external side effects. Routing classifications do not grant permission.
+## Sessions, stop, recovery, and handoffs
 
-## Validation and delivery
+Commander records the user request before provider dispatch and commits stream events before publishing them. SQLite history is authoritative. Native provider sessions are execution state.
 
-- Retain Synara's existing test framework and provider fixtures. Establish a passing baseline before changes, then use temporary SQLite databases, fake CLI processes, and recorded protocol fixtures for persistence, migrations, streaming deduplication, approvals, interruption, restart recovery, and failures.
-- Verify Codex → Claude → Codex handoffs, missing native sessions, bounded context, summary updates, and retrieval of older history through FTS5.
-- Verify summary replacement, project/chat isolation, failed rewrites, Clef timeout/malformed responses, deterministic fallback, and path/browser validation.
-- Verify autonomous goals, user-input precedence, pause/resume, approval waits, no-progress stops, and evidence-bearing completion. Smoke-test browser automation against a local page and both providers against a disposable project.
-- Verify editor open/save, unsaved-change handling, external-edit conflicts, Git gutter markers, staged/unstaged diffs, untracked files, and repositories without commits. Smoke-test resizing, keyboard focus, and large-file behavior alongside a streaming conversation.
-- Deliver Windows packaging and development/setup instructions. CLIs, Git, and Ollama remain separately installed. V1 excludes cloud sync, external transcript import, and the full VS Code workbench and extension system.
+- `chat` starts a fresh native session with the supplied prompt. It does not resume or replay prior history.
+- `resume` uses only the latest turn's native session for the same task and provider. It sends only the new request.
+- `handoff send` starts a fresh native session and adds current project and task summaries plus bounded history. Use it to switch back to a provider. The target provider receives the packet as the new session's context.
+- Stop targets one turn ID. A separate CLI or desktop client can request Stop through the same database.
+- After restart or owner loss, Commander records unfinished work for recovery and never replays its saved prompt or tools automatically. Uncertain delivery blocks further work until the user explicitly reconciles that turn with evidence.
+
+For example:
+
+    bun run commander stop <turn-id>
+    bun run commander reconcile <turn-id> not-delivered "Observed that no provider process started"
+
+Use only a resolution supported by what you observed. Reconciliation records the user's decision and evidence. It does not resend the old request.
+
+Handoff packets preserve the exact current request and include separate project and task context plus up to 12 recent messages from the user or assistant. Recent messages are bounded to 2,000 characters each. Summary fields are bounded to 8,000 characters each. The complete serialized packet is bounded to 32,000 characters. Omitted history is marked in the packet. `handoff prepare <task-id>` previews and stores a packet without starting a provider.
+
+## Automatic summaries and optional local Clef
+
+Commander maintains separate revisioned project and task summaries from durable messages and events. It refreshes them after successful turns and relevant objective or status changes. It also refreshes current context before a handoff. A failed refresh keeps the last committed revision. Handoff context marks uncovered recent messages.
+
+Set `COMMANDER_CLEF_URL` to opt in to an advisory local Clef classifier. The only accepted URL shape is HTTP on `localhost`, `127.0.0.1`, or `[::1]`, with the exact path `/v1/systemone` and no credentials, query, or fragment.
+
+PowerShell:
+
+    $env:COMMANDER_CLEF_URL = "http://127.0.0.1:11434/v1/systemone"
+
+POSIX shell:
+
+    export COMMANDER_CLEF_URL="http://127.0.0.1:11434/v1/systemone"
+
+Clef receives a bounded, credential-redacted source excerpt to classify retention and category. It cannot change permissions, task status, completion, or provider dispatch. With no valid reachable local endpoint, Commander keeps candidate information conservatively and continues using its local fallback.
+
+## Importing an offline Vibeinator database
+
+The importer accepts supported Vibeinator database versions 141 through 147. Before importing, stop the old app and provider processes and make an offline copy of the entire old data home, including SQLite sidecars and managed files. Use the copy as the source and keep it unchanged.
+
+Point VIBEINATOR_HOME at a separate Commander home. Replace the source path below with the backed-up `userdata/state.sqlite` path:
+
+    $env:VIBEINATOR_HOME = "$env:LOCALAPPDATA\Commander-import"
+    bun run commander migrate "D:\offline-backup\userdata\state.sqlite" --json
+    bun run commander project list --json
+
+Import runs transactionally into `userdata/commander.sqlite` and leaves the source file untouched. It imports supported project/task history and selected summaries, events, sessions, usage, and handoff records. Imported native session IDs remain historical and cannot be resumed. Unfinished or ambiguous work is inert and requires review. Attachments and unsupported data are not reconstructed from the Commander database alone.
+
+The importer verifies native payload coverage and checksums before decoding recognized text. It does not store opaque binary payloads. It removes or redacts recognized provider credentials from imported text and metadata. It does not migrate provider sign-in credentials. The offline source backup may still contain secrets, so keep it private.
+
+If import fails, Commander rolls back the target transaction and preserves the source. To roll back a successful import, stop Commander and reopen the previous app against its original home or backup. Commander uses a separate database file. Do not copy it over the legacy database.
+
+## Development and QA
+
+Root scripts from the workspace package:
+
+    bun run fmt:check
+    bun run lint
+    bun run typecheck
+    bun run test
+    bun run migrations:check
+    bun run windows-runtime:check
+    bun run build
+    bun run smoke:desktop
+
+The desktop smoke and fixture tests provide local evidence. They do not prove a signed release or successful use of every installed provider. Windows process handling must be checked through the shared runtime boundary and the real desktop smoke flow.
+
+## License and provenance
+
+The Vibeinator repository retains the upstream MIT license and copyright notices. See [LICENSE](LICENSE) and [UPSTREAM.md](UPSTREAM.md).

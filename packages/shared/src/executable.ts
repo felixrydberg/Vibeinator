@@ -1,9 +1,4 @@
-// FILE: executable.ts
-// Purpose: Defines how a command name becomes a concrete executable on every platform.
-// Layer: Shared platform runtime
-// Depends on: node:fs and node:path only.
-
-import { accessSync, constants, readdirSync, statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { extname, join, posix, win32 } from "node:path";
 
 export interface ExecutableLookupOptions {
@@ -24,6 +19,10 @@ export interface ExecutableLookupOptions {
    * extensionless npm-style shim. Discovery and launch must agree about that.
    */
   readonly allowExtensionlessOnWindows?: boolean;
+  /** Exclude relative PATH entries when resolving a bare command name. */
+  readonly allowRelativePathEntries?: boolean;
+  /** Exclude PATH directories at or below these roots. */
+  readonly excludedDirectories?: ReadonlyArray<string>;
 }
 
 export interface ExecutableCandidate {
@@ -130,6 +129,8 @@ interface ExecutableLookupContext {
   readonly env: NodeJS.ProcessEnv;
   readonly cwd: string | undefined;
   readonly pathExtensions: readonly string[];
+  readonly allowRelativePathEntries: boolean;
+  readonly excludedDirectories: ReadonlyArray<string>;
 }
 
 function resolveLookupContext(options: ExecutableLookupOptions): ExecutableLookupContext {
@@ -140,6 +141,10 @@ function resolveLookupContext(options: ExecutableLookupOptions): ExecutableLooku
     env,
     cwd: options.cwd,
     pathExtensions: platform === "win32" ? windowsPathExtensions(env) : [],
+    allowRelativePathEntries: options.allowRelativePathEntries ?? true,
+    excludedDirectories: (options.excludedDirectories ?? []).map((directory) =>
+      (platform === "win32" ? win32 : posix).resolve(options.cwd ?? process.cwd(), directory),
+    ),
   };
 }
 
@@ -156,13 +161,30 @@ function candidateStatPath(filePath: string, context: ExecutableLookupContext): 
 }
 
 function lookupPathEntries(context: ExecutableLookupContext): string[] {
+  const pathModule = context.platform === "win32" ? win32 : posix;
   const directories = pathEntries(context.env, context.platform);
-  if (context.platform !== "win32") return directories;
-  const cwd = win32.resolve(context.cwd ?? process.cwd()).toLowerCase();
-  // Bare Windows commands must not select repository-controlled files from
-  // the launch cwd, even when PATH explicitly includes it. A qualified path
-  // still expresses the caller's intent to launch a local executable.
-  return directories.filter((directory) => win32.resolve(cwd, directory).toLowerCase() !== cwd);
+  const cwd = pathModule.resolve(context.cwd ?? process.cwd());
+  return directories.filter((directory) => {
+    if (!context.allowRelativePathEntries && !pathModule.isAbsolute(directory)) return false;
+    const resolved = pathModule.resolve(context.cwd ?? process.cwd(), directory);
+    if (
+      context.platform === "win32" &&
+      win32.resolve(cwd).toLowerCase() === win32.resolve(resolved).toLowerCase()
+    ) {
+      // Bare Windows commands must not select repository-controlled files from
+      // the launch cwd, even when PATH explicitly includes it.
+      return false;
+    }
+    return !context.excludedDirectories.some((excluded) => {
+      const relative = pathModule.relative(excluded, resolved);
+      return (
+        relative === "" ||
+        (!pathModule.isAbsolute(relative) &&
+          relative !== ".." &&
+          !relative.startsWith(`..${pathModule.sep}`))
+      );
+    });
+  });
 }
 
 function* candidatesIn(
@@ -244,86 +266,16 @@ export function resolveExecutable(
   return null;
 }
 
-/**
- * Lowercased entry names of a PATH directory, or null when the directory cannot
- * be listed but may still be searchable (e.g. execute-only POSIX directories).
- */
-function listDirectoryNames(directory: string): ReadonlySet<string> | null {
-  try {
-    return new Set(readdirSync(directory).map((name) => name.toLowerCase()));
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR" ? new Set() : null;
-  }
-}
-
-/**
- * Whether a directory listing can rule `name` out. The listing is folded with
- * `toLowerCase`, which matches filesystem case-insensitivity only for plain ASCII;
- * non-ASCII names (Unicode folding/normalization) and `~` (Windows 8.3 short names,
- * which readdir never lists) always go to stat.
- */
-function isListingFilterable(name: string): boolean {
-  return /^[\x20-\x7d]*$/.test(name);
-}
-
-/**
- * Resolves many commands against one PATH snapshot with the same result as
- * `resolveExecutable`. Each PATH directory is listed once and only candidates
- * present in the listing are stat-ed. Probing every command × PATHEXT name costs
- * seconds of synchronous IO on Windows (100+ PATH entries × 14 extensions), which
- * stalls the server event loop when done per request.
- */
-export function createBatchExecutableResolver(
+/** Resolves a provider's bare command through absolute, non-project PATH entries only. */
+export function resolveProviderExecutable(
+  command: string,
   options: ExecutableLookupOptions = {},
-): (command: string) => string | null {
-  const context = resolveLookupContext(options);
-  const allowExtensionless = options.allowExtensionlessOnWindows ?? false;
-  const listings = new Map<string, ReadonlySet<string> | null>();
-  const listingFor = (directory: string) => {
-    const statPath = candidateStatPath(directory, context);
-    let listing = listings.get(statPath);
-    if (listing === undefined) {
-      listing = listDirectoryNames(statPath);
-      listings.set(statPath, listing);
-    }
-    return listing;
-  };
-
-  return (command) => {
-    if (hasPathSeparator(command)) {
-      return resolveExecutable(command, options);
-    }
-    const names = executableNameCandidates(
-      command,
-      context.platform,
-      context.env,
-      allowExtensionless,
-    );
-    // Same order as candidatesIn. The listing is a case-folded superset
-    // pre-filter; the stat in isExecutableFileIn stays authoritative.
-    for (const directory of lookupPathEntries(context)) {
-      const listing = listingFor(directory);
-      for (const name of names) {
-        if (listing !== null && isListingFilterable(name) && !listing.has(name.toLowerCase())) {
-          continue;
-        }
-        const candidatePath = join(directory, name);
-        if (isExecutableFileIn(candidatePath, context)) {
-          return candidatePath;
-        }
-      }
-    }
-    return null;
-  };
-}
-
-/** Cheap file identity used to invalidate per-executable caches. */
-export function executableIdentity(filePath: string): string | null {
-  try {
-    const stats = statSync(filePath);
-    return `${stats.size}:${stats.mtimeMs}`;
-  } catch {
-    return null;
-  }
+): string | null {
+  if (hasPathSeparator(command)) return resolveExecutable(command, options);
+  const cwd = options.cwd ?? process.cwd();
+  return resolveExecutable(command, {
+    ...options,
+    allowRelativePathEntries: false,
+    excludedDirectories: [...(options.excludedDirectories ?? []), cwd],
+  });
 }

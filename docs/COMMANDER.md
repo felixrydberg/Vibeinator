@@ -1,0 +1,85 @@
+# Commander replacement plan
+
+The starting point is Vibeinator at `38a6e2bb12562feda662b274b9731705b0e3c7a6`.
+The change carries a high risk of data loss or duplicate sends. Keep the old product until
+a populated offline import, recovery tests, and both new entry points work in disposable homes.
+
+## Ownership
+
+Each project has a local root and tasks. A task owns an objective, a status, ordered messages,
+and a sequence of turns. Each turn records the provider, model, session reference, exact dispatch,
+delivery state, and outcome. A provider result ends a turn. Only a user changes task completion.
+
+Select **Set up pstack** when creating a desktop project to preselect **Use pstack guidance**
+for new Feature and Bug threads. You can clear it for one thread without changing the project
+default. Existing projects keep guidance off by default. This setting uses installed pstack
+guidance and leaves provider configuration unchanged.
+
+Commander runs on Node 24 and owns all application logic. Use the same command dispatcher
+for terminal requests and a private Electron worker. The sandboxed renderer receives a narrow
+preload API. Correlate requests and committed stream events by ID. Stop targets a specific turn.
+Closing a worker requests cancellation. Reopening a task reads committed history.
+
+The three design reviews agreed on a single owner for active work, durable receipts, and
+offline import. A persistent per-home daemon would require socket authentication, discovery,
+and lifecycle management. Instead use SQLite transactions (`owner_leases`) to admit one owner
+per `(project_id, execution_root)` — either the project root or a task's isolated worktree under
+`VIBEINATOR_HOME/worktrees/<project-id>/<task-id>`. Parallel worktree tasks execute concurrently
+while tasks sharing a root stay serialized. Persist stop requests for that owner to observe
+across clients. Never signal a PID from storage. Detect abandoned owners conservatively. Do not
+equate an unreadable process with a dead one. Block uncertain work until the user reconciles it.
+Never replay a saved prompt or tool call.
+
+Keep protocol types in packages/contracts. Port the shared Node executable resolver, process
+planner, spawn and teardown code under packages/shared. Keep provider commands, authorization,
+native IDs, terminal evidence, and usage in adapters. Exclude credentials before storage or
+publication. The decision engine classifies bounded text. It cannot change permissions or
+status. Refresh task and project knowledge separately. On failure retain the last committed
+revision and label bounded uncovered text in handoff context.
+
+## Usage and chat accounting
+
+The dispatcher shares a five-minute quota snapshot between the desktop worker and CLI.
+Each provider adapter selects the quota fields to save. Snapshot reads check the configured
+executable, profile location and file-backed login metadata. No credential contents enter
+the cache. A failed refresh preserves the reading and observation time. An expired window
+requires a new provider report before Commander can show replenishment.
+
+Chat totals use the existing per-turn token records, independently of quota snapshots or
+native session IDs. Schema 9 adds a partial index on task, turn and metric for token reads.
+The migration leaves earlier token rows intact, including imported Vibeinator totals.
+
+## Guided workflows
+
+Schema 10 stores workflow state, proposal task membership and request receipts. The visible task switches to the selected planner atomically with preparation of the first implementation turn. This preserves the selected session's ownership and working directory. Task usage on the visible thread aggregates every linked proposal, synthesis, implementation and review. Sibling tasks remain addressable by ID for inspection and worktree management.
+
+Provider execution goes through the same durable turn path as chat. A matching planner resumes with a short instruction. A different route gets a new handoff packet with the approved proposal. Each handoff must still reference the latest turn. Workflow checkpoint text includes reported progress, cached input when available and a bounded Git status on quota failure. Treat this text as evidence from the provider. It cannot grant permissions or select a route.
+
+Only explicitly approved implementation turns can write. A completed continuation after delivered reconciliation releases the fresh-start restriction. Recovery preserves prior decisions. Stop and the transition to submitting share an atomic SQLite check. Reopening the app never submits incomplete plans.
+
+## Migration and rollback
+
+1. Stop Vibeinator. Keep an offline backup of the whole home, including managed files and any
+   SQLite sidecars. Use a consistent snapshot of `userdata/state.sqlite`.
+2. Read a supported source without upgrading it. Import into a separate Commander database
+   under `VIBEINATOR_HOME`, which defaults to `~/.vibeinator`. Never initialize the legacy file
+   as a Commander database. Reject unknown versions and conflicts.
+3. Map live project and thread identities, assembled message text including streaming chunks,
+   goals, session references, and valid summary heads. Preserve history and evidence separately
+   from executable configuration. Ignore secrets and never follow a stored file path.
+   Keep interrupted or ambiguous deliveries inert. An imported session reference is historical.
+4. Verify record counts, exact text, integrity, foreign keys, search, and reopen. Roll back
+   the entire import on failure. Keep the source backup for native records, attachments,
+   and fields outside Commander. For rollback, stop Commander and reopen the original
+   Vibeinator home with the previous version. Later Commander writes stay in its own file.
+
+## Review stages
+
+1. Inspect the old ownership and storage contracts. Record the migration and backout plan.
+2. Build the new store, import fixtures, provider adapters, and command dispatcher in separate
+   paths. Prove persistence before dispatch and journal writes before stream publication.
+3. Exercise summaries, failed refresh, provider changes, cancellation, and recovery with fixtures.
+4. Connect Electron to Commander. Verify both interfaces against an isolated home.
+5. Remove obsolete tracked product files and dependencies. Keep license notices.
+6. Run formatting, lint, type checks, Vitest, migration and Windows boundary checks. Distinguish
+   fixture evidence, installed CLI probes, and packaged execution in the report.

@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "target": "ES2023",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "paths": {
+      "~/*": ["./apps/chat/src/*"]
+    }
+  },
+  "include": [
+    "apps/commander/src/**/*.ts",
+    "apps/shell/**/*.ts",
+    "apps/chat/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "scripts/*.ts",
+    "vitest.config.ts",
+    "apps/chat/**/*.tsx"
+  ],
+  "exclude": ["**/dist", "**/node_modules"]
+}

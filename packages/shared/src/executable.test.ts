@@ -1,13 +1,9 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  createBatchExecutableResolver,
-  executableCandidates,
-  resolveExecutable,
-} from "./executable";
+import { executableCandidates, resolveProviderExecutable, resolveExecutable } from "./executable";
 
 const tempDirs: string[] = [];
 
@@ -22,7 +18,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("createBatchExecutableResolver", () => {
+describe("executable resolution", () => {
   it.each(["absolute", "relative", "normalized", "case-folded", "default cwd"])(
     "filters the launch cwd from Windows PATH candidates (%s)",
     (kind) => {
@@ -52,7 +48,6 @@ describe("createBatchExecutableResolver", () => {
         ),
       ).toBe(true);
       expect(resolveExecutable("tool", options)).toBe(expected);
-      expect(createBatchExecutableResolver(options)("tool")).toBe(expected);
     },
   );
 
@@ -62,7 +57,6 @@ describe("createBatchExecutableResolver", () => {
     writeFileSync(`${command}.CMD`, "@echo off\r\n");
     const options = { platform: "win32" as const, cwd, env: { PATH: cwd, PATHEXT: ".CMD" } };
     expect(resolveExecutable(command, options)).toBe(`${command}.CMD`);
-    expect(createBatchExecutableResolver(options)(command)).toBe(`${command}.CMD`);
   });
 
   it("retains explicit cwd entries in POSIX PATH lookup", () => {
@@ -73,6 +67,22 @@ describe("createBatchExecutableResolver", () => {
         env: { PATH: "/working" },
       }),
     ]).toEqual([{ directory: "/working", path: join("/working", "tool") }]);
+  });
+
+  it("resolves provider bare names only from absolute PATH entries outside the project", () => {
+    const cwd = makeTempDir();
+    const external = makeTempDir();
+    const executable = join(external, process.platform === "win32" ? "provider.CMD" : "provider");
+    writeFileSync(executable, process.platform === "win32" ? "@echo off\r\n" : "", { mode: 0o755 });
+    if (process.platform !== "win32") chmodSync(executable, 0o755);
+    const options = {
+      platform: process.platform,
+      cwd,
+      env: { PATH: [cwd, ".", relative(cwd, external), external].join(delimiter), PATHEXT: ".CMD" },
+    } as const;
+
+    expect(resolveProviderExecutable("provider", options)).toBe(executable);
+    expect(resolveProviderExecutable(executable, options)).toBe(executable);
   });
 
   it("matches resolveExecutable across PATH order, PATHEXT, and missing entries", () => {
@@ -88,16 +98,19 @@ describe("createBatchExecutableResolver", () => {
       PATHEXT: ".COM;.EXE;.BAT;.CMD",
     };
     const options = { platform: "win32" as const, env };
-    const resolve = createBatchExecutableResolver(options);
-
-    for (const command of ["tool", "other", "bare", "folder", "absent", "tool.exe"]) {
-      expect(resolve(command), command).toBe(resolveExecutable(command, options));
-    }
     // Exact casing of the hit depends on the host filesystem's case sensitivity.
-    expect(resolve("tool")?.toLowerCase()).toBe(join(first, "tool.cmd").toLowerCase());
-    expect(resolve("other")?.toLowerCase()).toBe(join(second, "other.cmd").toLowerCase());
-    expect(resolve("bare")).toBeNull();
-    expect(resolve("folder")).toBeNull();
+    expect(resolveExecutable("tool", options)?.toLowerCase()).toBe(
+      join(first, "tool.cmd").toLowerCase(),
+    );
+    expect(resolveExecutable("other", options)?.toLowerCase()).toBe(
+      join(second, "other.cmd").toLowerCase(),
+    );
+    expect(resolveExecutable("bare", options)).toBeNull();
+    expect(resolveExecutable("folder", options)).toBeNull();
+    expect(resolveExecutable("absent", options)).toBeNull();
+    expect(resolveExecutable("tool.exe", options)?.toLowerCase()).toBe(
+      join(second, "tool.exe").toLowerCase(),
+    );
   });
 
   const posixOnly = it.skipIf(process.platform === "win32" || process.getuid?.() === 0);
@@ -107,34 +120,7 @@ describe("createBatchExecutableResolver", () => {
     writeFileSync(join(dir, "runnable"), "", { mode: 0o755 });
     writeFileSync(join(dir, "plain"), "", { mode: 0o644 });
     const options = { platform: "linux" as const, env: { PATH: dir } };
-    const resolve = createBatchExecutableResolver(options);
-
-    expect(resolve("runnable")).toBe(join(dir, "runnable"));
-    expect(resolve("plain")).toBeNull();
-    expect(resolve("plain")).toBe(resolveExecutable("plain", options));
-  });
-
-  posixOnly("falls back to stat for PATH directories that cannot be listed", () => {
-    const dir = makeTempDir();
-    writeFileSync(join(dir, "hidden-tool"), "", { mode: 0o755 });
-    chmodSync(dir, 0o111);
-    try {
-      const options = { platform: "linux" as const, env: { PATH: dir } };
-
-      expect(createBatchExecutableResolver(options)("hidden-tool")).toBe(join(dir, "hidden-tool"));
-      expect(resolveExecutable("hidden-tool", options)).toBe(join(dir, "hidden-tool"));
-    } finally {
-      chmodSync(dir, 0o755);
-    }
-  });
-
-  it("delegates qualified commands to resolveExecutable", () => {
-    const dir = makeTempDir();
-    writeFileSync(join(dir, "tool.exe"), "");
-    const options = { platform: "win32" as const, env: { PATH: "", PATHEXT: ".EXE" } };
-
-    expect(createBatchExecutableResolver(options)(join(dir, "tool"))).toBe(
-      resolveExecutable(join(dir, "tool"), options),
-    );
+    expect(resolveExecutable("runnable", options)).toBe(join(dir, "runnable"));
+    expect(resolveExecutable("plain", options)).toBeNull();
   });
 });

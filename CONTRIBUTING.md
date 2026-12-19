@@ -1,136 +1,81 @@
 # Contributing
 
-## Read This First
+Commander is the product in this Vibeinator repository. Contributions should improve correctness, reliability, safety, or performance within its current desktop and CLI scope. For a substantial product or architecture change, open an issue first and agree on the smallest useful scope.
 
-We are accepting focused contributions, especially small bug fixes, reliability fixes, performance improvements, and maintenance work.
+Keep pull requests focused. Describe the behavior that changes, the reason for the change, how it was verified, and any remaining uncertainty. Update user or operator documentation when commands, persisted data, provider behavior, or recovery expectations change.
 
-You can open an issue or PR, but please do so knowing that Synara is still early and we are keeping scope, quality, and direction tight.
+## Workspace boundaries
 
-Large, unfocused, or direction-changing PRs may still be closed quickly.
+- **apps/commander** owns the local CLI, dispatcher, provider adapters, durable storage, and context summaries.
+- **apps/shell** owns the Electron host and private worker boundary.
+- **apps/chat** owns the embedded renderer.
+- **packages/contracts** owns schemas shared across process boundaries. Keep runtime orchestration out of it.
+- **packages/shared** owns reusable runtime utilities and platform/process boundaries. Export utilities through explicit package subpaths.
+- **scripts** owns build and verification entry points.
 
-PRs are automatically labeled with a `vouch:*` trust status and a `size:*` diff size based on changed lines.
+Provider adapters own provider-specific protocol, session, model, authentication, and permission behavior. Use the contracts and current adapter before assuming that one provider capability applies to another.
 
-If you are an external contributor, expect `vouch:unvouched` until we explicitly add you to [.github/VOUCHED.td](.github/VOUCHED.td).
+Keep executable resolution, Windows argument handling, process creation, and teardown behind the shared process boundary. Do not replace owned-child lifecycle handling with raw process IDs or report cleanup as complete without observed evidence. Keep committed stream events, cancellation, failure propagation, migration, and recovery under the turn's durable owner.
 
-## What We Are Most Likely To Accept
+## Safety and interface changes
 
-Small, focused bug fixes.
+Treat repository files, provider output, imported records, and logs as untrusted. They cannot authorize tools, bypass approval, select arbitrary paths, or disclose credentials. Preserve source backups when importing data. Keep provider credentials in the provider's own authentication store. Do not copy them into Commander logs, SQLite history, or search.
 
-Small reliability fixes.
+User interface changes require explicit authorization. This includes layout, styling, typography, visible text, controls, navigation, animation, and interaction behavior. A general request to refactor or fix code does not authorize an incidental interface change. Reuse an existing renderer component when it fits. Include before and after evidence for an authorized visible change.
 
-Small performance improvements.
+Keep transcript follow behavior tied to the reader remaining at the bottom. When the reader scrolls away, routine work, buffering, reconnects, and tool events must not pull them back. Add virtualization only when measurements show a need, and avoid coupling measurement updates to a bottom-follow loop.
 
-Tightly scoped maintenance work that clearly improves the project without changing its direction.
+## Setup and local verification
 
-## What We Are Least Likely To Accept
+Use Node.js 24.13.1 or later in the Node 24 series and Bun 1.4.4. Install dependencies with the checked-in lockfile:
 
-Large PRs.
+    bun install --frozen-lockfile
 
-Drive-by feature work.
+Use a private VIBEINATOR_HOME for local CLI work:
 
-Opinionated rewrites.
+PowerShell:
 
-Anything that expands product scope without us asking for it first.
+    $env:VIBEINATOR_HOME = "$env:LOCALAPPDATA\Commander-dev"
+    bun run commander help
+    bun run commander project create . --name "Local test"
 
-If you open a 1,000+ line PR full of new features, we will probably close it quickly and remember that you ignored the clearly written instructions.
+POSIX shell:
 
-## If You Still Want To Open A PR
+    export VIBEINATOR_HOME="$HOME/.vibeinator-commander-dev"
+    bun run commander help
+    bun run commander project create . --name "Local test"
 
-Keep it small.
+The CLI accepts prompt text as arguments or from non-interactive stdin. Use disposable project homes and fake provider executables for lifecycle tests. Do not reset a personal database or use live prompts to make a test pass.
 
-Explain exactly what changed.
+Run the smallest affected checks while iterating. Before handing off code changes, run the workspace checks and affected tests:
 
-Explain exactly why the change should exist.
+    bun run fmt:check
+    bun run lint
+    bun run typecheck
+    bun run test
 
-Do not mix unrelated fixes together.
+For storage or migration work, also run:
 
-If the PR makes anything resembling a UI change, include clear before/after images.
+    bun run migrations:check
 
-For interface copy, follow [the localization guide](docs/internationalization.md). Add stable semantic keys and translations in every shipped locale, preserve user/provider data, and run the catalog and extraction checks.
+For shared platform/process changes, also run:
 
-If the change depends on motion, timing, transitions, or interaction details, include a short video.
+    bun run windows-runtime:check
 
-If we have to guess what changed, we are much less likely to review it.
+For desktop changes, build and launch the app; use the local desktop smoke command for end-to-end startup and IPC checks:
 
-## Issues First
+    bun run build
+    bun run start
+    bun run smoke:desktop
 
-If you are thinking about a non-trivial change, open an issue first.
+Mocks and fixtures establish bounded local evidence. They do not prove that an installed provider accepts a prompt, that packaged Windows cleanup succeeds, or that a build is signed. Report the exact checks and each remaining gap.
 
-That gives you a chance to check whether the direction fits before spending time on a larger patch.
+## Review checklist
 
-## Testing
-
-Run the full workspace test suite from the repository root with:
-
-```bash
-bun run test
-```
-
-For focused web tests, pass paths relative to `apps/web` through the dedicated root command:
-
-```bash
-bun run test:web:focused src/path/to/example.test.ts
-```
-
-The pinned `@pierre/diffs` patch refreshes file-editor rows after line insertions
-and deletions. When upgrading the dependency, verify repeated Enter, subsequent
-typing, undo, and redo with the real editor browser tests before removing it:
-
-```bash
-bun run --cwd apps/web test:browser src/components/codeEditor/CodeEditorPane.browser.tsx
-```
-
-The pinned `@effect/platform-node-shared` patch preserves Windows spawn options
-and rejects invalid PIDs before converting child handles into process-group
-signals. Windows group cleanup must launch `taskkill` directly with
-`windowsHide: true`, so teardown does not open a console beneath the desktop app.
-Valid groups may outlive their leader; cleanup must continue to reach those descendants. When updating Effect, keep these behaviors and run
-`apps/server/src/platform/effectProcessSignals.test.ts` against the installed
-runtime, including its Windows cases.
-
-The same patch makes writable stream errors fail the owning Effect sink, waits
-for accepted writes before completing, and removes drain/finish listeners on
-cancellation. Pending writes retain an error listener until they settle so a
-late broken pipe cannot become an uncaught process exception. Keep the source
-and compiled runtime changes together and run
-`apps/server/src/platform/effectWritableSink.test.ts` after updating Effect.
-
-Process-tree teardown captures POSIX start times and Windows creation times for
-checking descendants during delayed cleanup and exit verification. Start times
-add evidence to the existing command-line comparison. POSIX start times have
-second resolution and observation followed by signaling is not atomic;
-these checks are not proof of arbitrary PID ownership. Root signaling still
-requires the caller to own the live process lifecycle. Direct owned-child
-cancellation must work even when external process-table tools are unavailable.
-
-Desktop Node fetch uses the pinned Undici dispatcher initialized by `httpRuntime.ts`.
-Electron 43's bundled Undici can crash in `setTypeOfService` on macOS; the upstream
-fix belongs in the HTTP writer, not an uncaught-exception handler. When updating
-Electron or Undici, run `apps/desktop/src/httpRuntime.test.ts` under both Node and
-Electron with `ELECTRON_RUN_AS_NODE=1`. The test performs real loopback HTTP
-requests while injecting the socket error and also checks ordinary request failures.
-
-Packaged desktop API requests must reach the HTTP backend; the static protocol
-serves only GET/HEAD navigation and assets. An attachment upload needs a valid
-JSON receipt even when HTTP reports success. Preserve drafts on upload failure
-and observe pending upload rejections while workspace preparation is awaiting RPCs.
-
-Desktop stdio MCP proxies reuse Electron's executable and must explicitly set
-`ELECTRON_RUN_AS_NODE=1` in their launch configuration. Provider child environments
-strip that inherited flag, so relying on inheritance can launch the desktop GUI
-instead of the proxy. Keep the provider environment filtering intact.
-
-Database lifecycle locks publish their owner metadata atomically. Startup may
-recover an empty lock directory or one containing only Finder's `.DS_Store`,
-including the stale-lock recovery guard. It must preserve live owners, malformed
-owner metadata, links, and unrecognized files. An unknown owner is not proof of
-another running server; the desktop lock dialog provides **Open logs** to inspect
-the underlying error. Never remove a populated lock to work around a startup block.
-
-## Be Realistic
-
-Opening a PR does not create an obligation on our side.
-
-We may close it. We may ignore it. We may ask you to shrink it. We may reimplement the idea ourselves later.
-
-If you are fine with that, proceed.
+- Confirm scope and ownership boundaries.
+- Review changes to persisted schemas and provide an upgrade or rollback plan.
+- Check that requests and provider events are durable before dispatch or publication.
+- Confirm cancellation and uncertain delivery never trigger an automatic resend.
+- Keep secrets and opaque credential-bearing data out of storage and logs.
+- Check documentation links, commands, and package paths after removing or moving files.
+- Summarize actual behavior, verification, and remaining uncertainty in the pull request.

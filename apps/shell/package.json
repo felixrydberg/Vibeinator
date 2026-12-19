@@ -1,0 +1,10 @@
+{
+  "name": "@commander/shell",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@commander/chat": "workspace:*",
+    "@commander/commander": "workspace:*",
+    "@commander/contracts": "workspace:*"
+  }
+}

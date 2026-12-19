@@ -1,0 +1,15 @@
+{
+  "name": "@commander/commander",
+  "private": true,
+  "bin": {
+    "commander": "src/bin.ts"
+  },
+  "type": "module",
+  "exports": {
+    "./dispatcher": "./src/dispatcher.ts"
+  },
+  "dependencies": {
+    "@commander/contracts": "workspace:*",
+    "@commander/shared": "workspace:*"
+  }
+}

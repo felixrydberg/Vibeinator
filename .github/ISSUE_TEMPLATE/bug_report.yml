@@ -27,11 +27,12 @@ body:
       label: Area
       description: Which part of the project is affected?
       options:
-        - apps/web
-        - apps/server
-        - apps/desktop
-        - packages/contracts or packages/shared
-        - Build, CI, or release tooling
+        - apps/commander (CLI, providers, storage)
+        - apps/shell (Electron host)
+        - apps/chat (renderer)
+        - packages/contracts
+        - packages/shared
+        - scripts, build, or verification
         - Docs
         - Not sure
     validations:
@@ -43,10 +44,9 @@ body:
       label: Steps to reproduce
       description: Provide a minimal, deterministic repro.
       placeholder: |
-        1. Start the app with ...
-        2. Open ...
-        3. Disconnect the network
-        4. Reconnect and send another prompt
+        1. Set VIBEINATOR_HOME to a disposable directory outside the project.
+        2. Run the relevant Commander command.
+        3. Observe the unexpected result.
     validations:
       required: true
 
@@ -54,7 +54,7 @@ body:
     id: expected
     attributes:
       label: Expected behavior
-      placeholder: The thread should resume normally and accept the new message.
+      placeholder: The turn should reach a durable terminal state and preserve the task history.
     validations:
       required: true
 
@@ -62,7 +62,7 @@ body:
     id: actual
     attributes:
       label: Actual behavior
-      placeholder: The composer clears, no new turn starts, and the session stays in a pending state.
+      placeholder: The turn remains uncertain after its provider process stopped.
     validations:
       required: true
 
@@ -91,7 +91,7 @@ body:
     attributes:
       label: Environment
       description: OS, browser or desktop app version, Node/Bun version, provider/model if relevant.
-      placeholder: macOS 15.3, Chrome 135, Bun 1.3.9, Codex app-server ...
+      placeholder: Windows 11, Node 24.13.1, Bun 1.4.4, Codex CLI ...
 
   - type: textarea
     id: logs
@@ -114,4 +114,4 @@ body:
     attributes:
       label: Workaround
       description: If you found a temporary workaround, include it.
-      placeholder: Restarting the provider session clears the stuck state.
+      placeholder: If delivery is uncertain, include the turn ID and observed evidence. Do not resend until the turn is reconciled.
