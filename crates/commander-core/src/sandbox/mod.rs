@@ -1,5 +1,8 @@
-//! Local CLI operations. No sbx command or output crosses the desktop RPC boundary.
+//! Task sandbox identity, locking and lifecycle. Runtime commands stay local to the CLI.
+mod runtime;
 mod sbx;
+
+use runtime::{SandboxRuntime, State};
 
 use crate::{credentials::redact_provider_credentials, worktree::safe_segment};
 use commander_protocol::CommanderTask;
@@ -89,8 +92,15 @@ impl Config {
     }
 }
 
+// Records written before runtime selection always belong to sbx.
+fn legacy_runtime() -> String {
+    sbx::SbxRuntime::ID.into()
+}
+
 #[derive(Serialize, Deserialize)]
 struct Record {
+    #[serde(default = "legacy_runtime")]
+    runtime: String,
     task_id: String,
     token: String,
     config: Config,
@@ -169,6 +179,15 @@ pub async fn run(
     action: Action,
     config: Option<Config>,
 ) -> Result<Report, String> {
+    run_with::<sbx::SbxRuntime>(home, task, action, config).await
+}
+
+async fn run_with<R: SandboxRuntime>(
+    home: &Path,
+    task: &CommanderTask,
+    action: Action,
+    config: Option<Config>,
+) -> Result<Report, String> {
     let slot = Slot::acquire(home, task, &action)?;
     if !task.project_id.starts_with("commander:project:") || !task.id.starts_with("commander:task:")
     {
@@ -191,12 +210,15 @@ pub async fn run(
             return Err("A dedicated Commander Git worktree is required.".into());
         }
     }
-    let record = match fs::read(&slot.record) {
+    let (record, fresh) = match fs::read(&slot.record) {
         Ok(bytes) => {
             let record: Record =
                 serde_json::from_slice(&bytes).map_err(|_| "Invalid sandbox record.")?;
             if record.task_id != task.id || Uuid::parse_str(&record.token).is_err() {
                 return Err("Invalid sandbox identity.".into());
+            }
+            if record.runtime != R::ID {
+                return Err("The configured sandbox runtime is unavailable.".into());
             }
             record.config.validate()?;
             if config.is_some_and(|c| c != record.config) {
@@ -204,7 +226,7 @@ pub async fn run(
                     "Remove the existing sandbox before changing its configuration.".into(),
                 );
             }
-            record
+            (record, false)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && matches!(action, Action::Create) => {
             let config = match config {
@@ -212,16 +234,15 @@ pub async fn run(
                 None => Config::from_project(&slot.root)?,
             };
             config.validate()?;
-            let record = Record {
-                task_id: task.id.clone(),
-                token: Uuid::new_v4().to_string(),
-                config,
-            };
-            // Do not block worktree cleanup when sbx is missing or signed out.
-            sbx::preflight(&slot.root).await?;
-            // Persist identity before launch so a retry can find a partially created sandbox.
-            slot.save(&record)?;
-            record
+            (
+                Record {
+                    runtime: R::ID.into(),
+                    task_id: task.id.clone(),
+                    token: Uuid::new_v4().to_string(),
+                    config,
+                },
+                true,
+            )
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err("No sandbox configured for this task.".into());
@@ -229,7 +250,16 @@ pub async fn run(
         Err(e) => return Err(e.to_string()),
     };
     let name = format!("commander-{}", record.token);
-    let report = sbx::run(&slot.root, &name, &action, &record.config).await?;
+    let mut runtime = R::new(&slot.root, &name)?;
+    let state = runtime.inspect().await?;
+    if fresh {
+        if state != State::Missing {
+            return Err("Sandbox name already in use.".into());
+        }
+        // Save after preflight but before launch so interrupted creation can resume.
+        slot.save(&record)?;
+    }
+    let report = runtime::apply(&mut runtime, name, state, &record.config, &action).await?;
     if matches!(action, Action::Remove) {
         fs::remove_file(&slot.record).map_err(|e| e.to_string())?;
     }

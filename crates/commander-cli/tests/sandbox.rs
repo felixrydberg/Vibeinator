@@ -87,6 +87,27 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
         0,
     );
     let a = first["taskId"].as_str().unwrap();
+    let record_path = fs::read_dir(home.join("sandboxes"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(record["runtime"], "sbx");
+    record["runtime"] = Value::from("unknown");
+    fs::write(&record_path, record.to_string()).unwrap();
+    let refused = cli(&["task", "sandbox", "remove", a], 1);
+    assert!(refused["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("runtime is unavailable"));
+    // Simulate reopening a sandbox created before records included the runtime.
+    record.as_object_mut().unwrap().remove("runtime");
+    fs::write(&record_path, record.to_string()).unwrap();
+    assert_eq!(
+        cli(&["task", "sandbox", "status", a], 0)["sandbox"]["name"],
+        first["sandbox"]["name"]
+    );
     let second = cli(&["task", "create", p, "second"], 0);
     let b = second["value"]["task"]["id"].as_str().unwrap();
     let sandbox = |verb: &str, id: &str| cli(&["task", "sandbox", verb, id], 0)["sandbox"].clone();
