@@ -67,12 +67,38 @@ Use `bun run commander help <topic>` for command-specific syntax. The command gr
 | Group               | Commands                                                                                                                           |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Projects and tasks  | `project list/create/show/update/doctor`, `task list/create/show/update/usage/overview/diff`, `task worktree create/status/remove` |
+| Local sandboxes     | `task sandbox create/status/exec/stop/restart/rebuild/remove`                                                                      |
 | Provider turns      | `chat`, `continue`, `resume`, `handoff send`, `stop`, `reconcile`, `panel run/show/list`                                           |
 | History and context | `history get/search`, `events get`, `summary get/refresh`, `handoff prepare`, `recall`, `artifacts`, `decisions`                   |
 | Providers           | `provider list/probe/configure/usage`                                                                                              |
 | Import              | `migrate`                                                                                                                          |
 
 Add `--json` to emit committed stream events as JSON lines and the final command result as JSON. In normal mode, streamed assistant text goes to stdout and status messages go to stderr. A failed or uncertain provider turn exits nonzero. Ctrl+C exits with status 130.
+
+## Run a thread in a local Docker Sandbox
+
+Install the [standalone Docker Sandboxes CLI](https://docs.docker.com/get-docker/sandboxes/), run `sbx login`, and check `sbx diagnose`. If the global network policy is uninitialized, use `sbx policy init --help` to choose a policy for all local sandboxes. Local sandboxes require hardware virtualization. Docker Desktop and Docker Engine are optional. Ordinary tasks need none of these.
+
+Use a local Git project with a commit. Commander creates a worktree and starts a detached `shell` sandbox with that worktree as its working directory. To use an existing task, run `bun run commander task sandbox create <task-id>`. If setup fails, retry with the task ID in the error.
+
+    bun run commander task create <project-id> "Test the API" --sandbox --port 8080
+    bun run commander task sandbox exec <task-id> -- python3 -m unittest
+    bun run commander task sandbox exec <task-id> --detach -- python3 -m http.server 8080
+    bun run commander task sandbox status <task-id> --json
+
+Use a template with the tools your project needs. For shared defaults, commit a `.commander-sandbox.json` file at the repository root. Both fields are optional.
+
+```json
+{ "template": "my-org/dev-shell:v1", "ports": [8080, 5432] }
+```
+
+Review the template before you create the sandbox. It can write to the worktree. Supplying `--template` or `--port 8080,5432` replaces the file's defaults for that sandbox. The default is the built-in shell template with no published ports. Each published TCP port gets an available loopback port. Check `status` after each restart.
+
+- `task sandbox stop <task-id>` stops processes. `restart` retains the filesystem. Start services again after a restart.
+- `task sandbox rebuild <task-id>` replaces the sandbox using the saved settings. `remove` deletes it. Both discard VM-only data and preserve the worktree, including uncommitted changes. Remove and create again to change settings.
+- Remove the sandbox before archiving the thread or removing its worktree. Stopping a turn or closing Commander leaves the sandbox in place.
+
+Only `task sandbox exec` routes commands directly into the VM. Commander instructs providers to use it for development commands. Provider CLIs run on the host with their existing permissions and approvals. They must be able to invoke `commander` on PATH. Commander cannot intercept a provider's own shell tools. Interrupting `exec` may leave a process running. Use `task sandbox stop` to stop it.
 
 ## Thread summary
 

@@ -4,6 +4,16 @@ The starting point is Vibeinator at `38a6e2bb12562feda662b274b9731705b0e3c7a6`.
 The change carries a high risk of data loss or duplicate sends. Keep the old product until
 a populated offline import, recovery tests, and both new entry points work in disposable homes.
 
+## Local Docker Sandboxes
+
+The CLI asks the server for a task worktree. It calls the standalone `sbx` CLI through the Rust process runtime. Sandbox commands and output stay outside the desktop RPC interface and chat history. Commander passes the task worktree as the only workspace. It does not import provider credentials or mount the Commander data directory.
+
+Commander core owns lifecycle decisions and validates the worktree and settings. The internal `SandboxRuntime` interface separates those decisions from the commands used to manage a VM. The only installed adapter is `SbxRuntime`. Older records without a runtime ID belong to `sbx`. Commander refuses to operate on a record assigned to another runtime.
+
+Each sandbox uses a random name. Commander saves that identity, runtime ID, template and ports under `VIBEINATOR_HOME/sandboxes` before launch. A file lock excludes rebuilds and removal during commands. Other clients can still check status and stop the sandbox. Archive checks every related worktree before removing any. If a VM disappears, `status` reports `missing` and the user can request `rebuild`. Commander never replays a command on restart.
+
+See [local sandbox commands](../README.md#run-a-thread-in-a-local-docker-sandbox).
+
 ## Ownership
 
 Each project has a local root and tasks. A task owns an objective, a status, ordered messages,

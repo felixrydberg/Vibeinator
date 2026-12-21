@@ -1,3 +1,4 @@
+use commander_core::sandbox::{Action as SandboxAction, Config};
 use commander_protocol::{parse_commander_command, CommanderCommand, CommanderServerLifecycle};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -6,6 +7,11 @@ use std::path::{absolute, PathBuf};
 #[derive(Debug)]
 pub enum Action {
     Dispatch(CommanderCommand),
+    Sandbox {
+        command: CommanderCommand,
+        action: SandboxAction,
+        config: Option<Config>,
+    },
     Migrate(PathBuf),
     Start(u64),
     Run(CommanderServerLifecycle, u64),
@@ -37,6 +43,10 @@ fn count(value: &str) -> Result<u64, String> {
 
 fn option(name: &str, value: &str, command: &str) -> Result<(&'static str, Value), String> {
     let pair = match name {
+        "sandbox" => ("sandbox", json!(true)),
+        "template" => ("template", json!(value)),
+        "port" => ("port", json!(value)),
+        "detach" => ("detach", json!(true)),
         "after" if command == "history.get" => ("afterOrdinal", json!(count(value)?)),
         "after" => ("afterSequence", json!(count(value)?)),
         "limit" => ("limit", json!(count(value)?)),
@@ -113,6 +123,7 @@ pub fn parse(
     args: &[String],
     stdin: impl FnOnce() -> Result<String, String>,
 ) -> Result<Input, String> {
+    let mut sandbox = None;
     let mut args = args.iter().map(String::as_str);
     let mut next = || args.next().unwrap_or("");
     // Positional fields are fixed. A trailing text field consumes all remaining words.
@@ -144,8 +155,8 @@ pub fn parse(
                 "tasks.create",
                 "projectId",
                 "title",
-                "objective finish-condition permission-profile pin pin-path kind",
-                "seat",
+                "objective finish-condition permission-profile pin pin-path kind template port",
+                "seat sandbox",
             ),
             "get" | "show" => ("tasks.get", "taskId", "", "", ""),
             "usage" => ("tasks.usage", "taskId", "", "", ""),
@@ -158,6 +169,34 @@ pub fn parse(
                 "title objective finish-condition status permission-profile pin pin-path",
                 "clear-pin-path",
             ),
+            "sandbox" => {
+                let action = match next() {
+                    "create" => SandboxAction::Create,
+                    "status" => SandboxAction::Status,
+                    "stop" => SandboxAction::Stop,
+                    "restart" => SandboxAction::Restart,
+                    "rebuild" => SandboxAction::Rebuild,
+                    "remove" => SandboxAction::Remove,
+                    "exec" => SandboxAction::Exec {
+                        argv: vec![],
+                        detach: false,
+                    },
+                    _ => return Err("Unknown sandbox command".into()),
+                };
+                let spec = match action {
+                    SandboxAction::Create => (
+                        "tasks.worktree.create",
+                        "taskId",
+                        "",
+                        "base template port",
+                        "",
+                    ),
+                    SandboxAction::Exec { .. } => ("tasks.get", "taskId", "", "", "detach"),
+                    _ => ("tasks.get", "taskId", "", "", ""),
+                };
+                sandbox = Some(action);
+                spec
+            }
             "worktree" => match next() {
                 "create" => ("tasks.worktree.create", "taskId", "", "base", ""),
                 "status" => ("tasks.worktree.status", "taskId", "", "", ""),
@@ -285,7 +324,11 @@ pub fn parse(
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         if arg == "--" {
-            positional.extend(args);
+            if let Some(SandboxAction::Exec { argv, .. }) = &mut sandbox {
+                argv.extend(args.map(str::to_owned));
+            } else {
+                positional.extend(args);
+            }
             break;
         }
         let Some(name) = arg.strip_prefix("--") else {
@@ -338,6 +381,39 @@ pub fn parse(
         }
         raw[text] = json!(stdin()?);
     }
+    let mut config = None;
+    if command == "tasks.create" && supplied.contains("sandbox") {
+        raw.as_object_mut().unwrap().remove("sandbox");
+        sandbox = Some(SandboxAction::Create);
+    }
+    if supplied.contains("template") || supplied.contains("port") {
+        if !matches!(sandbox, Some(SandboxAction::Create)) {
+            return Err("--template and --port require a sandbox".into());
+        }
+        let fields = raw.as_object_mut().unwrap();
+        let template = fields.remove("template");
+        let ports = fields
+            .remove("port")
+            .iter()
+            .flat_map(|v| v.as_str().unwrap().split(','))
+            .map(|s| {
+                s.parse::<u16>()
+                    .map_err(|_| "Expected comma-separated TCP ports")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let explicit = Config {
+            template: template.map(|t| t.as_str().unwrap().to_owned()),
+            ports,
+        };
+        explicit.validate()?;
+        config = Some(explicit);
+    }
+    if let Some(SandboxAction::Exec { argv, detach }) = &mut sandbox {
+        if argv.first().is_none_or(String::is_empty) {
+            return Err("Expected -- <command> [arguments...]".into());
+        }
+        *detach = raw.as_object_mut().unwrap().remove("detach").is_some();
+    }
     let idle = raw["idleMs"].as_u64().unwrap_or(30_000);
     let action = match command {
         "server.start" => Action::Start(idle),
@@ -370,7 +446,15 @@ pub fn parse(
                 }
                 _ => {}
             }
-            Action::Dispatch(parse_commander_command(raw).map_err(|e| e.message)?)
+            let command = parse_commander_command(raw).map_err(|e| e.message)?;
+            match sandbox {
+                Some(action) => Action::Sandbox {
+                    command,
+                    action,
+                    config,
+                },
+                None => Action::Dispatch(command),
+            }
         }
     };
     Ok(Input {
@@ -392,6 +476,58 @@ mod tests {
         };
         Ok(json!(cmd))
     }
+    #[test]
+    fn sandbox_arguments_stay_local() {
+        let input = |args: &str| {
+            parse(
+                &args
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+                || unreachable!(),
+            )
+        };
+        let Input {
+            json: false,
+            action:
+                Action::Sandbox {
+                    command,
+                    action: SandboxAction::Exec { argv, detach: true },
+                    ..
+                },
+        } = input("task sandbox exec t --detach -- npm test --json").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(json!(command), json!({"type":"tasks.get","taskId":"t"}));
+        assert_eq!(argv, ["npm", "test", "--json"]);
+        let Action::Sandbox {
+            command,
+            config: Some(config),
+            ..
+        } = input("task create p my task --sandbox --template node:24 --port 3000,8000")
+            .unwrap()
+            .action
+        else {
+            panic!()
+        };
+        assert_eq!(
+            json!(command),
+            self::command("task create p my task").unwrap()
+        );
+        assert_eq!(config.ports, [3000, 8000]);
+        for invalid in [
+            "task sandbox exec t npm test",
+            "task sandbox exec t --",
+            "task create p title --template node",
+            "task sandbox create t --port 0",
+            "task sandbox stop t --template node",
+            "task sandbox create t --template node --port 65536",
+        ] {
+            assert!(input(invalid).is_err(), "{invalid}");
+        }
+    }
+
     #[test]
     fn reads_stdin_and_resolves_project_roots() {
         assert_eq!(

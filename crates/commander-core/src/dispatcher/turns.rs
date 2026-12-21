@@ -380,6 +380,24 @@ impl Commander {
                 redact(&packet)
             );
         }
+        if task_info.worktree_path.is_some()
+            && crate::sandbox::record_path(&self.home, &task_info)
+                .try_exists()
+                .map_err(|_| fault("SANDBOX_UNAVAILABLE", "Cannot check the task sandbox."))?
+        {
+            ensure(
+                task_info
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b)),
+                "INVALID_INPUT",
+                "Invalid sandbox task ID.",
+            )?;
+            dispatch = format!(
+                "[Commander local sandbox]\nFor permitted development commands, builds, tests and services use `commander task sandbox exec {} -- <command> [args...]`. Keep all permission and approval requirements. If the sandbox is unavailable, report it and do not run the command on the host.\n\n{dispatch}",
+                task_info.id
+            );
+        }
         let condition = task_info.finish_condition.trim();
         let finish = request.continuing || !condition.is_empty();
         if finish {
