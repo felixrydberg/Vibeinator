@@ -513,7 +513,13 @@ const migrations: readonly Migration[] = [
     version: 14,
     run: (db) => addColumnIfMissing(db, "projects", "deleted_at", "TEXT"),
   },
-  { version: 15, run: (db) => { addColumnIfMissing(db, "tasks", "archived_at", "TEXT"); addColumnIfMissing(db, "tasks", "deleted_at", "TEXT"); } },
+  {
+    version: 15,
+    run: (db) => {
+      addColumnIfMissing(db, "tasks", "archived_at", "TEXT");
+      addColumnIfMissing(db, "tasks", "deleted_at", "TEXT");
+    },
+  },
 ];
 
 export interface ImportCounts {

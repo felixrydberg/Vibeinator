@@ -220,9 +220,7 @@ function ArchivedThreads({
             if (!("tasks" in result)) throw new Error("Could not load archived threads.");
             return result.tasks;
           })
-          .toSorted((left, right) =>
-            (right.archivedAt ?? "").localeCompare(left.archivedAt ?? ""),
-          );
+          .toSorted((left, right) => (right.archivedAt ?? "").localeCompare(left.archivedAt ?? ""));
         if (current) setTasks(archived);
       })
       .catch((cause) => {
@@ -262,7 +260,8 @@ function ArchivedThreads({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium">{task.title}</p>
                   <p className="truncate text-xs text-muted-foreground">
-                    {app.projects.find((project) => project.id === task.projectId)?.name ?? "Project"}
+                    {app.projects.find((project) => project.id === task.projectId)?.name ??
+                      "Project"}
                   </p>
                 </div>
                 <Button variant="ghost" disabled={app.busy} onClick={() => openTask(task.id)}>
@@ -285,7 +284,15 @@ function ArchivedThreads({
     </section>
   );
 }
-export function Providers({ app, dark, toggleTheme }: { app: Workspace; dark: boolean; toggleTheme: () => void }) {
+export function Providers({
+  app,
+  dark,
+  toggleTheme,
+}: {
+  app: Workspace;
+  dark: boolean;
+  toggleTheme: () => void;
+}) {
   const [view, setView] = useState<CommanderProvider | null>(null);
   const [config, setConfig] = useState(false);
   const [section, setSection] = useState<"general" | "providers" | "archived">("providers");
@@ -423,16 +430,12 @@ export function Providers({ app, dark, toggleTheme }: { app: Workspace; dark: bo
               <div className="grid gap-4">
                 <div>
                   <h2 className="font-semibold">General</h2>
-                  <p className="text-xs text-muted-foreground">
-                    Customize Commander’s appearance.
-                  </p>
+                  <p className="text-xs text-muted-foreground">Customize Commander’s appearance.</p>
                 </div>
                 <div className="flex items-center justify-between rounded-lg border p-3">
                   <div>
                     <p className="text-sm font-medium">Appearance</p>
-                    <p className="text-xs text-muted-foreground">
-                      Choose Commander’s color theme.
-                    </p>
+                    <p className="text-xs text-muted-foreground">Choose Commander’s color theme.</p>
                   </div>
                   <Button
                     id="theme-toggle"
@@ -469,86 +472,98 @@ export function Providers({ app, dark, toggleTheme }: { app: Workspace; dark: bo
               />
             ) : (
               <>
-        <div className="mb-3"><h2 className="font-semibold">Providers</h2><p className="text-xs text-muted-foreground">Configure the active provider and its CLI.</p></div>
-        <div className="mb-3 flex items-center gap-2">
-          <Hint label="Check installation">
-            <Button
-              size="icon"
-              variant="ghost"
-              id="refresh-provider"
-              disabled={app.busy}
-              aria-label="Refresh provider"
-              onClick={() =>
-                void app
-                  .run({ type: "providers.probe", provider: app.provider })
-                  .catch((e) => app.notify(String(e)))
-              }
-            >
-              <IconRefresh />
-            </Button>
-          </Hint>
-          <Select
-            id="provider"
-            aria-label="Active provider"
-            disabled={app.busy}
-            value={app.provider}
-            onChange={(e) => app.setProvider(e.target.value as CommanderProvider)}
-          >
-            {providerIds.map((id) => (
-              <option key={id} value={id}>
-                {providerNames[id]}
-              </option>
-            ))}
-          </Select>
-          <Button
-            variant="ghost"
-            id="show-usage"
-            onClick={() => {
-              setConfig(false);
-              setView(app.provider);
-            }}
-          >
-            Usage
-          </Button>
-        </div>
-        <p id="provider-status" className="mb-3 text-[11px] text-muted-foreground">
-          {label}
-          {status?.version ? " · " + status.version : ""}
-        </p>
-        {status?.authentication === "unauthenticated" && (
-          <p className="text-xs">Sign in through the {providerNames[app.provider]} CLI.</p>
-        )}
-        <form
-          key={app.provider}
-          id="provider-form"
-          className="grid gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const executable = String(new FormData(e.currentTarget).get("executable") ?? "").trim();
-            void app
-              .run({
-                type: "providers.configure",
-                provider: app.provider,
-                executable: executable || null,
-              })
-              .then(() => setConfig(false))
-              .catch((e) => app.notify(String(e)));
-          }}
-        >
-          <label className="grid gap-1">
-            Executable path
-            <Input
-              id="provider-executable-input"
-              name="executable"
-              maxLength={4096}
-              placeholder="Use the default CLI"
-            />
-          </label>
-          {app.error && <p role="alert">{app.error}</p>}
-          <Button className="justify-self-end" type="submit" variant="default" disabled={app.busy}>
-            Save and check
-          </Button>
-        </form>
+                <div className="mb-3">
+                  <h2 className="font-semibold">Providers</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Configure the active provider and its CLI.
+                  </p>
+                </div>
+                <div className="mb-3 flex items-center gap-2">
+                  <Hint label="Check installation">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      id="refresh-provider"
+                      disabled={app.busy}
+                      aria-label="Refresh provider"
+                      onClick={() =>
+                        void app
+                          .run({ type: "providers.probe", provider: app.provider })
+                          .catch((e) => app.notify(String(e)))
+                      }
+                    >
+                      <IconRefresh />
+                    </Button>
+                  </Hint>
+                  <Select
+                    id="provider"
+                    aria-label="Active provider"
+                    disabled={app.busy}
+                    value={app.provider}
+                    onChange={(e) => app.setProvider(e.target.value as CommanderProvider)}
+                  >
+                    {providerIds.map((id) => (
+                      <option key={id} value={id}>
+                        {providerNames[id]}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button
+                    variant="ghost"
+                    id="show-usage"
+                    onClick={() => {
+                      setConfig(false);
+                      setView(app.provider);
+                    }}
+                  >
+                    Usage
+                  </Button>
+                </div>
+                <p id="provider-status" className="mb-3 text-[11px] text-muted-foreground">
+                  {label}
+                  {status?.version ? " · " + status.version : ""}
+                </p>
+                {status?.authentication === "unauthenticated" && (
+                  <p className="text-xs">Sign in through the {providerNames[app.provider]} CLI.</p>
+                )}
+                <form
+                  key={app.provider}
+                  id="provider-form"
+                  className="grid gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const executable = String(
+                      new FormData(e.currentTarget).get("executable") ?? "",
+                    ).trim();
+                    void app
+                      .run({
+                        type: "providers.configure",
+                        provider: app.provider,
+                        executable: executable || null,
+                      })
+                      .then(() => setConfig(false))
+                      .catch((e) => app.notify(String(e)));
+                  }}
+                >
+                  <label className="grid gap-1">
+                    Executable path
+                    <Input
+                      id="provider-executable-input"
+                      name="executable"
+                      maxLength={4096}
+                      placeholder="Use the default CLI"
+                    />
+                  </label>
+                  {app.error && <p role="alert">{app.error}</p>}
+                  <Button
+                    className="justify-self-end"
+                    type="submit"
+                    variant="default"
+                    disabled={app.busy}
+                  >
+                    Save and check
+                  </Button>
+                </form>
               </>
             )}
           </div>

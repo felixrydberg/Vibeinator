@@ -44,9 +44,9 @@ export function Creation({
   const [error, setError] = useState("");
   const [rootPath, setRootPath] = useState(editingProject?.rootPath ?? "");
   const [repositories, setRepositories] = useState<readonly string[]>([]);
-  const [repositoryLookup, setRepositoryLookup] = useState<
-    "loading" | "available" | "unavailable"
-  >("loading");
+  const [repositoryLookup, setRepositoryLookup] = useState<"loading" | "available" | "unavailable">(
+    "loading",
+  );
   const project = creation === "project";
   const editing = project && !!editingProject;
   const auto = suggest(title + " " + objective);
@@ -153,7 +153,13 @@ export function Creation({
       open
       onClose={close}
       title={
-        project ? (editing ? "Configure project" : "Create a project") : planning ? "Planning" : "New thread"
+        project
+          ? editing
+            ? "Configure project"
+            : "Create a project"
+          : planning
+            ? "Planning"
+            : "New thread"
       }
       className={project ? "" : "w-[556px]"}
     >
@@ -270,7 +276,9 @@ export function Creation({
               rows={3}
               maxLength={20000}
               value={project ? projectObjective : objective}
-              onChange={(e) => project ? setProjectObjective(e.target.value) : setObjective(e.target.value)}
+              onChange={(e) =>
+                project ? setProjectObjective(e.target.value) : setObjective(e.target.value)
+              }
               placeholder={
                 kind === "bug"
                   ? "What happened, and what did you expect?"
@@ -425,7 +433,13 @@ export function Creation({
               variant="default"
               disabled={app.busy}
             >
-              {project ? editing ? "Save project" : "Create project" : kind === "chat" ? "Create thread" : "Start planning"}
+              {project
+                ? editing
+                  ? "Save project"
+                  : "Create project"
+                : kind === "chat"
+                  ? "Create thread"
+                  : "Start planning"}
             </Button>
           )}
         </footer>
