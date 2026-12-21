@@ -410,7 +410,7 @@ impl Commander {
  let project=project(db,&current.project_id)?;
  ensure(root(&current,&project)==cwd&&current.permission_profile==task_info.permission_profile&&current.status!=CommanderTaskStatus::Completed,"WORKSPACE_CHANGED","Task workspace changed. Review the plan before continuing.")?;
  request.validate_source(db)?;
- let meta=json!({"requestFingerprint":fingerprint,"reasoningEffort":request.effort});
+ let meta=json!({"requestFingerprint":fingerprint,"reasoningEffort":request.effort,"workflow":hook.is_some()});
  db.execute("INSERT INTO turns(id,task_id,ordinal,request_id,provider,model,permission_profile,pinned_instruction,pinned_path,execution_root,dispatch_text,delivery_state,metadata_json)
  SELECT ?,?,COALESCE(MAX(ordinal),0)+1,?,?,?,?,?,?,?,?,'not-started',? FROM turns WHERE task_id=?",params![tid,request.task,req,provider.as_str(),request.model,permit.as_str(),pinned.preamble,pinned.resolved_path,cwd,pinned.dispatch_text,meta.to_string(),request.task])?;
  let at=now();

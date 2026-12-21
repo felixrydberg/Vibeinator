@@ -1611,6 +1611,16 @@ pub struct CommanderProviderStatus {
     pub capabilities: ProviderCapabilities,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pstack: Option<ProviderPstackStatus>,
+    /// Route of the newest turn sent to this provider; clients preselect it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_route: Option<CommanderLastRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommanderLastRoute {
+    pub model: Option<String>,
+    pub reasoning_effort: Option<ProviderReasoningEffort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

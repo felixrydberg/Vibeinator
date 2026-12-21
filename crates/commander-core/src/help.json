@@ -135,7 +135,7 @@
     },
     {
       "name": "chat",
-      "summary": "Start a fresh provider turn. Prompt text may come from stdin.",
+      "summary": "Start a fresh provider turn. Prompt text may come from stdin. Without --model, the last model and effort sent to that provider are used.",
       "usage": "commander chat <task-id> <provider> [prompt...] [--model <id>] [--recall <handoff-id>]"
     },
     {

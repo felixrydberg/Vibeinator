@@ -238,3 +238,27 @@ fn crash_rejects_pending_request_and_never_resends() {
 fn unknown_help_topic_is_rejected() {
     assert_eq!(Home::new().fail(&["help", "missing"]), "INVALID_INPUT");
 }
+
+#[test]
+fn chat_without_a_model_repeats_the_last_one() {
+    let mut home = Home::new();
+    let (client, _, turn) = home.start_turn();
+    home.ok(&["stop", &turn]);
+    client.wait_with_output().unwrap();
+    let project = home.ok(&["project", "list"])["value"]["projects"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let chat = |title: &str, extra: &[&str]| {
+        let task = home.ok(&["task", "create", &project, title])["value"]["task"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut args = vec!["chat", &task, "codex", "go"];
+        args.extend(extra);
+        read(home.cli(&args).output().unwrap())["value"]["turn"]["model"].clone()
+    };
+    assert_eq!(chat("named", &["--model", "gpt-fixture"]), "gpt-fixture");
+    assert_eq!(chat("unnamed", &[]), "gpt-fixture");
+    home.ok(&["server", "stop"]);
+}

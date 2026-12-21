@@ -88,6 +88,24 @@ describe("per-home server boundary", () => {
       expect(() => parseServerReply({ ...frame, token })).toThrow();
     }
   });
+  it("accepts a provider status with its last route", () => {
+    const provider = {
+      provider: "codex",
+      executable: null,
+      installed: true,
+      version: null,
+      authentication: "authenticated",
+      models: [],
+      capabilities: { start: true, resume: true, stop: true, usage: true, fullAccess: false },
+      lastRoute: { model: null, reasoningEffort: "high" },
+    };
+    const frame = {
+      type: "result",
+      requestId,
+      result: { ok: true, requestId, command: "providers.probe", value: { provider } },
+    };
+    expect(parseServerReply(frame)).toEqual(frame);
+  });
   it("rejects malformed or mismatched payloads", () => {
     for (const fields of [
       { protocolVersion: 2 },

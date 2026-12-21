@@ -86,12 +86,30 @@ export function Composer({
         ([, model]) => model === app.model,
       )?.[0] as ProviderReasoningEffort | undefined)
     : undefined;
+  // A thread with no turns starts from the last route sent to this provider.
+  const lastRoute = last ? undefined : provider?.lastRoute;
+  const rememberedModel =
+    lastRoute?.model &&
+    (provider!.models.includes(lastRoute.model) ||
+      provider!.capabilities.modelAliases?.some(
+        (option) =>
+          option.id === lastRoute.model ||
+          Object.values(option.effortModels ?? {}).includes(lastRoute.model!),
+      ))
+      ? lastRoute.model
+      : "";
+  const rememberedEffort =
+    lastRoute?.reasoningEffort &&
+    (lastRoute.model ?? "") === app.model &&
+    provider!.capabilities.reasoningEfforts?.includes(lastRoute.reasoningEffort)
+      ? lastRoute.reasoningEffort
+      : "";
   const inheritedEffort =
     selectedModelOption?.effortModels !== undefined
       ? (selectedModelEffort ?? "")
       : last?.provider === app.provider
         ? (last.reasoningEffort ?? "")
-        : "";
+        : rememberedEffort;
   const activeEffort = reasoningEffort || selectedModelEffort || "";
   const modelChoiceByValue = new Map<string, ModelChoice>(
     modelGroups.flatMap(({ provider: providerId, options }) =>
@@ -181,6 +199,9 @@ export function Composer({
     setPendingModel(null);
     setPendingSend(false);
   }
+  useEffect(() => {
+    if (!app.model && rememberedModel) app.setModel(rememberedModel);
+  }, [current.task.id, app.provider, rememberedModel]);
   useEffect(() => {
     setOverride("");
     setRecall("");

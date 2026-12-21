@@ -442,7 +442,15 @@ impl Commander {
             pstack: probe
                 .pstack
                 .or_else(|| Some(detect_pstack_for_provider(p, None))),
+            last_route: self.last_route(p)?,
         })
+    }
+    fn last_route(&self, p: ProviderId) -> Result<Option<CommanderLastRoute>> {
+        let row: Option<(Option<String>, Option<String>)> = self.db().query_row("SELECT model,json_extract(metadata_json,'$.reasoningEffort') FROM turns WHERE provider=? AND json_extract(metadata_json,'$.imported') IS NOT 1 AND json_extract(metadata_json,'$.workflow') IS NOT 1 AND request_id NOT GLOB '*:seat:*' AND request_id NOT GLOB '*:judge:turn' ORDER BY rowid DESC LIMIT 1",[p.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        Ok(row.map(|(model, effort)| CommanderLastRoute {
+            model,
+            reasoning_effort: effort.and_then(|e| e.parse().ok()),
+        }))
     }
     fn usage(&self, p: ProviderId, force: bool, cache: bool) -> Result<CommanderProviderUsage> {
         let exe = self.executable(p)?;

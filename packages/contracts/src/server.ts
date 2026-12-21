@@ -481,6 +481,7 @@ const probe = exact({
     reasoningEfforts: optional(list(effort)),
   }),
   pstack: optional(exact({ installed: bool, path: nullable(string) })),
+  lastRoute: optional(exact({ model: nullable(string), reasoningEffort: nullable(effort) })),
 });
 const git = exact({
   available: one(true),

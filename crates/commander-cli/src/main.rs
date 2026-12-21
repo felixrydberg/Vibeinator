@@ -5,12 +5,16 @@ use cli::{Action, Input};
 use commander_core::{
     help::get_commander_help,
     process_runtime::{inspect_process, ProcessPresence},
+    providers::validate_provider_model,
     storage::{importer::import_legacy, open_store, resolve_commander_home},
 };
 use commander_protocol::{
+    commander::{CommanderResult, CommanderValue},
     CommanderCommand, CommanderServerLifecycle as Lifecycle, ServerProtocolError,
 };
-use commander_server::{connect_or_start, inspect_server, offline_guard, run_server, stop_server};
+use commander_server::{
+    connect_or_start, inspect_server, offline_guard, run_server, stop_server, Client,
+};
 use serde_json::json;
 use std::{
     io::{self, IsTerminal, Read},
@@ -54,6 +58,55 @@ fn migrate(source: &Path, json: bool) -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+/// `chat` without `--model` repeats the last model and effort sent to that provider.
+async fn use_last_route(
+    client: &mut Client,
+    command: &mut CommanderCommand,
+) -> Result<(), ServerProtocolError> {
+    let CommanderCommand::TurnsStart {
+        provider,
+        model: model @ None,
+        reasoning_effort: effort @ None,
+        ..
+    } = command
+    else {
+        return Ok(());
+    };
+    let probe = CommanderCommand::ProvidersProbe {
+        provider: *provider,
+    };
+    // A failed probe is left for the turn itself to report.
+    let CommanderResult::Ok {
+        value: CommanderValue::Provider { provider: status },
+        ..
+    } = client
+        .dispatch(probe, |_| {}, std::future::pending())
+        .await?
+    else {
+        return Ok(());
+    };
+    let Some(last) = status.last_route else {
+        return Ok(());
+    };
+    // A model the provider no longer lists falls back to the provider default.
+    if last
+        .model
+        .as_ref()
+        .is_some_and(|m| !validate_provider_model(status.provider, m, &status.models))
+    {
+        return Ok(());
+    }
+    *model = last.model;
+    *effort = last.reasoning_effort.filter(|e| {
+        status
+            .capabilities
+            .reasoning_efforts
+            .as_ref()
+            .is_some_and(|supported| supported.contains(e))
+    });
+    Ok(())
+}
+
 async fn execute(input: Input) -> Result<u8, ServerProtocolError> {
     let Input { action, json } = input;
     let home = resolve_commander_home(None);
@@ -75,7 +128,7 @@ async fn execute(input: Input) -> Result<u8, ServerProtocolError> {
                 }
             }
         }
-        Action::Dispatch(command) => {
+        Action::Dispatch(mut command) => {
             let signal = tokio::signal::ctrl_c();
             tokio::pin!(signal);
             let mut client = tokio::select! {
@@ -84,6 +137,11 @@ async fn execute(input: Input) -> Result<u8, ServerProtocolError> {
                 result=connect_or_start(&home,Lifecycle::OnDemand,0)=>result?,
             };
             let mut interrupted = false;
+            tokio::select! {
+                biased;
+                _=&mut signal=>return Ok(130),
+                result=use_last_route(&mut client, &mut command)=>result?,
+            }
             let response = client
                 .dispatch(command, |e| format::event(e, json), async {
                     let _ = signal.await;

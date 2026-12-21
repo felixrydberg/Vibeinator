@@ -1154,3 +1154,33 @@ fn validates_configured_executables_before_saving_and_keeps_missing_absolute_pat
         [Some(missing.to_owned()), Some("codex".to_owned())]
     );
 }
+
+#[test]
+fn provider_status_reports_the_last_sent_route() {
+    let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
+    let api = Arc::new(Fixture {
+        probe: Box::new(|p| {
+            let mut v = probe(p);
+            v["capabilities"]["reasoningEfforts"] = json!(["high"]);
+            v
+        }),
+        ..Fixture::with(|c, _, _| completed(c))
+    });
+    let c = open(home.path(), &api);
+    let (_, task) = project_task(&c, root.path());
+    let route = || {
+        ok(send(
+            &c,
+            json!({"type":"providers.probe","provider":"codex"}),
+        ))
+    };
+    assert!(route()["provider"].get("lastRoute").is_none());
+    let mut turn = start(&task, "codex", "remember me");
+    turn["model"] = json!("fixture-model");
+    turn["reasoningEffort"] = json!("high");
+    ok(send(&c, turn));
+    assert_eq!(
+        route()["provider"]["lastRoute"],
+        json!({"model":"fixture-model","reasoningEffort":"high"})
+    );
+}

@@ -775,6 +775,8 @@ export type CommanderValue =
 
 export type CommanderProviderStatus = {
   provider: CommanderProvider;
+  /** Route of the newest turn sent to this provider; clients preselect it. */
+  lastRoute?: { model: string | null; reasoningEffort: ProviderReasoningEffort | null };
   executable: string | null;
   installed: boolean;
   version: string | null;

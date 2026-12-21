@@ -103,18 +103,18 @@ function QuotaHint({
   const elapsed =
     age < 60 ? age + "s" : age < 3600 ? Math.floor(age / 60) + "m" : Math.floor(age / 3600) + "h";
   return (
-    <div role="tooltip" className="grid gap-1 py-1 tabular-nums">
+    <div role="tooltip" className="grid gap-1 tabular-nums">
       <strong>{providerNames[usage.provider]}</strong>
       {windows.map((w, i) => (
         <div key={i} className="flex items-center justify-between gap-4">
-          <span>{quotaLabel(w.label)}</span>
-          <span>
+          <span className="truncate">{quotaLabel(w.label)}</span>
+          <span className="shrink-0">
             {compactQuota(w)}
             {w.resetsAt && " · " + quotaCountdown(w.resetsAt, now)}
           </span>
         </div>
       ))}
-      <span className="opacity-75">
+      <span className="text-muted-foreground">
         Updated {elapsed} ago{usage.source === "stale" && " · stale"}
       </span>
     </div>
@@ -349,6 +349,7 @@ export function Providers({
             <Hint
               key={id}
               label={usage && quota ? <QuotaHint usage={usage} windows={windows} /> : fallback}
+              popupClassName="w-64 rounded-md border bg-card px-3 py-2 text-[11px] text-foreground shadow-lg"
             >
               <Button
                 variant="ghost"

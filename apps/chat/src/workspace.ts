@@ -397,6 +397,18 @@ export function useWorkspace() {
     notify("");
     try {
       const value = await dispatch(command, id);
+      if (command.type.startsWith("turns.") && "turn" in value) {
+        const { provider: id, model, reasoningEffort } = value.turn;
+        setProviders((old) => {
+          const status = id === "unknown" ? undefined : old.get(id);
+          return status
+            ? new Map(old).set(status.provider, {
+                ...status,
+                lastRoute: { model, reasoningEffort: reasoningEffort ?? null },
+              })
+            : old;
+        });
+      }
       if (origin) return value;
       if (command.type.startsWith("providers.")) {
         if ("provider" in value) {
