@@ -42,6 +42,13 @@ function directPrompt(
     .filter(Boolean)
     .join("\n");
 }
+const tierLabels = [
+  "Direct · no plan, writes files",
+  "T1 · Fast outline",
+  "T2 · Balanced",
+  "T3 · Deep comparison",
+  "T4 · Manual review",
+];
 const kinds = [
   ["chat", "Chat", IconMessage],
   ["feature", "Feature", IconGitBranch],
@@ -59,7 +66,8 @@ export function Creation({
   editingProject?: Workspace["project"];
 }) {
   const [kind, setKind] = useState<"feature" | "bug" | "chat">("chat");
-  const [tier, setTier] = useState("auto");
+  // null follows the suggested tier until the slider moves. 0 is Direct, 1-4 are T1-T4.
+  const [picked, setPicked] = useState<number | null>(null);
   const [githubIssue, setGithubIssue] = useState<GitHubIssueRef>();
   const [objective, setObjective] = useState("");
   const [projectObjective, setProjectObjective] = useState(editingProject?.objective ?? "");
@@ -80,7 +88,8 @@ export function Creation({
   const alreadySetUp =
     repoReady && [...app.providers.values()].some((status) => status.pstack?.installed);
   const auto = suggest(title + " " + objective);
-  const direct = kind !== "chat" && tier === "direct";
+  const tier = picked ?? auto;
+  const direct = kind !== "chat" && tier === 0;
   const planning = app.active?.type === "workflows.plan";
   const close = () => {
     if (!app.navigationLocked) setCreation(null);
@@ -242,7 +251,7 @@ export function Creation({
             githubIssue,
             ...common,
             kind,
-            tier: (Number(tier) || auto) as 1 | 2 | 3 | 4,
+            tier: tier as 1 | 2 | 3 | 4,
             planners,
             pstack: data.has("pstack"),
             useWorktrees: data.has("worktree"),
@@ -433,22 +442,23 @@ export function Creation({
               {kind !== "chat" && (
                 <div className="grid grid-cols-[100px_1fr] items-center gap-y-2 border-t pt-3">
                   <label htmlFor="task-tier-input">Planning tier</label>
-                  <Select
-                    id="task-tier-input"
-                    name="tier"
-                    value={tier}
-                    onChange={(e) => setTier(e.target.value)}
-                  >
-                    <option value="auto">Auto · T{auto} suggested</option>
-                    {["Fast outline", "Balanced", "Deep comparison", "Manual review"].map(
-                      (label, i) => (
-                        <option value={i + 1} key={label}>
-                          T{i + 1} · {label}
-                        </option>
-                      ),
-                    )}
-                    <option value="direct">Direct · no plan, writes files</option>
-                  </Select>
+                  <div className="grid gap-1">
+                    <input
+                      id="task-tier-input"
+                      type="range"
+                      min={0}
+                      max={4}
+                      step={1}
+                      value={tier}
+                      aria-valuetext={tierLabels[tier]}
+                      onChange={(e) => setPicked(Number(e.target.value))}
+                      className="w-full"
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      {tierLabels[tier]}
+                      {picked === null && tier === auto ? " · suggested" : ""}
+                    </span>
+                  </div>
                   {direct && (
                     <>
                       <label htmlFor="task-provider-input">Agent</label>
@@ -555,7 +565,7 @@ export function Creation({
               return (
                 <div key={route.provider} className="flex justify-between border-b py-2">
                   {providerNames[route.provider]}
-                  <span>
+                  <span className="capitalize">
                     {finish?.type === "turn.finished" ? (
                       finish.outcome
                     ) : start ? (

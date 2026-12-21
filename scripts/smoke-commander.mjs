@@ -979,7 +979,7 @@ try {
   // A direct Feature thread writes without a plan phase.
   await page.locator("#new-task").click();
   await page.locator('#task-dialog [data-value="feature"]').click();
-  await page.locator("#task-tier-input").selectOption("direct");
+  await page.locator("#task-tier-input").fill("0");
   await page.locator("#task-objective-input").fill("Direct scope fixture");
   await page.locator("#task-submit").click();
   await page.locator("#task-title").getByText("Direct scope fixture").waitFor();
