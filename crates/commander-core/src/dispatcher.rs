@@ -530,3 +530,5 @@ fn context_error(message: String) -> Fault {
         fault("CONTEXT_FAILED", "Could not prepare context.")
     }
 }
+#[cfg(test)]
+mod tests;

@@ -470,6 +470,16 @@ impl Commander {
             };
             let run = slot.monitor(&tid, req, cancel, |signal| {
                 self.providers.run_provider(input, signal, &mut |event| {
+                    // Provider output proves delivery even when the local commit below fails.
+                    match &event {
+                        ProviderEvent::TextDelta { .. } => text_seen = true,
+                        ProviderEvent::Result { .. } => terminal = true,
+                        ProviderEvent::Tool {
+                            target: Some(target),
+                            ..
+                        } => targets.push(target.clone()),
+                        _ => {}
+                    }
                     if commit_failed
                         || self
                             .write(|db, events| stream.record(db, events, &event))
@@ -477,15 +487,6 @@ impl Commander {
                     {
                         commit_failed = true;
                         return Err("Could not commit provider event.".into());
-                    }
-                    match event {
-                        ProviderEvent::TextDelta { .. } => text_seen = true,
-                        ProviderEvent::Result { .. } => terminal = true,
-                        ProviderEvent::Tool {
-                            target: Some(target),
-                            ..
-                        } => targets.push(target),
-                        _ => {}
                     }
                     Ok(())
                 })
