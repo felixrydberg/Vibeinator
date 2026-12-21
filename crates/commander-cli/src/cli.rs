@@ -428,6 +428,138 @@ mod tests {
             assert!(command(args).is_err(), "{args}")
         }
     }
+    // Ported from apps/commander/src/cli.test.ts. Slices keep words with spaces and empty values.
+    fn parse_args(args: &[&str]) -> Result<(Value, bool), String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let input = parse(&args, || Ok(String::new()))?;
+        let Action::Dispatch(cmd) = input.action else {
+            panic!("{args:?}")
+        };
+        Ok((json!(cmd), input.json))
+    }
+    #[test]
+    fn accepts_one_literal_diff_path_and_never_a_caller_root() {
+        assert_eq!(
+            parse_args(&["task", "overview", "task-1", "--json"]).unwrap(),
+            (json!({"type":"tasks.overview","taskId":"task-1"}), true)
+        );
+        assert_eq!(
+            parse_args(&["task", "diff", "task-1", "--", "--source file"]).unwrap(),
+            (
+                json!({"type":"tasks.diff","taskId":"task-1","path":"--source file"}),
+                false
+            )
+        );
+        for args in [
+            &["task", "overview", "task-1", "--cwd", "."][..],
+            &["task", "diff", "task-1"],
+            &["task", "diff", "task-1", "../outside"],
+        ] {
+            assert!(parse_args(args).is_err(), "{args:?}");
+        }
+        let unsupported = parse_args(&["project", "list", "--nope"]).unwrap_err();
+        assert!(unsupported.contains("Unsupported option"), "{unsupported}");
+    }
+    #[test]
+    fn exposes_readable_help_topics() {
+        use commander_core::help::get_commander_help;
+        let names = |topic| {
+            get_commander_help(Some(topic))
+                .commands
+                .into_iter()
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        };
+        assert!(get_commander_help(None).commands.len() > 10);
+        assert_eq!(names("history"), ["history get", "history search"]);
+        assert_eq!(
+            names("workflow"),
+            [
+                "workflow plan",
+                "workflow implement",
+                "workflow verify",
+                "workflow synthesize"
+            ]
+        );
+        assert!(names("missing").is_empty());
+    }
+    #[test]
+    fn parses_workflow_routes_and_preserves_explicit_options() {
+        let (planned, json) = parse_args(&[
+            "workflow",
+            "plan",
+            "project-1",
+            "Ship",
+            "it",
+            "--objective",
+            "",
+            "--kind",
+            "feature",
+            "--tier",
+            "2",
+            "--planners",
+            "codex:gpt-5,claude:sonnet",
+            "--pstack",
+            "--worktrees",
+            "--json",
+        ])
+        .unwrap();
+        assert!(json);
+        assert_eq!(
+            planned,
+            json!({"type":"workflows.plan","projectId":"project-1","title":"Ship it","objective":"",
+                "kind":"feature","tier":2,"planners":[{"provider":"codex","model":"gpt-5"},
+                {"provider":"claude","model":"sonnet"}],"pstack":true,"useWorktrees":true})
+        );
+        let implement = [
+            "workflow",
+            "implement",
+            "task-1",
+            "turn-1",
+            "--implementer",
+            "codex",
+        ];
+        let approved = [
+            &implement[..],
+            &["--allow-workspace-write", "--fallbacks", "claude:sonnet"],
+        ]
+        .concat();
+        assert_eq!(
+            parse_args(&approved).unwrap().0,
+            json!({"type":"workflows.implement","taskId":"task-1","planTurnId":"turn-1",
+                "implementer":{"provider":"codex"},"allowWorkspaceWrite":true,
+                "fallbacks":[{"provider":"claude","model":"sonnet"}]})
+        );
+        let unapproved = parse_args(&implement).unwrap_err();
+        assert!(unapproved.contains("--allow-workspace-write is required"));
+        assert_eq!(
+            parse_args(&["workflow", "verify", "task-1", "--verifier", "codex:gpt-5"])
+                .unwrap()
+                .0,
+            json!({"type":"workflows.verify","taskId":"task-1",
+                "verifier":{"provider":"codex","model":"gpt-5"}})
+        );
+        assert_eq!(
+            parse_args(&["workflow", "synthesize", "task-1", "--judge", "claude"])
+                .unwrap()
+                .0,
+            json!({"type":"workflows.synthesize","taskId":"task-1","judge":{"provider":"claude"}})
+        );
+        let duplicate = parse_args(&[
+            "workflow",
+            "plan",
+            "project-1",
+            "Title",
+            "--kind",
+            "feature",
+            "--tier",
+            "1",
+            "--planners",
+            "codex, codex",
+        ])
+        .unwrap_err();
+        assert!(duplicate.contains("duplicate providers"), "{duplicate}");
+    }
     #[test]
     fn routes_require_explicit_permission() {
         let input=command("workflow implement t plan --implementer codex:m --allow-workspace-write --fallbacks claude,antigravity:n").unwrap();

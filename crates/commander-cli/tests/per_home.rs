@@ -218,6 +218,12 @@ fn crash_rejects_pending_request_and_never_resends() {
         task_state["value"]["turns"][0]["deliveryState"],
         "uncertain"
     );
+    let events = home.ok(&["events", "get", &task]);
+    assert!(events["value"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["kind"] == "turn.recovered"));
     assert_eq!(
         home.fail(&["chat", &task, "codex", "blocked"]),
         "RECONCILIATION_REQUIRED"
@@ -226,4 +232,9 @@ fn crash_rejects_pending_request_and_never_resends() {
     let reconciled = home.ok(&["task", "show", &task]);
     assert_eq!(reconciled["value"]["turns"][0]["outcome"], "failed");
     assert_eq!(fs::read_to_string(home.calls()).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn unknown_help_topic_is_rejected() {
+    assert_eq!(Home::new().fail(&["help", "missing"]), "INVALID_INPUT");
 }
