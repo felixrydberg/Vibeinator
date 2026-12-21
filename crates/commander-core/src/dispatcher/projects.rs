@@ -267,6 +267,7 @@ impl Commander {
  }
  C::TasksWorktreeRemove{dry_run:dry,..}=>{
  let _lease=self.reserve(&p,root(&t,&p),None)?;
+ let _guard=crate::sandbox::guard_removal(&self.home,&t).map_err(|e|fault("SANDBOX_ACTIVE",e))?;
  let res=block_on(remove_task_worktree(RemoveWorktreeInput{task_id:&t.id,project_root,worktree_path:path,worktree_branch:branch,worktree_base:base,dry_run:dry.unwrap_or(false)})).map_err(worktree_error)?;
  if res.removed&&!res.dry_run{
  self.db().execute("UPDATE tasks SET worktree_path=NULL,worktree_branch=NULL,worktree_base=NULL,updated_at=? WHERE id=?",params![now(),t.id])?;
@@ -296,6 +297,13 @@ impl Commander {
     }
     /// Removes nothing if any worktree is dirty. A branch is deleted only if git considers it merged.
     fn remove_worktrees(&self, tasks: &[CommanderTask], p: &CommanderProject) -> Result<()> {
+        let _guards = tasks
+            .iter()
+            .map(|task| {
+                crate::sandbox::guard_removal(&self.home, task)
+                    .map_err(|e| fault("SANDBOX_ACTIVE", e))
+            })
+            .collect::<Result<Vec<_>>>()?;
         for path in tasks.iter().filter_map(|t| t.worktree_path.as_deref()) {
             if block_on(crate::worktree::is_worktree_dirty(path.as_ref())) {
                 return Err(fault(

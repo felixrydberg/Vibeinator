@@ -9,6 +9,7 @@ pub mod help;
 pub mod process_runtime;
 pub mod providers;
 pub mod pstack;
+pub mod sandbox;
 pub mod storage;
 pub mod usage_cache;
 pub mod worktree;

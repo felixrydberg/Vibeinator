@@ -480,6 +480,18 @@ fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
     let (path, sibling) = (worktree(&id), worktree(&case.win["taskId"]));
     let archive = json!({"type":"tasks.archive","taskId":id,"archived":true});
 
+    let (planner, _) = case
+        .c
+        .task_project(case.win["taskId"].as_str().unwrap())
+        .unwrap();
+    let record = crate::sandbox::record_path(case.home.path(), &planner);
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "{}").unwrap();
+    let busy = serde_json::to_string(&case.send(archive.clone())).unwrap();
+    assert!(busy.contains("SANDBOX_ACTIVE"), "{busy}");
+    assert!(path.exists() && sibling.exists());
+    std::fs::remove_file(record).unwrap();
+
     std::fs::write(path.join("dirty.txt"), "x").unwrap();
     let refused = serde_json::to_string(&case.send(archive.clone())).unwrap();
     assert!(refused.contains("WORKTREE_DIRTY"), "{refused}");
@@ -490,4 +502,23 @@ fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
     assert!(archived["task"]["archivedAt"].is_string(), "{archived}");
     assert!(archived["task"]["worktreePath"].is_null(), "{archived}");
     assert!(!path.exists() && !sibling.exists());
+}
+
+#[test]
+fn sandbox_guidance_keeps_the_selected_provider_and_permissions() {
+    let case = setup("success", 3, true);
+    let (planner, _) = case
+        .c
+        .task_project(case.win["taskId"].as_str().unwrap())
+        .unwrap();
+    let record = crate::sandbox::record_path(case.home.path(), &planner);
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(record, "{}").unwrap();
+    ok(case.send(case.implement.clone()));
+    let call = &case.calls()[2];
+    assert_eq!(call.provider, ProviderId::Claude);
+    assert_eq!(call.permission, Permission::WorkspaceWrite);
+    assert!(call
+        .prompt
+        .contains(&format!("commander task sandbox exec {} --", planner.id)));
 }

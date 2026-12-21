@@ -61,7 +61,7 @@ pub async fn run_git_with_stdin(
     }
 }
 
-fn safe_segment(value: &str) -> String {
+pub(crate) fn safe_segment(value: &str) -> String {
     let mut cleaned = String::with_capacity(value.len());
     let mut prev_underscore = false;
     for ch in value.chars() {
