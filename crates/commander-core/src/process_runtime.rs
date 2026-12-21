@@ -949,6 +949,25 @@ fn read_bounded_std(pipe: Option<impl std::io::Read>, limit: usize) -> (Vec<u8>,
     (out, truncated)
 }
 
+// Windows children inherit every inheritable handle, so a detached server would
+// otherwise hold the launching CLI's stdout pipe open and block its reader.
+// Stdio::inherit duplicates handles, so clearing the flag on the originals is safe.
+#[cfg(windows)]
+fn stop_std_handle_inheritance() {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: GetStdHandle returns a process-owned handle or null/invalid,
+            // and SetHandleInformation fails harmlessly on those.
+            unsafe { SetHandleInformation(GetStdHandle(id), HANDLE_FLAG_INHERIT, 0) };
+        }
+    });
+}
+
 #[derive(Debug, Clone)]
 pub struct AsyncSpawnOptions {
     pub cwd: Option<PathBuf>,
@@ -1001,6 +1020,8 @@ pub fn spawn_async_command(
     })
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
+    #[cfg(windows)]
+    stop_std_handle_inheritance();
 
     let child = cmd
         .spawn()

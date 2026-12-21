@@ -1,0 +1,237 @@
+{
+  "name": "commander",
+  "usage": "commander <command> [options]",
+  "summary": "Local CLI for projects, tasks, provider sessions, history, summaries, and handoffs.",
+  "commands": [
+    {
+      "name": "project list",
+      "summary": "List projects.",
+      "usage": "commander project list"
+    },
+    {
+      "name": "project create",
+      "summary": "Add a project root.",
+      "usage": "commander project create <root-path> [--name <name>] [--objective <text>] [--github <owner/repo>]"
+    },
+    {
+      "name": "project show",
+      "summary": "Read a project and its tasks.",
+      "usage": "commander project show <project-id>"
+    },
+    {
+      "name": "project doctor",
+      "summary": "Run read-only pstack readiness checks on a project.",
+      "usage": "commander project doctor <project-id> [--json]"
+    },
+    {
+      "name": "project update",
+      "summary": "Update a project name, objective or GitHub repository. Use --github - to unlink.",
+      "usage": "commander project update <project-id> [--name <name>] [--objective <text>] [--github <owner/repo|->]"
+    },
+    {
+      "name": "task list",
+      "summary": "List project tasks.",
+      "usage": "commander task list <project-id> [--status <status>]"
+    },
+    {
+      "name": "task create",
+      "summary": "Create a task with its objective, finish condition, permission profile, kind, and optional pinned mode.",
+      "usage": "commander task create <project-id> <title...> [--objective <text>] [--finish-condition <text>] [--permission-profile <read-only|workspace-write>] [--kind <standard|seat>|--seat] [--pin <instruction>] [--pin-path <abs-path>]"
+    },
+    {
+      "name": "task show",
+      "summary": "Read a task and its turns. Use history get for messages.",
+      "usage": "commander task show <task-id>"
+    },
+    {
+      "name": "task overview",
+      "summary": "Show workspace changes and recorded subagents. JSON includes their messages.",
+      "usage": "commander task overview <task-id> [--json]"
+    },
+    {
+      "name": "task diff",
+      "summary": "Preview a tracked file from the task overview.",
+      "usage": "commander task diff <task-id> <path> [--json]"
+    },
+    {
+      "name": "task usage",
+      "summary": "Show recorded chat tokens across providers and the number of turns with counts.",
+      "usage": "commander task usage <task-id> [--json]"
+    },
+    {
+      "name": "task update",
+      "summary": "Update a task title, objective, finish condition, status, permission profile, or pinned mode.",
+      "usage": "commander task update <task-id> [--title <title>] [--objective <text>] [--finish-condition <text>] [--status <status>] [--permission-profile <read-only|workspace-write>] [--pin <instruction>] [--pin-path <abs-path>|--clear-pin-path]"
+    },
+    {
+      "name": "task worktree create",
+      "summary": "Create or verify an isolated git worktree for a task.",
+      "usage": "commander task worktree create <task-id> [--base <branch>]"
+    },
+    {
+      "name": "task worktree status",
+      "summary": "Inspect a task's git worktree state.",
+      "usage": "commander task worktree status <task-id>"
+    },
+    {
+      "name": "task worktree remove",
+      "summary": "Remove a clean task worktree (refuses when dirty).",
+      "usage": "commander task worktree remove <task-id> [--dry-run]"
+    },
+    {
+      "name": "history get",
+      "summary": "Read exact task messages.",
+      "usage": "commander history get <task-id> [--after <ordinal>] [--limit <count>]"
+    },
+    {
+      "name": "history search",
+      "summary": "Search exact project history.",
+      "usage": "commander history search <project-id> <query...>"
+    },
+    {
+      "name": "events get",
+      "summary": "Read committed stream events for reconnect and recovery.",
+      "usage": "commander events get <task-id> [--after <sequence>] [--request-id <id>] [--limit <count>]"
+    },
+    {
+      "name": "summary get",
+      "summary": "Read a project or task summary.",
+      "usage": "commander summary get <project|task> <id>"
+    },
+    {
+      "name": "summary refresh",
+      "summary": "Refresh a project or task summary.",
+      "usage": "commander summary refresh <project|task> <id>"
+    },
+    {
+      "name": "handoff prepare",
+      "summary": "Preview and store a bounded handoff packet.",
+      "usage": "commander handoff prepare <task-id> [request text...]"
+    },
+    {
+      "name": "recall",
+      "summary": "Prepare a bounded, redacted recall packet scoped by task, project, days, and query.",
+      "usage": "commander recall <task-id> [--scope <task|project>] [--days <N>] [--query <text>] [--max-chars <N>]"
+    },
+    {
+      "name": "provider list",
+      "summary": "Show installed CLI providers.",
+      "usage": "commander provider list"
+    },
+    {
+      "name": "provider probe",
+      "summary": "Probe one provider CLI.",
+      "usage": "commander provider probe <codex|claude|antigravity>"
+    },
+    {
+      "name": "provider configure",
+      "summary": "Set or clear a provider executable path.",
+      "usage": "commander provider configure <provider> [--executable <path>|--clear-executable]"
+    },
+    {
+      "name": "provider usage",
+      "summary": "Show remaining quota, resets and recorded tokens. Use --refresh to bypass the five-minute cache.",
+      "usage": "commander provider usage <provider> [--refresh] [--json]"
+    },
+    {
+      "name": "chat",
+      "summary": "Start a fresh provider turn. Prompt text may come from stdin.",
+      "usage": "commander chat <task-id> <provider> [prompt...] [--model <id>] [--recall <handoff-id>]"
+    },
+    {
+      "name": "continue",
+      "summary": "Start a new user-initiated continue turn that evaluates the task finish condition.",
+      "usage": "commander continue <task-id> <provider> [prompt...] [--model <id>] [--recall <handoff-id>]"
+    },
+    {
+      "name": "resume",
+      "summary": "Resume the latest session for the selected provider.",
+      "usage": "commander resume <task-id> <source-turn-id> <provider> [prompt...] [--model <id>]"
+    },
+    {
+      "name": "handoff send",
+      "summary": "Prepare bounded context and hand off to another provider.",
+      "usage": "commander handoff send <source-turn-id> <provider> <request text...|stdin> [--model <id>]"
+    },
+    {
+      "name": "stop",
+      "summary": "Request stop for one active turn.",
+      "usage": "commander stop <turn-id>"
+    },
+    {
+      "name": "reconcile",
+      "summary": "Resolve uncertain delivery using observed evidence.",
+      "usage": "commander reconcile <turn-id> <not-delivered|delivered|completed|failed|cancelled> <evidence...>"
+    },
+    {
+      "name": "panel run",
+      "summary": "Run a cross-vendor panel across sibling seat tasks and hand off to a judge.",
+      "usage": "commander panel run <project-id> <prompt...> --providers <p1,p2,...> --judge <provider> [--judge-model <id>] [--worktrees] [--base <branch>]"
+    },
+    {
+      "name": "panel show",
+      "summary": "Inspect a completed or running cross-vendor panel.",
+      "usage": "commander panel show <panel-id>"
+    },
+    {
+      "name": "panel list",
+      "summary": "List panels for a project.",
+      "usage": "commander panel list <project-id>"
+    },
+    {
+      "name": "workflow plan",
+      "summary": "Create a durable multi-provider feature or bug plan.",
+      "usage": "commander workflow plan <project-id> <title...> --kind <feature|bug> --tier <1|2|3|4> --planners <provider[:model],...> [--objective <text>] [--pstack] [--worktrees] [--pin|--pinned-instruction <text>] [--finish-condition <text>]"
+    },
+    {
+      "name": "workflow implement",
+      "summary": "Implement a selected workflow plan with workspace-write approval.",
+      "usage": "commander workflow implement <task-id> <plan-turn-id> --implementer <provider[:model]> --allow-workspace-write [--fallbacks <provider[:model],...>]"
+    },
+    {
+      "name": "workflow verify",
+      "summary": "Verify the implementation with an explicitly selected provider.",
+      "usage": "commander workflow verify <task-id> --verifier <provider[:model]>"
+    },
+    {
+      "name": "workflow synthesize",
+      "summary": "Synthesize workflow evidence with an explicitly selected judge.",
+      "usage": "commander workflow synthesize <task-id> --judge <provider[:model]>"
+    },
+    {
+      "name": "artifacts",
+      "summary": "List recorded evidence artifacts (screenshots, videos, traces, PR links, decision logs) for a task.",
+      "usage": "commander artifacts <task-id> [--turn <turn-id>] [--json]"
+    },
+    {
+      "name": "decisions",
+      "summary": "Read the decision log (decisions.tsv) under a task's execution root.",
+      "usage": "commander decisions <task-id> [--json]"
+    },
+    {
+      "name": "migrate",
+      "summary": "Import a supported Vibeinator database while Commander is offline.",
+      "usage": "commander migrate <legacy-database-path>"
+    },
+    {
+      "name": "server start",
+      "summary": "Start a persistent server.",
+      "usage": "commander server start [--idle-ms <ms>] [--json]"
+    },
+    {
+      "name": "server run",
+      "summary": "Serve this home in the foreground.",
+      "usage": "commander server run [--lifecycle daemon|on-demand] [--idle-ms <ms>] [--json]"
+    },
+    {
+      "name": "server status",
+      "summary": "Inspect this home without starting a server.",
+      "usage": "commander server status [--json]"
+    },
+    {
+      "name": "server stop",
+      "summary": "Drain and stop this home server.",
+      "usage": "commander server stop [--json]"
+    }
+  ]
+}
