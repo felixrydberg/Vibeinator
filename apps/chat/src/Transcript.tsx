@@ -1,6 +1,6 @@
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
 import { memo, useLayoutEffect, useRef, useState } from "react";
-import type { CommanderMessagePart } from "../../../packages/contracts/src/commander.ts";
+import type { StreamPart } from "./liveStream.ts";
 import type { Snapshot, Workspace } from "./types.ts";
 import { providerNames } from "./types.ts";
 import { cn } from "./components/ui/controls.tsx";
@@ -10,8 +10,6 @@ import {
   providerModelLabel,
 } from "../../../packages/shared/src/providerModelDisplay.ts";
 import type { CommanderEvent } from "../../../packages/contracts/src/commander.ts";
-
-type StreamPart = CommanderMessagePart | { id: null; text: string; complete: boolean };
 
 function Message({
   role,
@@ -89,62 +87,16 @@ function status(event?: CommanderEvent) {
       return "Working…";
   }
 }
-export function Transcript({
-  app,
-  requestId,
-  hidden,
-}: {
-  app: Workspace;
-  requestId: string | null;
-  hidden: boolean;
-}) {
+export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean }) {
   const view = useRef<HTMLDivElement>(null);
   const attached = useRef(true);
   const [streams, setStreams] = useState<Map<string, StreamPart[]>>(new Map());
   const current = app.current!;
-  const streaming =
-    app.active?.type.startsWith("turns.") ||
-    app.active?.type === "workflows.implement" ||
-    app.active?.type === "workflows.verify";
+  const stream = app.stream;
   useLayoutEffect(() => {
+    if (stream) return stream.subscribe(setStreams);
     setStreams(new Map());
-    if (!requestId || !streaming) return;
-    const text = new Map<string, StreamPart[]>();
-    const partFor = (turnId: string, partId: string | null) => {
-      const parts = text.get(turnId) ?? [];
-      text.set(turnId, parts);
-      const existing = parts.find((item) => item.id === partId);
-      if (existing) return existing;
-      const part: StreamPart =
-        partId === null
-          ? { id: null, text: "", complete: false }
-          : { id: partId, text: "", complete: false };
-      parts.push(part);
-      return part;
-    };
-    let frame = 0;
-    const remove = window.commander.onEvent((event) => {
-      if (event.requestId !== requestId) return;
-      if (event.type === "turn.text.part") {
-        partFor(event.turnId, event.partId).complete = event.state === "completed";
-      } else if (event.type === "turn.text.delta") {
-        partFor(event.turnId, event.partId ?? null).text += event.text;
-      } else {
-        return;
-      }
-      if (!frame)
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          setStreams(
-            new Map([...text].map(([id, parts]) => [id, parts.map((part) => ({ ...part }))])),
-          );
-        });
-    });
-    return () => {
-      remove();
-      cancelAnimationFrame(frame);
-    };
-  }, [requestId, streaming]);
+  }, [stream]);
   useLayoutEffect(() => {
     const node = view.current!;
     if (hidden) return;
@@ -176,7 +128,7 @@ export function Transcript({
     >
       <div className="mx-auto flex min-h-full max-w-[820px] flex-col gap-5 px-7 py-7">
         <History current={current} />
-        {!current.messages.length && !streaming && (
+        {!current.messages.length && !stream && (
           <div className="my-auto text-center">
             <h2 className="text-xl font-semibold tracking-tight">{current.task.title}</h2>
             <p className="mx-auto mt-2 max-w-lg whitespace-pre-wrap text-muted-foreground">
@@ -184,7 +136,7 @@ export function Transcript({
             </p>
           </div>
         )}
-        {streaming && app.active && (
+        {stream && app.active && (
           <>
             {"prompt" in app.active && app.active.prompt && (
               <Message role="user" text={app.active.prompt} author="You" />
@@ -215,7 +167,7 @@ export function Transcript({
                 <ActivityMark />
                 <span className="activity-label">{status(app.events.at(-1))}</span>
               </span>
-              <ElapsedTime key={requestId} />
+              <ElapsedTime start={stream.start} />
             </div>
           </>
         )}

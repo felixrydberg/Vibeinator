@@ -1,3 +1,4 @@
+import { createStream } from "./liveStream.ts";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type {
   CommanderCommand,
@@ -16,7 +17,11 @@ function saved(key: string) {
   return localStorage.getItem("commander." + key) ?? "";
 }
 async function snapshot(id: string): Promise<Snapshot> {
-  const result = await dispatch({ type: "tasks.get", taskId: id });
+  let result = await dispatch({ type: "tasks.get", taskId: id });
+  if ("workflow" in result && result.workflow && result.workflow.activeTaskId !== id) {
+    id = result.workflow.activeTaskId;
+    result = await dispatch({ type: "tasks.get", taskId: id });
+  }
   if (!("task" in result)) throw Error("Thread unavailable");
   const messages: CommanderMessage[] = [];
   let afterOrdinal = 0;
@@ -38,6 +43,37 @@ async function snapshot(id: string): Promise<Snapshot> {
   };
 }
 
+type Operation = {
+  id: string;
+  events: CommanderEvent[];
+  command: CommanderCommand;
+  origin: Snapshot | null;
+  stream: ReturnType<typeof createStream> | null;
+};
+function canRunTogether(active: Operation[], task: CommanderTask) {
+  return active.every(({ origin, command }) => {
+    if (!origin || origin.task.id === task.id) return false;
+    if (origin.task.projectId !== task.projectId || origin.task.worktreePath !== task.worktreePath)
+      return true;
+    return (
+      command.type.startsWith("turns.") &&
+      (task.permissionProfile === "read-only" || origin.task.permissionProfile === "read-only")
+    );
+  });
+}
+function streamsResponse(command: CommanderCommand) {
+  switch (command.type) {
+    case "turns.start":
+    case "turns.resume":
+    case "turns.handoff":
+    case "turns.continue":
+    case "workflows.implement":
+    case "workflows.verify":
+      return true;
+    default:
+      return false;
+  }
+}
 type Selection = Pick<Workspace, "project" | "projects" | "tasks" | "current">;
 const empty: Selection = { projects: [], project: null, tasks: [], current: null };
 export function useWorkspace() {
@@ -47,6 +83,8 @@ export function useWorkspace() {
   const [loading, setLoading] = useState(true);
   const [error, notify] = useState("");
   const version = useRef(0);
+  const unreadLoaded = useRef(false);
+  const openingTaskId = useRef<string | null>(null);
   const [provider, choose] = useState<CommanderProvider>(
     () => providerIds.find((id) => id === saved("provider")) ?? "codex",
   );
@@ -54,10 +92,10 @@ export function useWorkspace() {
   const [providers, setProviders] = useState(new Map<CommanderProvider, CommanderProviderStatus>());
   const [usage, setUsage] = useState(new Map<CommanderProvider, CommanderProviderUsage>());
   const requests = useRef(new Map<CommanderProvider, Promise<CommanderProviderUsage>>());
-  const [active, setActive] = useState<CommanderCommand | null>(null);
-  const [events, setEvents] = useState<CommanderEvent[]>([]);
-  const request = useRef<string | null>(null);
-  const [requestId, setRequestId] = useState<string | null>(null);
+  const [drafts] = useState(() => new Map<string, string>());
+  const pending = useRef(new Map<string, Operation>());
+  const [operations, setOperations] = useState<Operation[]>([]);
+  const [unreadTasks, setUnreadTasks] = useState<ReadonlyMap<string, CommanderTask>>(new Map());
   const setProvider = useCallback((id: CommanderProvider) => {
     choose(id);
     setModel("");
@@ -180,12 +218,28 @@ export function useWorkspace() {
   const load = useCallback(
     async (projectId: string, taskId: string, archiveView = archivedOnlyRef.current) => {
       const ticket = ++version.current;
+      openingTaskId.current = taskId || null;
       setLoading(true);
       try {
         const value = await dispatch({ type: "projects.list" });
         if (!("projects" in value)) throw Error("Could not load projects");
         const projects = value.projects;
         const project = projects.find((p) => p.id === projectId) ?? projects[0] ?? null;
+        if (!unreadLoaded.current) {
+          const unreadLists = await Promise.all(
+            projects.map((item) =>
+              dispatch({ type: "tasks.list", projectId: item.id, unreadOnly: true }),
+            ),
+          );
+          if (ticket !== version.current) return;
+          const persistedUnread = new Map(
+            unreadLists.flatMap((result) =>
+              "tasks" in result ? result.tasks.map((task) => [task.id, task] as const) : [],
+            ),
+          );
+          setUnreadTasks((current) => new Map([...persistedUnread, ...current]));
+          unreadLoaded.current = true;
+        }
         let tasks: readonly CommanderTask[] = [];
         if (archiveView) {
           const lists = await Promise.all(
@@ -203,14 +257,54 @@ export function useWorkspace() {
           if (!("tasks" in result)) throw Error("Could not load threads");
           tasks = result.tasks;
         }
-        const current = tasks.some((t) => t.id === taskId) ? await snapshot(taskId) : null;
+        const origin = [...pending.current.values()].find(
+          (op) => op.origin?.task.id === taskId,
+        )?.origin;
+        const current =
+          origin?.task.id === taskId
+            ? origin
+            : tasks.some((t) => t.id === taskId)
+              ? await snapshot(taskId)
+              : null;
         if (ticket !== version.current) return;
+        // Implementation can promote a different planner's task while this chat is streaming.
+        for (const { origin: running } of pending.current.values()) {
+          if (!running?.workflow) continue;
+          const plans = running.workflow.plans;
+          tasks = tasks.map((t) => (plans.some((p) => p.taskId === t.id) ? running.task : t));
+        }
         setSelection({ projects, project, tasks, current });
+        if (current?.task.id !== taskId) openingTaskId.current = null;
+        if (current?.task.unread) {
+          const taskId = current.task.id;
+          void dispatch({ type: "tasks.update", taskId, unread: false })
+            .then((value) => {
+              if (!("task" in value)) return;
+              setUnreadTasks((unread) => {
+                if (!unread.has(taskId)) return unread;
+                const next = new Map(unread);
+                next.delete(taskId);
+                return next;
+              });
+              setSelection((selected) => ({
+                ...selected,
+                tasks: selected.tasks.map((task) => (task.id === taskId ? value.task : task)),
+                current:
+                  selected.current?.task.id === taskId
+                    ? { ...selected.current, task: value.task }
+                    : selected.current,
+              }));
+            })
+            .catch((error) => notify(String(error)));
+        }
         localStorage.setItem("commander.projectId", project?.id ?? "");
         localStorage.setItem("commander.taskId", current?.task.id ?? "");
         return current;
       } catch (e) {
-        if (ticket === version.current) notify(String(e));
+        if (ticket === version.current) {
+          openingTaskId.current = null;
+          notify(String(e));
+        }
       } finally {
         if (ticket === version.current) setLoading(false);
       }
@@ -218,24 +312,59 @@ export function useWorkspace() {
     [],
   );
   useEffect(() => {
+    if (openingTaskId.current === selection.current?.task.id) openingTaskId.current = null;
+  }, [selection]);
+  const onCommanderEvent = useEffectEvent((event: CommanderEvent) => {
+    const request = pending.current.get(event.requestId);
+    if (!request) return;
+    if (event.type === "turn.text.delta" || event.type === "turn.text.part") {
+      request.stream?.append(event);
+      return;
+    }
+    if (event.type === "turn.finished") {
+      refreshUsage();
+      if (
+        event.outcome === "completed" &&
+        event.taskId !== selection.current?.task.id &&
+        event.taskId !== openingTaskId.current
+      ) {
+        void dispatch({ type: "tasks.update", taskId: event.taskId, unread: true })
+          .then(async (value) => {
+            if (!("task" in value)) return;
+            if (
+              selection.current?.task.id === event.taskId ||
+              openingTaskId.current === event.taskId
+            ) {
+              await dispatch({ type: "tasks.update", taskId: event.taskId, unread: false });
+              setUnreadTasks((tasks) => {
+                if (!tasks.has(event.taskId)) return tasks;
+                const next = new Map(tasks);
+                next.delete(event.taskId);
+                return next;
+              });
+              return;
+            }
+            setUnreadTasks((tasks) => new Map(tasks).set(event.taskId, value.task));
+          })
+          .catch((error) => notify(String(error)));
+      }
+    }
+    pending.current.set(request.id, {
+      ...request,
+      events: [...request.events.slice(-99), event],
+    });
+    setOperations([...pending.current.values()]);
+  });
+  useEffect(() => {
     void load(saved("projectId"), saved("taskId"));
     void refreshProviders().catch((e) => notify(String(e)));
-    return window.commander.onEvent((event) => {
-      if (
-        event.requestId !== request.current ||
-        event.type === "turn.text.delta" ||
-        event.type === "turn.text.part"
-      )
-        return;
-      if (event.type === "turn.finished") refreshUsage();
-      setEvents((old) => [...old.slice(-99), event]);
-    });
+    return window.commander.onEvent(onCommanderEvent);
   }, [load, refreshProviders]);
   const refresh = async () => {
     await load(selection.project?.id ?? "", selection.current?.task.id ?? "");
   };
   const openArchivedTask = async (id: string) => {
-    if (request.current) return false;
+    if (pending.current.size) return false;
     const previous = selection;
     notify("");
     archivedOnlyRef.current = true;
@@ -250,15 +379,25 @@ export function useWorkspace() {
     return false;
   };
   async function run(command: CommanderCommand): Promise<CommanderValue> {
-    if (request.current) throw Error("Wait for the current operation to finish.");
+    const active = [...pending.current.values()];
+    const creating = command.type === "tasks.create" || command.type === "tasks.worktree.create";
+    const canJoin = creating
+      ? active.every((op) => op.origin)
+      : command.type.startsWith("turns.") &&
+        streamsResponse(command) &&
+        selection.current &&
+        canRunTogether(active, selection.current.task);
+    if (active.length && !canJoin)
+      throw Error("Wait for the current operation to finish.", { cause: "PROJECT_BUSY" });
     const id = crypto.randomUUID();
-    request.current = id;
-    setRequestId(id);
-    setActive(command);
-    setEvents([]);
+    const stream = streamsResponse(command) ? createStream() : null;
+    const origin = stream || command.type === "workflows.synthesize" ? selection.current : null;
+    pending.current.set(id, { id, command, origin, stream, events: [] });
+    setOperations([...pending.current.values()]);
     notify("");
     try {
       const value = await dispatch(command, id);
+      if (origin) return value;
       if (command.type.startsWith("providers.")) {
         if ("provider" in value) {
           requests.current.delete(value.provider.provider);
@@ -275,18 +414,7 @@ export function useWorkspace() {
           archivedOnlyRef.current = false;
           setArchivedOnlyState(false);
         }
-        const thread = await load(
-          value.task.projectId,
-          value.task.id,
-          archiveCommand ? false : undefined,
-        );
-        if (command.type === "workflows.implement" || command.type === "workflows.verify") {
-          const last = thread?.turns.at(-1);
-          if (last && last.provider !== "unknown") {
-            setProvider(last.provider);
-            setModel(last.model ?? "");
-          }
-        }
+        await load(value.task.projectId, value.task.id, archiveCommand ? false : undefined);
       } else if (command.type === "projects.update" || command.type === "projects.delete")
         await refresh();
       else if ("project" in value) await load(value.project.id, "");
@@ -294,31 +422,68 @@ export function useWorkspace() {
       return value;
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e));
-      await refresh();
+      if (!origin) await refresh();
       throw e;
     } finally {
-      request.current = null;
-      setRequestId(null);
-      setActive(null);
-      setEvents([]);
+      if (origin) {
+        try {
+          const thread = await snapshot(origin.task.id);
+          const originId = origin.task.id;
+          if (originId !== thread.task.id && saved("taskId") === originId) {
+            localStorage.setItem("commander.taskId", thread.task.id);
+          }
+          setSelection((selected) => ({
+            ...selected,
+            tasks: selected.tasks.map((task) => (task.id === originId ? thread.task : task)),
+            current: selected.current?.task.id === originId ? thread : selected.current,
+          }));
+          if (
+            (command.type === "workflows.implement" || command.type === "workflows.verify") &&
+            saved("taskId") === thread.task.id
+          ) {
+            const last = thread.turns.at(-1);
+            if (last && last.provider !== "unknown") {
+              setProvider(last.provider);
+              setModel(last.model ?? "");
+            }
+          }
+        } catch (error) {
+          notify(String(error));
+        }
+      }
+      pending.current.delete(id);
+      setOperations([...pending.current.values()]);
     }
   }
   function stop() {
-    const id = request.current;
-    if (!id) return;
+    const id = operation?.id;
+    if (!id || !pending.current.has(id)) return;
     void window.commander
       .cancel(id)
       .then((accepted) => {
-        if (!accepted && request.current === id) notify("The operation has already finished.");
+        if (!accepted && pending.current.has(id)) notify("The operation has already finished.");
       })
       .catch((e) => notify(String(e)));
+  }
+  const operation =
+    operations.find((op) => op.origin && op.origin.task.id === selection.current?.task.id) ??
+    operations.find((op) => !op.origin);
+  const runningTasks = new Map<string, CommanderTask>();
+  for (const { origin } of operations) {
+    if (origin) runningTasks.set(origin.task.id, origin.task);
   }
   const app: Workspace = {
     ...selection,
     archivedOnly,
-    active,
-    busy: !!active,
-    events,
+    active: operation?.command ?? null,
+    stream: operation?.stream ?? null,
+    runningTasks,
+    unreadTasks,
+    drafts,
+    canSend: !!selection.current && canRunTogether(operations, selection.current.task),
+    navigationLocked: operations.some((op) => !op.origin),
+    busy: operations.length > 0,
+    events: operation?.events ?? [],
     error,
     notify,
     provider,
@@ -333,7 +498,7 @@ export function useWorkspace() {
     stop,
     refresh,
     selectProject: async (id) => {
-      if (!request.current) {
+      if (!app.navigationLocked) {
         notify("");
         archivedOnlyRef.current = false;
         setArchivedOnlyState(false);
@@ -341,13 +506,16 @@ export function useWorkspace() {
       }
     },
     selectTask: async (id) => {
-      if (!request.current) {
+      if (!app.navigationLocked) {
         notify("");
-        const task = selection.tasks.find((item) => item.id === id);
+        const task =
+          runningTasks.get(id) ??
+          unreadTasks.get(id) ??
+          selection.tasks.find((item) => item.id === id);
         await load(task?.projectId ?? selection.project?.id ?? "", id, archivedOnlyRef.current);
       }
     },
     openArchivedTask,
   };
-  return { app, requestId, loading };
+  return { app, loading };
 }

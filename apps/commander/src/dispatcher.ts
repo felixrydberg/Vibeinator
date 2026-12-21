@@ -116,16 +116,22 @@ type TurnRow = SqlRow & {
   metadata_json: string;
 };
 
+type TurnSlot = {
+  taskId?: string;
+  writer: boolean;
+  executionRoot: string;
+  currentTurnId: string | null;
+  controller: AbortController;
+};
+
 type Lease = {
   projectId: string;
   executionRoot: string;
   isProjectRoot: boolean;
   token: string;
-  currentTurnId: string | null;
-  controller: AbortController | null;
+  slots: Set<TurnSlot>;
   timer: ReturnType<typeof setInterval>;
   heartbeatAt: number;
-  stopSeen: boolean;
 };
 
 type NewCommanderEvent = CommanderEvent extends infer Event
@@ -225,6 +231,7 @@ function taskFromRow(value: SqlRow | undefined): CommanderTask {
   const kind = value.kind === "seat" ? "seat" : "standard";
   return {
     archivedAt: typeof value.archived_at === "string" ? value.archived_at : null,
+    unread: Number(value.unread) === 1,
     id: String(value.id),
     projectId: String(value.project_id),
     title: String(value.title),
@@ -1166,12 +1173,13 @@ function requestStopForTurn(
     const active = row(
       db,
       `SELECT turns.id FROM turns JOIN tasks ON tasks.id=turns.task_id JOIN projects ON projects.id=tasks.project_id
-       WHERE tasks.project_id = ?
+       WHERE tasks.project_id = ? AND turns.task_id = ?
          AND COALESCE(turns.execution_root, projects.root_path) = ?
          AND turns.outcome IS NULL AND turns.delivery_state IN ('not-started','submitting','delivered')
          AND NOT EXISTS (SELECT 1 FROM events WHERE events.turn_id=turns.id AND events.kind IN ('turn.finished','turn.reconciled'))
        ORDER BY turns.started_at DESC,turns.ordinal DESC LIMIT 1`,
       project.id,
+      task.id,
       targetRoot,
     );
     if (active?.id !== turnId)
@@ -1298,13 +1306,12 @@ function recoverDeadOwnersOnOpen(db: DatabaseSync): void {
   }
 }
 
-async function acquireRootOwner(
+function acquireRootOwner(
   db: DatabaseSync,
   projectId: string,
   executionRoot: string,
   requestId: string,
-  options: CommanderDispatchOptions,
-): Promise<{ lease: Lease; recovered: CommanderEvent[] }> {
+): { lease: Lease; recovered: CommanderEvent[] } {
   const token = randomId();
   let isProjectRoot = false;
   const recovered = transaction(db, () => {
@@ -1355,10 +1362,8 @@ async function acquireRootOwner(
     executionRoot,
     isProjectRoot,
     token,
-    currentTurnId: null,
-    controller: null,
+    slots: new Set(),
     heartbeatAt: Date.now(),
-    stopSeen: false,
     timer: undefined as unknown as ReturnType<typeof setInterval>,
   };
 
@@ -1373,7 +1378,8 @@ async function acquireRootOwner(
           )
           .run(at, lease.projectId, lease.executionRoot, lease.token);
         if (Number(updated.changes) !== 1) {
-          lease.controller?.abort(new Error("Execution root ownership was lost."));
+          for (const slot of lease.slots)
+            slot.controller.abort(new Error("Execution root ownership was lost."));
           return;
         }
         if (lease.isProjectRoot) {
@@ -1383,7 +1389,6 @@ async function acquireRootOwner(
         }
         lease.heartbeatAt = currentTime;
       }
-      if (!lease.currentTurnId || !lease.controller || lease.stopSeen) return;
       const stopAt = row(
         db,
         "SELECT stop_requested_at FROM owner_leases WHERE project_id = ? AND execution_root = ? AND owner_token = ?",
@@ -1392,24 +1397,23 @@ async function acquireRootOwner(
         lease.token,
       )?.stop_requested_at;
       if (typeof stopAt !== "string") return;
-      const taskId = getTaskIdForTurn(db, lease.currentTurnId);
-      const { project } = taskProject(db, taskId);
-      const request = row(
-        db,
-        `SELECT 1 AS present FROM events WHERE task_id=? AND turn_id=? AND kind='turn.stop-requested' LIMIT 1`,
-        taskId,
-        lease.currentTurnId,
-      );
-      if (request && project.id === lease.projectId) {
-        lease.stopSeen = true;
-        lease.controller.abort(new Error("Durable stop requested."));
+      for (const slot of lease.slots) {
+        if (!slot.currentTurnId || slot.controller.signal.aborted) continue;
+        if (
+          row(
+            db,
+            "SELECT 1 FROM events WHERE turn_id=? AND kind='turn.stop-requested' LIMIT 1",
+            slot.currentTurnId,
+          )
+        )
+          slot.controller.abort(new Error("Durable stop requested."));
       }
     } catch {
-      lease.controller?.abort(new Error("Execution root ownership state could not be read."));
+      for (const slot of lease.slots)
+        slot.controller.abort(new Error("Execution root ownership state could not be read."));
     }
   }, 250);
   lease.timer.unref();
-  for (const event of recovered) await notify(options, event);
   return { lease, recovered };
 }
 
@@ -1434,13 +1438,50 @@ async function withRootOwner<T>(
   executionRoot: string,
   requestId: string,
   options: CommanderDispatchOptions,
-  operation: (lease: Lease) => Promise<T>,
+  operation: (slot: TurnSlot) => Promise<T>,
+  chat?: { roots: Map<string, Lease>; task: CommanderTask },
 ): Promise<T> {
-  const { lease } = await acquireRootOwner(db, projectId, executionRoot, requestId, options);
+  const key = JSON.stringify([projectId, executionRoot]);
+  const existing = chat?.roots.get(key);
+  const slot: TurnSlot = {
+    taskId: chat?.task.id,
+    writer: chat?.task.permissionProfile === "workspace-write",
+    currentTurnId: null,
+    controller: new AbortController(),
+    executionRoot,
+  };
+  if (existing) {
+    if (
+      [...existing.slots].some(
+        (other) => other.taskId === slot.taskId || (other.writer && slot.writer),
+      )
+    )
+      throw new CommanderFault("PROJECT_BUSY", "This thread or workspace already has active work.");
+    if (
+      !row(
+        db,
+        "SELECT 1 FROM owner_leases WHERE project_id=? AND execution_root=? AND owner_token=?",
+        projectId,
+        executionRoot,
+        existing.token,
+      )
+    )
+      throw new CommanderFault("PROJECT_BUSY", "Execution root ownership was lost.");
+  }
+  const { lease, recovered } = existing
+    ? { lease: existing, recovered: [] }
+    : acquireRootOwner(db, projectId, executionRoot, requestId);
+  lease.slots.add(slot);
+  chat?.roots.set(key, lease);
   try {
-    return await operation(lease);
+    for (const event of recovered) await notify(options, event);
+    return await operation(slot);
   } finally {
-    releaseRootOwner(db, lease);
+    lease.slots.delete(slot);
+    if (!lease.slots.size) {
+      chat?.roots.delete(key);
+      releaseRootOwner(db, lease);
+    }
   }
 }
 
@@ -1449,7 +1490,7 @@ async function withProjectOwner<T>(
   projectId: string,
   requestId: string,
   options: CommanderDispatchOptions,
-  operation: (lease: Lease) => Promise<T>,
+  operation: () => Promise<T>,
 ): Promise<T> {
   const project = projectFromRow(row(db, "SELECT * FROM projects WHERE id = ?", projectId));
   return withRootOwner(db, project.id, project.rootPath, requestId, options, operation);
@@ -1566,7 +1607,7 @@ async function startTurn(
   options: CommanderDispatchOptions,
   providerApi: ProviderApi,
   contextApi: ContextApi,
-  lease: Lease,
+  slot: TurnSlot,
   workflow?: WorkflowTurn,
 ): Promise<CommanderValue> {
   let taskId: string;
@@ -1605,8 +1646,9 @@ async function startTurn(
   const { task, project } = taskProject(db, taskId);
   if (task.status === "completed")
     throw new CommanderFault("TASK_COMPLETED", "Completed tasks cannot start new provider turns.");
-  const cwd = absoluteProjectRoot(executionRootForTask(project, task));
-  if (workflow && (cwd !== lease.executionRoot || cwd !== workflow.root)) {
+  const root = executionRootForTask(project, task);
+  const cwd = absoluteProjectRoot(root);
+  if (root !== slot.executionRoot || (workflow && cwd !== workflow.root)) {
     throw new CommanderFault(
       "WORKSPACE_CHANGED",
       "Task workspace changed. Review the plan before continuing.",
@@ -1690,10 +1732,8 @@ async function startTurn(
     }
     return result;
   });
-  const runController = new AbortController();
-  lease.currentTurnId = turnId;
-  lease.controller = runController;
-  lease.stopSeen = false;
+  const runController = slot.controller;
+  slot.currentTurnId = turnId;
   const abortFromCaller = () => {
     const stop = requestStopForTurn(db, turnId, requestId);
     if (stop.event) void notify(options, stop.event);
@@ -1887,9 +1927,7 @@ async function startTurn(
       exitCode: providerResult.exitCode ?? null,
     });
   });
-  lease.currentTurnId = null;
-  lease.controller = null;
-  lease.stopSeen = false;
+  slot.currentTurnId = null;
   await notify(options, finishedEvent!);
 
   let summaryRefresh: { task: SummaryRefresh; project: SummaryRefresh } | undefined;
@@ -1988,6 +2026,7 @@ function updateTask(
   const status = command.status ?? existing.status;
   const permissionProfile = command.permissionProfile ?? existing.permissionProfile;
   const pinnedInstruction = command.pinnedInstruction ?? existing.pinnedInstruction;
+  const unread = command.unread ?? existing.unread;
   let pinnedPath = existing.pinnedPath;
   if (command.pinnedPath !== undefined) {
     try {
@@ -2007,12 +2046,14 @@ function updateTask(
     ...(permissionProfile !== existing.permissionProfile ? ["permissionProfile" as const] : []),
     ...(pinnedInstruction !== existing.pinnedInstruction ? ["pinnedInstruction" as const] : []),
     ...(pinnedPath !== existing.pinnedPath ? ["pinnedPath" as const] : []),
+    ...(unread !== existing.unread ? ["unread" as const] : []),
   ];
   if (changedFields.length === 0) return existing;
+  const updatedAt = changedFields.every((field) => field === "unread") ? existing.updatedAt : now();
   const completedAt = status === "completed" ? (existing.completedAt ?? now()) : null;
   transaction(db, () => {
     db.prepare(
-      "UPDATE tasks SET title=?,objective=?,finish_condition=?,status=?,permission_profile=?,pinned_instruction=?,pinned_path=?,updated_at=?,completed_at=? WHERE id=?",
+      "UPDATE tasks SET title=?,objective=?,finish_condition=?,status=?,permission_profile=?,pinned_instruction=?,pinned_path=?,unread=?,updated_at=?,completed_at=? WHERE id=?",
     ).run(
       title,
       objective,
@@ -2021,7 +2062,8 @@ function updateTask(
       permissionProfile,
       pinnedInstruction,
       pinnedPath,
-      now(),
+      unread ? 1 : 0,
+      updatedAt,
       completedAt,
       command.taskId,
     );
@@ -2211,7 +2253,7 @@ function requestedValue(
       );
       const tasks = rows(
         db,
-        `${visibleTasks} AND ${command.archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"} ${command.status ? "AND status=?" : ""} ORDER BY updated_at DESC,id`,
+        `${visibleTasks} AND ${command.archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"} ${command.status ? "AND status=?" : ""} ${command.unreadOnly ? "AND unread=1" : ""} ORDER BY updated_at DESC,id`,
         ...(command.status ? [project.id, command.status] : [project.id]),
       ).map((item) => taskFromRow(item));
       return { tasks };
@@ -2481,6 +2523,7 @@ async function dispatchCommand(
   readQuota: ReturnType<typeof createQuotaReader>,
   commanderHome: string,
   workflow?: WorkflowTurn,
+  chatRoots?: Map<string, Lease>,
 ): Promise<CommanderValue> {
   if (
     "githubRepo" in command &&
@@ -2820,19 +2863,26 @@ async function dispatchCommand(
         : command.taskId;
     const { task, project } = taskProject(db, taskId);
     const executionRoot = executionRootForTask(project, task);
-    return withRootOwner(db, project.id, executionRoot, requestId, options, async (lease) => {
-      return startTurn(
-        db,
-        command,
-        requestId,
-        fingerprint,
-        options,
-        providerApi,
-        contextApi,
-        lease,
-        workflow,
-      );
-    });
+    return withRootOwner(
+      db,
+      project.id,
+      executionRoot,
+      requestId,
+      options,
+      (slot) =>
+        startTurn(
+          db,
+          command,
+          requestId,
+          fingerprint,
+          options,
+          providerApi,
+          contextApi,
+          slot,
+          workflow,
+        ),
+      chatRoots ? { roots: chatRoots, task } : undefined,
+    );
   }
 
   if (command.type === "turns.stop") {
@@ -3118,6 +3168,7 @@ export function openCommander(options: CommanderOptions = {}): Commander {
     refreshSummary: options.context?.refreshSummary ?? refreshSummary,
   };
   const inFlight = new Set<Promise<CommanderResult>>();
+  const chatRoots = new Map<string, Lease>();
   const controllers = new Set<AbortController>();
   let closed = false;
 
@@ -3150,6 +3201,8 @@ export function openCommander(options: CommanderOptions = {}): Commander {
             contextApi,
             readQuota,
             commanderHome,
+            undefined,
+            chatRoots,
           );
           return success(requestId, parsed, value);
         } catch (error) {

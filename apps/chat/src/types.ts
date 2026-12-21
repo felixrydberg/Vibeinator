@@ -1,3 +1,4 @@
+import type { createStream } from "./liveStream.ts";
 import type {
   CommanderResult,
   CommanderCommand,
@@ -42,6 +43,12 @@ export type Workspace = {
   run: (command: CommanderCommand) => Promise<CommanderValue>;
   stop: () => void;
   busy: boolean;
+  runningTasks: ReadonlyMap<string, CommanderTask>;
+  unreadTasks: ReadonlyMap<string, CommanderTask>;
+  canSend: boolean;
+  navigationLocked: boolean;
+  drafts: Map<string, string>;
+  stream: ReturnType<typeof createStream> | null;
   active: CommanderCommand | null;
   events: readonly CommanderEvent[];
   error: string;
@@ -58,7 +65,7 @@ export async function dispatch(
   requestId: string = crypto.randomUUID(),
 ): Promise<CommanderValue> {
   const result = await window.commander.dispatch(requestId, command);
-  if (!result.ok) throw new Error(result.error.message);
+  if (!result.ok) throw new Error(result.error.message, { cause: result.error.code });
   return result.value;
 }
 

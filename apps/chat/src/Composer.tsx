@@ -46,7 +46,7 @@ export function Composer({
 }) {
   const current = app.current!;
   const last = current.turns.at(-1);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => app.drafts.get(current.task.id) ?? "");
   const [recall, setRecall] = useState("");
   const [override, setOverride] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<ProviderReasoningEffort | "">("");
@@ -148,7 +148,8 @@ export function Composer({
       : last && (last.provider !== app.provider || last.reconciledAsDelivered)
         ? "handoff"
         : "fresh");
-  const disabled = app.busy || !!recoveryTarget(current) || current.task.status === "completed";
+  const readOnly = !!app.active || !!recoveryTarget(current) || current.task.status === "completed";
+  const disabled = readOnly || !app.canSend;
   function applyModelChoice(choice: ModelChoice) {
     if (choice.provider !== app.provider) {
       app.setProvider(choice.provider);
@@ -229,12 +230,17 @@ export function Composer({
     else if (mode === "fresh" && !last?.reconciledAsDelivered)
       cmd = { type: "turns.start", taskId, ...route, ...packet, prompt: message };
     else return;
+    app.drafts.delete(taskId);
     setText("");
     setRecall("");
     setOverride("");
     try {
       await app.run(cmd);
     } catch (e) {
+      if (e instanceof Error && e.cause === "PROJECT_BUSY" && text) {
+        app.drafts.set(taskId, text);
+        setText(text);
+      }
       app.notify(String(e));
     }
   }
@@ -275,14 +281,19 @@ export function Composer({
             id="prompt"
             aria-label="Message"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value) app.drafts.set(current.task.id, value);
+              else app.drafts.delete(current.task.id);
+              setText(value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void send();
               }
             }}
-            disabled={disabled}
+            disabled={readOnly}
             rows={2}
             placeholder={
               current.task.status === "completed"
@@ -304,7 +315,7 @@ export function Composer({
                   <Menu.Popup className="min-w-48 rounded-lg border bg-card p-1 text-ui-sm shadow-lg">
                     <Menu.Item
                       id="attach-recall"
-                      disabled={disabled || !!last?.reconciledAsDelivered}
+                      disabled={app.busy || disabled || !!last?.reconciledAsDelivered}
                       className="flex items-center gap-2 rounded-sm px-2 py-1.5 data-highlighted:bg-muted data-disabled:opacity-50"
                       onClick={() => void attach()}
                     >
@@ -333,18 +344,18 @@ export function Composer({
                 </Menu.Positioner>
               </Menu.Portal>
             </Menu.Root>
-            <Hint label={app.busy ? "Stop generation" : "Send · Enter"}>
+            <Hint label={app.stream ? "Stop generation" : "Send · Enter"}>
               <Button
-                id={app.busy ? "stop-turn" : "send-turn"}
-                type={app.busy ? "button" : "submit"}
-                variant={app.busy ? "destructive" : "default"}
+                id={app.stream ? "stop-turn" : "send-turn"}
+                type={app.stream ? "button" : "submit"}
+                variant={app.stream ? "destructive" : "default"}
                 size="icon"
                 className="rounded-full"
-                aria-label={app.busy ? "Stop" : "Send"}
-                disabled={!app.busy && disabled}
-                onClick={app.busy ? app.stop : undefined}
+                aria-label={app.stream ? "Stop" : "Send"}
+                disabled={!app.stream && disabled}
+                onClick={app.stream ? app.stop : undefined}
               >
-                {app.busy ? <IconPlayerStopFilled /> : <IconArrowUp />}
+                {app.stream ? <IconPlayerStopFilled /> : <IconArrowUp />}
               </Button>
             </Hint>
           </div>
@@ -462,6 +473,7 @@ export function Composer({
               id="permission-profile-select"
               aria-label="Permission profile"
               disabled={
+                app.busy ||
                 disabled ||
                 current.workflow?.phase === "compare" ||
                 current.workflow?.phase === "planning"

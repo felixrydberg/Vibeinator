@@ -284,7 +284,7 @@ export function Workflow({
         <Button
           id="workflow-toggle"
           size="xs"
-          disabled={app.busy}
+          disabled={!!app.active}
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >

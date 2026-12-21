@@ -44,15 +44,15 @@ export function Creation({
   const [error, setError] = useState("");
   const [rootPath, setRootPath] = useState(editingProject?.rootPath ?? "");
   const [repositories, setRepositories] = useState<readonly string[]>([]);
-  const [repositoryLookup, setRepositoryLookup] = useState<
-    "loading" | "available" | "unavailable"
-  >("loading");
+  const [repositoryLookup, setRepositoryLookup] = useState<"loading" | "available" | "unavailable">(
+    "loading",
+  );
   const project = creation === "project";
   const editing = project && !!editingProject;
   const auto = suggest(title + " " + objective);
   const planning = app.active?.type === "workflows.plan";
   const close = () => {
-    if (!app.busy) setCreation(null);
+    if (!app.navigationLocked) setCreation(null);
   };
   useEffect(() => {
     if (!project) return;
@@ -153,7 +153,13 @@ export function Creation({
       open
       onClose={close}
       title={
-        project ? (editing ? "Configure project" : "Create a project") : planning ? "Planning" : "New thread"
+        project
+          ? editing
+            ? "Configure project"
+            : "Create a project"
+          : planning
+            ? "Planning"
+            : "New thread"
       }
       className={project ? "" : "w-[556px]"}
     >
@@ -162,10 +168,10 @@ export function Creation({
         className="grid gap-3 text-ui-sm"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!app.busy) void submit(new FormData(e.currentTarget));
+          if (!app.navigationLocked) void submit(new FormData(e.currentTarget));
         }}
       >
-        <fieldset disabled={app.busy} hidden={planning} className="grid min-w-0 gap-3">
+        <fieldset disabled={app.navigationLocked} hidden={planning} className="grid min-w-0 gap-3">
           {project ? (
             <>
               <label className="grid gap-1">
@@ -236,6 +242,7 @@ export function Creation({
               {kinds.map(([id, label, Icon]) => (
                 <Button
                   className="creation-segment"
+                  disabled={app.busy && id !== "chat"}
                   key={id}
                   data-value={id}
                   aria-pressed={kind === id}
@@ -270,7 +277,9 @@ export function Creation({
               rows={3}
               maxLength={20000}
               value={project ? projectObjective : objective}
-              onChange={(e) => project ? setProjectObjective(e.target.value) : setObjective(e.target.value)}
+              onChange={(e) =>
+                project ? setProjectObjective(e.target.value) : setObjective(e.target.value)
+              }
               placeholder={
                 kind === "bug"
                   ? "What happened, and what did you expect?"
@@ -423,9 +432,15 @@ export function Creation({
               id={project ? "project-submit" : "task-submit"}
               type="submit"
               variant="default"
-              disabled={app.busy}
+              disabled={app.navigationLocked}
             >
-              {project ? editing ? "Save project" : "Create project" : kind === "chat" ? "Create thread" : "Start planning"}
+              {project
+                ? editing
+                  ? "Save project"
+                  : "Create project"
+                : kind === "chat"
+                  ? "Create thread"
+                  : "Start planning"}
             </Button>
           )}
         </footer>
