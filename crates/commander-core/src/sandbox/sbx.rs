@@ -11,7 +11,7 @@ struct Sbx(RunAsyncOptions);
 #[derive(Deserialize)]
 struct Inspection {
     name: String,
-    #[serde(alias = "status")]
+    workspace: std::path::PathBuf,
     state: String,
 }
 
@@ -42,6 +42,12 @@ impl Sbx {
             if result.stderr.contains("not signed in") {
                 return Err("Sign in to Docker Sandboxes with sbx login.".into());
             }
+            if result
+                .stderr
+                .contains("global network policy has not been initialized")
+            {
+                return Err("Choose a local network policy with sbx policy init before starting a sandbox. See sbx policy init --help.".into());
+            }
             return Err(format!(
                 "sbx {} failed. Check sbx diagnose and the sandbox template.",
                 args[0]
@@ -50,11 +56,14 @@ impl Sbx {
         Ok(result.stdout)
     }
 
-    async fn state(&self, name: &str) -> Result<String, String> {
+    async fn state(&self, name: &str, root: &Path) -> Result<String, String> {
         let json = self.checked(&["inspect", name, "--json"]).await?;
         let info: Inspection =
             serde_json::from_str(&json).map_err(|_| "Invalid sbx inspect response.")?;
-        if info.name != name || !info.state.bytes().all(|b| b.is_ascii_alphabetic()) {
+        if info.name != name
+            || info.workspace != root
+            || !info.state.bytes().all(|b| b.is_ascii_alphabetic())
+        {
             return Err("Unexpected sandbox identity or state.".into());
         }
         Ok(info.state.to_ascii_lowercase())
@@ -80,7 +89,6 @@ impl Sbx {
         if root.components().any(|c| matches!(c,std::path::Component::Normal(part) if part.to_string_lossy().contains(':'))) {
             return Err("The worktree path contains a sandbox mount separator.".into());
         }
-        let mount = format!("{path}:/workspace");
         let ports = config.ports.iter().map(u16::to_string).collect::<Vec<_>>();
         let mut args = vec!["run", "--detach", "--name", name, "--skills", "off"];
         if let Some(template) = &config.template {
@@ -89,7 +97,7 @@ impl Sbx {
         for port in &ports {
             args.extend(["--publish", port]);
         }
-        args.extend(["shell", &mount]);
+        args.extend(["shell", path]);
         self.checked(&args).await?;
         Ok(())
     }
@@ -168,7 +176,7 @@ pub(super) async fn run(
         truncated: false,
     };
     if exists {
-        report.state = sbx.state(name).await?;
+        report.state = sbx.state(name, root).await?;
     } else if matches!(action, Action::Remove | Action::Status) {
         return Ok(report);
     } else if !matches!(action, Action::Create | Action::Rebuild) {
@@ -193,7 +201,7 @@ pub(super) async fn run(
                 sbx.checked(&["rm", "--force", name]).await?;
             }
             sbx.launch(root, name, config).await?;
-            report.state = sbx.state(name).await?;
+            report.state = sbx.state(name, root).await?;
         }
         Action::Status => {}
         Action::Stop | Action::Restart => {
@@ -203,13 +211,13 @@ pub(super) async fn run(
             if matches!(action, Action::Restart) {
                 sbx.checked(&["run", "--detach", "--name", name]).await?;
             }
-            report.state = sbx.state(name).await?;
+            report.state = sbx.state(name, root).await?;
         }
         Action::Exec { argv, detach } => {
             if report.state != "running" {
                 return Err("Restart the sandbox before running commands.".into());
             }
-            let mut args = vec!["exec", "--workdir", "/workspace", name];
+            let mut args = vec!["exec", name];
             if *detach {
                 // sbx exec has no detach flag. Keep untrusted arguments out of shell syntax.
                 const SERVICE: &str = r#"command -v nohup >/dev/null && command -v "$1" >/dev/null || exit 127

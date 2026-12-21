@@ -29,6 +29,10 @@ fn main() {
                 }
             }
         }
+        "run" if dir.join("no-policy").exists() => {
+            eprintln!("error: global network policy has not been initialized");
+            std::process::exit(1);
+        }
         "run" => {
             let name = flag("--name");
             let path = record(name);
@@ -40,7 +44,8 @@ fn main() {
                 assert_eq!(flag("--skills"), "off");
                 assert_eq!(flag("--publish"), "8080");
                 assert_eq!(flag("--template"), "alpine");
-                let root = flag("shell").strip_suffix(":/workspace").unwrap();
+                let root = flag("shell");
+                fs::write(path.with_extension("workspace"), root).unwrap();
                 assert!(std::path::Path::new(root).join(".git").is_file());
                 let count = dir.join("runs");
                 let n = fs::read_to_string(&count)
@@ -58,7 +63,9 @@ fn main() {
             assert_eq!(args[2], "--json");
             let info = fs::read_to_string(record(name)).unwrap();
             let state = info.split_whitespace().next().unwrap();
-            println!(r#"{{"name":"{name}","status":"{state}"}}"#);
+            let workspace = fs::read_to_string(record(name).with_extension("workspace")).unwrap();
+            let workspace = workspace.replace('\\', "\\\\").replace('"', "\\\"");
+            println!(r#"{{"name":"{name}","state":"{state}","workspace":"{workspace}"}}"#);
         }
         "port" => {
             assert_eq!(args[1], "ls");
@@ -77,16 +84,14 @@ fn main() {
             fs::remove_file(record(&args[2])).unwrap();
         }
         "exec" => {
-            assert_eq!(args[1], "--workdir");
-            assert_eq!(args[2], "/workspace");
-            assert!(fs::read_to_string(record(&args[3]))
+            assert!(fs::read_to_string(record(&args[1]))
                 .unwrap()
                 .starts_with("running"));
-            match args[4].as_str() {
+            match args[2].as_str() {
                 "wait-for-stop" => {
                     fs::write(dir.join("active"), "").unwrap();
                     for _ in 0..500 {
-                        if fs::read_to_string(record(&args[3]))
+                        if fs::read_to_string(record(&args[1]))
                             .unwrap_or_default()
                             .starts_with("stopped")
                         {
@@ -98,11 +103,11 @@ fn main() {
                 }
                 "fail" => std::process::exit(17),
                 "sh" => {
-                    assert_eq!(args[5], "-c");
+                    assert_eq!(args[3], "-c");
                     assert_eq!(args.last().unwrap(), "server");
                     fs::write(dir.join("service"), "started").unwrap();
                 }
-                _ => println!("{}", args[4..].join("|")),
+                _ => println!("{}", args[2..].join("|")),
             }
         }
         other => panic!("unexpected sbx verb {other}"),

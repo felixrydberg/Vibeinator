@@ -90,7 +90,23 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
     let second = cli(&["task", "create", p, "second"], 0);
     let b = second["value"]["task"]["id"].as_str().unwrap();
     let sandbox = |verb: &str, id: &str| cli(&["task", "sandbox", verb, id], 0)["sandbox"].clone();
+    let missing_policy = bin.join("no-policy");
+    fs::write(&missing_policy, "").unwrap();
+    let failure = cli(&["task", "sandbox", "create", b], 1);
+    assert!(failure["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("sbx policy init"));
+    fs::remove_file(missing_policy).unwrap();
     let other = sandbox("create", b);
+    let workspace = bin.join(format!(
+        "{}.workspace",
+        first["sandbox"]["name"].as_str().unwrap()
+    ));
+    let original = fs::read(&workspace).unwrap();
+    fs::write(&workspace, "unrelated").unwrap();
+    cli(&["task", "sandbox", "remove", a], 1);
+    fs::write(&workspace, original).unwrap();
     let initial = sandbox("status", a);
     assert_eq!(initial["state"], "running");
     assert_eq!(initial["name"], first["sandbox"]["name"]);

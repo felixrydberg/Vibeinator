@@ -77,14 +77,13 @@ Add `--json` to emit committed stream events as JSON lines and the final command
 
 ## Run a thread in a local Docker Sandbox
 
-Install the [standalone Docker Sandboxes CLI](https://docs.docker.com/get-docker/sandboxes/), run `sbx login`, and check `sbx diagnose`. Local sandboxes require hardware virtualization. Docker Desktop and Docker Engine are optional. Ordinary tasks need none of these.
+Install the [standalone Docker Sandboxes CLI](https://docs.docker.com/get-docker/sandboxes/), run `sbx login`, and check `sbx diagnose`. If the global network policy is uninitialized, use `sbx policy init --help` to choose a policy for all local sandboxes. Local sandboxes require hardware virtualization. Docker Desktop and Docker Engine are optional. Ordinary tasks need none of these.
 
-Use a local Git project with a commit. Commander creates a worktree and starts a detached `shell` sandbox with that worktree at `/workspace`. To use an existing task, run `bun run commander task sandbox create <task-id>`. If setup fails, retry with the task ID in the error.
+Use a local Git project with a commit. Commander creates a worktree and starts a detached `shell` sandbox with that worktree as its working directory. To use an existing task, run `bun run commander task sandbox create <task-id>`. If setup fails, retry with the task ID in the error.
 
     bun run commander task create <project-id> "Test the API" --sandbox --port 8080
-    bun run commander task sandbox exec <task-id> -- npm ci
-    bun run commander task sandbox exec <task-id> -- npm test
-    bun run commander task sandbox exec <task-id> --detach -- npm start
+    bun run commander task sandbox exec <task-id> -- python3 -m unittest
+    bun run commander task sandbox exec <task-id> --detach -- python3 -m http.server 8080
     bun run commander task sandbox status <task-id> --json
 
 Use a template with the tools your project needs. For shared defaults, commit a `.commander-sandbox.json` file at the repository root. Both fields are optional.
