@@ -119,6 +119,8 @@ export type CommanderCommand =
     }
   | { type: "projects.issues"; projectId: string }
   | { type: "projects.repositories" }
+  | { type: "projects.inspect"; rootPath: string }
+  | { type: "projects.clone"; githubRepo: string; rootPath: string }
   | {
       type: "tasks.list";
       projectId: string;
@@ -769,6 +771,7 @@ export type CommanderValue =
   | { panel: CommanderPanel }
   | { panels: readonly CommanderPanel[] }
   | { doctor: CommanderProjectDoctor }
+  | { pstackRepoReady: boolean; emptyFolder: boolean; originRepo: string | null }
   | { artifacts: readonly CommanderTurnArtifact[] }
   | { decisions: readonly CommanderDecisionRow[]; sourcePath: string | null }
   | { ok: true; message: string };
@@ -1111,6 +1114,16 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
     case "projects.repositories":
       exactKeys(record, ["type"]);
       return { type };
+    case "projects.clone":
+      exactKeys(record, ["type", "githubRepo", "rootPath"]);
+      return {
+        type,
+        githubRepo: parseGitHubRepo(record.githubRepo),
+        rootPath: requiredString(record, "rootPath", 4096),
+      };
+    case "projects.inspect":
+      exactKeys(record, ["type", "rootPath"]);
+      return { type, rootPath: requiredString(record, "rootPath", 4096) };
     case "projects.doctor":
       exactKeys(record, ["type", "projectId"]);
       return { type, projectId: requiredString(record, "projectId", 256) };

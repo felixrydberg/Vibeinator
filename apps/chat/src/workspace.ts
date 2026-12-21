@@ -5,6 +5,7 @@ import type {
   CommanderEvent,
   CommanderMessage,
   CommanderProvider,
+  CommanderRoute,
   CommanderProviderStatus,
   CommanderProviderUsage,
   CommanderTask,
@@ -42,6 +43,13 @@ async function snapshot(id: string): Promise<Snapshot> {
     tokenUsage: "tokenUsage" in result ? (result.tokenUsage ?? null) : null,
   };
 }
+
+const setupPrompt = [
+  "Set up pstack for this repository with the installed setup-pstack skill.",
+  "Add only what is missing: an AGENTS.md with this repository's rules and verification commands,",
+  "and a .agents/skills/verify-<app>/SKILL.md that drives the real app.",
+  "Ask before choosing models. Report anything you could not write.",
+].join(" ");
 
 type Operation = {
   id: string;
@@ -378,20 +386,21 @@ export function useWorkspace() {
     localStorage.setItem("commander.taskId", previous.current?.task.id ?? "");
     return false;
   };
-  async function run(command: CommanderCommand): Promise<CommanderValue> {
+  async function run(command: CommanderCommand, from?: Snapshot): Promise<CommanderValue> {
     const active = [...pending.current.values()];
     const creating = command.type === "tasks.create" || command.type === "tasks.worktree.create";
     const canJoin = creating
       ? active.every((op) => op.origin)
       : command.type.startsWith("turns.") &&
         streamsResponse(command) &&
-        selection.current &&
-        canRunTogether(active, selection.current.task);
+        (from ?? selection.current) &&
+        canRunTogether(active, (from ?? selection.current)!.task);
     if (active.length && !canJoin)
       throw Error("Wait for the current operation to finish.", { cause: "PROJECT_BUSY" });
     const id = crypto.randomUUID();
     const stream = streamsResponse(command) ? createStream() : null;
-    const origin = stream || command.type === "workflows.synthesize" ? selection.current : null;
+    const origin =
+      from ?? (stream || command.type === "workflows.synthesize" ? selection.current : null);
     pending.current.set(id, { id, command, origin, stream, events: [] });
     setOperations([...pending.current.values()]);
     notify("");
@@ -426,7 +435,19 @@ export function useWorkspace() {
           archivedOnlyRef.current = false;
           setArchivedOnlyState(false);
         }
-        await load(value.task.projectId, value.task.id, archiveCommand ? false : undefined);
+        // Archiving another thread must not move the reader off the open one.
+        const keep = archiveCommand && command.archived ? selection.current?.task : undefined;
+        if (archiveCommand && command.archived)
+          setUnreadTasks((unread) => {
+            const next = new Map(unread);
+            next.delete(value.task.id);
+            return next;
+          });
+        await load(
+          keep?.projectId ?? value.task.projectId,
+          keep?.id ?? value.task.id,
+          archiveCommand ? false : undefined,
+        );
       } else if (command.type === "projects.update" || command.type === "projects.delete")
         await refresh();
       else if ("project" in value) await load(value.project.id, "");
@@ -466,6 +487,43 @@ export function useWorkspace() {
       pending.current.delete(id);
       setOperations([...pending.current.values()]);
     }
+  }
+  /** Creates a workspace-write thread and sends its first turn without planning. */
+  async function startThread(
+    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type" | "permissionProfile">,
+    route: CommanderRoute,
+    prompt: string,
+    worktree = false,
+  ) {
+    const created = await run({
+      type: "tasks.create",
+      ...task,
+      permissionProfile: "workspace-write",
+    });
+    if (!("task" in created)) return;
+    let taskId = created.task.id;
+    if (worktree) {
+      const isolated = await run({ type: "tasks.worktree.create", taskId });
+      if ("task" in isolated) taskId = isolated.task.id;
+    }
+    setProvider(route.provider);
+    setModel(route.model ?? "");
+    await run(
+      { type: "turns.start", taskId, provider: route.provider, model: route.model, prompt },
+      await snapshot(taskId),
+    );
+  }
+  /** Starts a visible, stoppable thread that sets pstack up in a new project's repository. */
+  async function setupPstack(projectId: string) {
+    // Ask now: the startup list may still be loading or predate the install.
+    const list = await dispatch({ type: "providers.list" });
+    if (!("providers" in list)) return;
+    const installed = (id: CommanderProvider) =>
+      list.providers.some((p) => p.provider === id && p.installed && p.pstack?.installed);
+    const route = installed(provider) ? provider : providerIds.find(installed);
+    if (!route)
+      throw Error("Install pstack for a provider, then turn Set up pstack off and on again.");
+    await startThread({ projectId, title: "Set up pstack" }, { provider: route }, setupPrompt);
   }
   function stop() {
     const id = operation?.id;
@@ -507,6 +565,8 @@ export function useWorkspace() {
     usage,
     loadUsage,
     run,
+    setupPstack,
+    startThread,
     stop,
     refresh,
     selectProject: async (id) => {

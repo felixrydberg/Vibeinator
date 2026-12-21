@@ -9,6 +9,7 @@ import type {
   CommanderMessage,
   CommanderWorkflow,
   CommanderProvider,
+  CommanderRoute,
   CommanderProviderStatus,
   CommanderProviderUsage,
   CommanderProject,
@@ -40,6 +41,13 @@ export type Workspace = {
   selectTask: (id: string) => Promise<void>;
   openArchivedTask: (id: string) => Promise<boolean>;
   refresh: () => Promise<void>;
+  setupPstack: (projectId: string) => Promise<void>;
+  startThread: (
+    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type" | "permissionProfile">,
+    route: CommanderRoute,
+    prompt: string,
+    worktree?: boolean,
+  ) => Promise<void>;
   run: (command: CommanderCommand) => Promise<CommanderValue>;
   stop: () => void;
   busy: boolean;

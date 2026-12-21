@@ -13,6 +13,8 @@ export const desktopCommandTypes = [
   "projects.get",
   "projects.delete",
   "projects.doctor",
+  "projects.inspect",
+  "projects.clone",
   "projects.update",
   "projects.issues",
   "projects.repositories",

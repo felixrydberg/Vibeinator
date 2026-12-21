@@ -3,11 +3,12 @@ use crate::process_runtime::{run_async_command, EnvMap, RunAsyncOptions};
 use commander_protocol::{parse_github_repo, GitHubIssue, GitHubRepository, MAX_SAFE_INTEGER};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 const GH_TIMEOUT_MS: u64 = 8_000;
+const CLONE_TIMEOUT_MS: u64 = 600_000;
 const MAX_ISSUES_STDOUT: usize = 16 * 1024 * 1024;
 const MAX_REPOS_STDOUT: usize = 2 * 1024 * 1024;
 const MAX_STDERR: usize = 65_536;
@@ -159,6 +160,82 @@ pub async fn list_github_repositories_with_env(
     Ok(repos)
 }
 
+pub fn is_empty_or_missing(path: &Path) -> bool {
+    match std::fs::read_dir(path) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// The GitHub repository behind a checkout's `origin` or `upstream` remote.
+pub async fn origin_repo(root: &Path) -> Option<String> {
+    // Git searches parent folders, so only answer for a checkout's own root.
+    if !root.join(".git").exists() {
+        return None;
+    }
+    for remote in ["origin", "upstream"] {
+        let args = ["remote", "get-url", remote].map(str::to_owned);
+        let result = crate::worktree::run_git(root, &args, 5_000, None).await;
+        if result.status != Some(0) {
+            continue;
+        }
+        let url = result.stdout.trim();
+        let url = ["git@github.com:", "ssh://git@github.com/"]
+            .iter()
+            .find_map(|prefix| url.strip_prefix(prefix))
+            .or_else(|| url.strip_prefix("https://github.com/"));
+        // Other hosts are not GitHub, even when the path looks like owner/name.
+        if let Some(repo) = url.and_then(|path| parse_github_repo(path).ok()) {
+            return Some(repo);
+        }
+    }
+    None
+}
+
+pub async fn clone_github_repository(
+    repo: &str,
+    home: &Path,
+    destination: &Path,
+    env: Option<EnvMap>,
+    cancel: Option<watch::Receiver<bool>>,
+) -> Result<(), GitHubError> {
+    let name = parse_github_repo(repo).map_err(|e| GitHubError(e.message))?;
+    // Clone beside the destination so a failed or cancelled run leaves nothing that looks usable.
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut partial = destination.as_os_str().to_owned();
+    partial.push(format!(".commander-clone-{nonce}"));
+    let partial = PathBuf::from(partial);
+    let args = vec![
+        "repo".to_owned(),
+        "clone".to_owned(),
+        format!("github.com/{name}"),
+        partial.to_string_lossy().into_owned(),
+    ];
+    let opts = RunAsyncOptions {
+        cwd: home.to_path_buf(),
+        env,
+        timeout: Duration::from_millis(CLONE_TIMEOUT_MS),
+        max_stdout_bytes: MAX_STDERR,
+        max_stderr_bytes: MAX_STDERR,
+        // Clone progress can be long; only the exit status matters.
+        fail_on_overflow: false,
+        own_process_group: true,
+        excluded_directories: vec![destination.to_path_buf(), partial.clone()],
+        stdin_bytes: None,
+    };
+    let result = run_async_command("gh", &args, &opts, cancel).await;
+    let cloned = result.error.is_none() && result.status == Some(0);
+    // remove_dir only succeeds on an empty folder, which rename cannot replace on Windows.
+    let _ = std::fs::remove_dir(destination);
+    if cloned && std::fs::rename(&partial, destination).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_dir_all(&partial);
+    Err(GitHubError("GitHub CLI failed".to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +264,17 @@ if "%~1"=="issue" (
   if not "%~8"=="200" exit /b 1
   if not "%~9"=="--json" exit /b 1
   echo [{"number":42,"title":"Audit log","body":"Bearer secret_abc123"}]
+  exit /b 0
+)
+if "%~2"=="clone" (
+  if "%~3"=="github.com/example/broken" (
+    mkdir "%~4"
+    echo x> "%~4\file"
+    exit /b 1
+  )
+  if not "%~3"=="github.com/example/demo" exit /b 1
+  mkdir "%~4"
+  echo x> "%~4\file"
   exit /b 0
 )
 if "%~1"=="repo" (
@@ -221,6 +309,32 @@ exit /b 1
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].number, 42);
         assert_eq!(issues[0].body, "[redacted]");
+
+        let clone = dir.path().join("clone");
+        assert!(is_empty_or_missing(&clone));
+        clone_github_repository("example/demo", &home, &clone, Some(env.clone()), None)
+            .await
+            .unwrap();
+        assert!(!is_empty_or_missing(&clone));
+        let broken = dir.path().join("broken");
+        let failed =
+            clone_github_repository("example/broken", &home, &broken, Some(env.clone()), None);
+        assert!(failed.await.is_err());
+        assert!(std::fs::read_dir(dir.path()).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("broken")));
+
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "git@github.com:example/demo.git"][..],
+        ] {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            crate::worktree::run_git(&clone, &args, 15_000, None).await;
+        }
+        assert_eq!(origin_repo(&clone).await.as_deref(), Some("example/demo"));
+        assert_eq!(origin_repo(&clone.join("nested")).await, None);
 
         let repos = list_github_repositories_with_env(&home, Some(env), None)
             .await

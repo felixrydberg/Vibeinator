@@ -23,6 +23,8 @@ pub const DESKTOP_COMMAND_TYPES: &[&str] = &[
     "projects.get",
     "projects.delete",
     "projects.doctor",
+    "projects.inspect",
+    "projects.clone",
     "projects.update",
     "projects.issues",
     "projects.repositories",
@@ -415,6 +417,13 @@ pub enum CommanderCommand {
     },
     #[serde(rename = "projects.issues", rename_all = "camelCase")]
     ProjectsIssues { project_id: String },
+    #[serde(rename = "projects.inspect", rename_all = "camelCase")]
+    ProjectsInspect { root_path: String },
+    #[serde(rename = "projects.clone", rename_all = "camelCase")]
+    ProjectsClone {
+        github_repo: String,
+        root_path: String,
+    },
     #[serde(rename = "projects.repositories")]
     ProjectsRepositories,
     #[serde(rename = "tasks.list", rename_all = "camelCase")]
@@ -697,6 +706,8 @@ impl CommanderCommand {
             Self::ProjectsUpdate { .. } => "projects.update",
             Self::ProjectsIssues { .. } => "projects.issues",
             Self::ProjectsRepositories => "projects.repositories",
+            Self::ProjectsInspect { .. } => "projects.inspect",
+            Self::ProjectsClone { .. } => "projects.clone",
             Self::TasksList { .. } => "tasks.list",
             Self::TasksCreate { .. } => "tasks.create",
             Self::TasksGet { .. } => "tasks.get",
@@ -1828,6 +1839,12 @@ pub enum CommanderValue {
         doctor: CommanderProjectDoctor,
     },
     #[serde(rename_all = "camelCase")]
+    ProjectFolder {
+        pstack_repo_ready: bool,
+        empty_folder: bool,
+        origin_repo: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
     Artifacts {
         artifacts: Vec<CommanderTurnArtifact>,
     },
@@ -2476,6 +2493,19 @@ pub fn parse_commander_command(value: Value) -> Result<CommanderCommand, Command
         "projects.repositories" => {
             exact_keys(record, &["type"])?;
             Ok(CommanderCommand::ProjectsRepositories)
+        }
+        "projects.clone" => {
+            exact_keys(record, &["type", "githubRepo", "rootPath"])?;
+            Ok(CommanderCommand::ProjectsClone {
+                github_repo: parse_github_repo(&required_string(record, "githubRepo", 180)?)?,
+                root_path: required_string(record, "rootPath", 4096)?,
+            })
+        }
+        "projects.inspect" => {
+            exact_keys(record, &["type", "rootPath"])?;
+            Ok(CommanderCommand::ProjectsInspect {
+                root_path: required_string(record, "rootPath", 4096)?,
+            })
         }
         "projects.doctor" => {
             exact_keys(record, &["type", "projectId"])?;
@@ -3389,7 +3419,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_and_roundtrips_all_47_commander_commands() {
+    fn parses_and_roundtrips_all_49_commander_commands() {
         let commands = vec![
             json!({ "type": "help", "topic": "turns" }),
             json!({ "type": "projects.list" }),
@@ -3400,6 +3430,8 @@ mod tests {
             json!({ "type": "projects.update", "projectId": "p1", "pstackEnabled": true }),
             json!({ "type": "projects.issues", "projectId": "p1" }),
             json!({ "type": "projects.repositories" }),
+            json!({ "type": "projects.inspect", "rootPath": "/repo" }),
+            json!({ "type": "projects.clone", "githubRepo": "owner/repo", "rootPath": "/repo" }),
             json!({ "type": "tasks.list", "projectId": "p1", "status": "active", "archived": false, "unreadOnly": true }),
             json!({ "type": "tasks.create", "projectId": "p1", "title": "Fix bug", "permissionProfile": "workspace-write", "pinnedPath": null, "kind": "standard" }),
             json!({ "type": "tasks.get", "taskId": "t1" }),
@@ -3440,7 +3472,7 @@ mod tests {
             json!({ "type": "decisions.get", "taskId": "t1" }),
         ];
 
-        assert_eq!(commands.len(), 47);
+        assert_eq!(commands.len(), 49);
         let mut seen = HashSet::new();
         for raw in commands {
             let expected_type = raw["type"].as_str().unwrap().to_owned();
@@ -3457,6 +3489,6 @@ mod tests {
             let reparsed: CommanderCommand = serde_json::from_value(serialized).unwrap();
             assert_eq!(reparsed, parsed);
         }
-        assert_eq!(seen.len(), 47);
+        assert_eq!(seen.len(), 49);
     }
 }

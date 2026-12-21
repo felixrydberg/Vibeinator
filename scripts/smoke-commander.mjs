@@ -33,6 +33,10 @@ const screens = [
   "bug-plan-comparison",
   "recovery",
   "recovery-dialog",
+  "quick-archive",
+  "pstack-setup-thread",
+  "pstack-already-set-up",
+  "clone-project",
 ];
 const { values } = parseArgs({
   options: {
@@ -97,7 +101,7 @@ await Promise.all(
 );
 
 const fakeCliSource = String.raw`
-import {appendFileSync,existsSync} from "node:fs";
+import {appendFileSync,existsSync,mkdirSync,writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
 const provider = process.argv[2];
 const args = process.argv.slice(3);
@@ -105,6 +109,11 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 
 if (provider === "gh") {
+  if (args.slice(0,3).join(" ") === "repo clone github.com/example/cloned") {
+    mkdirSync(args[3], { recursive: true });
+    writeFileSync(args[3] + "/cloned.txt", "cloned");
+    process.exit(0);
+  }
   if(args.join(" ") !== "issue list --repo github.com/example/demo --state open --limit 200 --json number,title,body") process.exit(1);
   emit([{number:42,title:"Compare audit designs",body:"Record an audit log"},{number:21,title:"Other work",body:""}]);
   process.exit(0);
@@ -959,6 +968,78 @@ try {
   await page.getByRole("button", { name: "Save recovery note" }).click();
   await page.locator("#recovery-panel").waitFor({ state: "hidden" });
   await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
+  // Quick archive: archiving another thread leaves the open one in place.
+  const openTitle = await page.locator("#task-title").innerText();
+  const otherRow = page.locator("#tasks .item-button").filter({ hasText: "Other thread" });
+  await otherRow.hover();
+  await capture(page, "quick-archive");
+  await page.getByRole("button", { name: "Archive thread Other thread" }).click();
+  await otherRow.waitFor({ state: "detached" });
+  assert.equal(await page.locator("#task-title").innerText(), openTitle);
+  // A direct Feature thread writes without a plan phase.
+  await page.locator("#new-task").click();
+  await page.locator('#task-dialog [data-value="feature"]').click();
+  await page.locator("#task-tier-input").selectOption("direct");
+  await page.locator("#task-objective-input").fill("Direct scope fixture");
+  await page.locator("#task-submit").click();
+  await page.locator("#task-title").getByText("Direct scope fixture").waitFor();
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Do not write a plan first." })
+    .waitFor();
+  await capture(page, "direct-thread");
+  await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
+  // Project creation runs pstack setup in its own thread, unless the repository is already set up.
+  await mkdir(join(tempRoot, ".agents", "skills", "poteto-mode"), { recursive: true });
+  await gracefulQuit();
+  await launch();
+  page = await electronApp.firstWindow();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.locator("#providers-ready, #new-project").first().waitFor();
+  const setupRoot = join(tempRoot, "setup-project");
+  await mkdir(setupRoot);
+  await page.locator("#new-project").click();
+  await page.locator("#project-name-input").fill("Setup project");
+  await page.locator("#project-root-input").fill(setupRoot);
+  await page.getByRole("checkbox", { name: "Set up pstack" }).check();
+  await page.locator("#project-form button[type=submit]").click();
+  await page.locator("#task-title").getByText("Set up pstack").waitFor();
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "installed setup-pstack skill" })
+    .waitFor();
+  await capture(page, "pstack-setup-thread");
+  await page.waitForFunction(() => document.querySelectorAll(".message-content").length > 1);
+  await writeFile(join(setupRoot, "AGENTS.md"), "rules\n");
+  await mkdir(join(setupRoot, ".agents", "skills", "verify-app"), { recursive: true });
+  await writeFile(join(setupRoot, ".agents", "skills", "verify-app", "SKILL.md"), "verify\n");
+  await page.locator("#new-project").click();
+  await page.locator("#project-root-input").fill(setupRoot);
+  await page.getByText("Already set up in this folder").waitFor();
+  await capture(page, "pstack-already-set-up");
+  await page.keyboard.press("Escape");
+  // A chosen checkout links its GitHub remote, and an empty folder is cloned into.
+  const linkedRoot = join(tempRoot, "linked-project");
+  await mkdir(linkedRoot);
+  for (const args of [["init"], ["remote", "add", "origin", "git@github.com:example/linked.git"]]) {
+    const result = spawnProcessSync("git", args, { ...gitOptions, cwd: linkedRoot });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  await page.locator("#new-project").click();
+  await page.locator("#project-root-input").fill(linkedRoot);
+  await page.waitForFunction(
+    () => document.querySelector('input[name="githubRepo"]')?.value === "example/linked",
+  );
+  const clonedRoot = join(tempRoot, "cloned-project");
+  await page.locator("#project-root-input").fill(clonedRoot);
+  await page.locator('input[name="githubRepo"]').fill("example/cloned");
+  await page.locator("#project-name-input").fill("Cloned project");
+  await page.getByText("example/cloned will be cloned into the local folder.").waitFor();
+  await capture(page, "clone-project");
+  await page.locator("#project-form button[type=submit]").click();
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  await page.locator("#projects button").filter({ hasText: "Cloned project" }).waitFor();
+  assert.equal(await readFile(join(clonedRoot, "cloned.txt"), "utf8"), "cloned");
   assert.deepEqual(pageErrors, [], "the renderer should not throw during startup or recovery");
   assert.deepEqual([...pendingScreens], [], "the smoke flow should capture every requested screen");
   console.log(

@@ -47,6 +47,11 @@ fn find_verify_skills(project_root: &Path) -> Vec<String> {
     found
 }
 
+/// The repository side of a pstack setup: agent rules and a way to verify the app.
+pub(crate) fn repo_has_pstack_setup(root: &Path) -> bool {
+    root.join("AGENTS.md").is_file() && !find_verify_skills(root).is_empty()
+}
+
 pub async fn run_project_doctor(
     project: &CommanderProject,
     tasks: &[CommanderTask],
@@ -228,6 +233,17 @@ pub async fn run_project_doctor(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repo_setup_needs_agents_md_and_verify_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join(".agents/skills/verify-app");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "").unwrap();
+        assert!(!super::repo_has_pstack_setup(dir.path()));
+        std::fs::write(dir.path().join("AGENTS.md"), "").unwrap();
+        assert!(super::repo_has_pstack_setup(dir.path()));
+    }
+
     use super::*;
     use crate::worktree::run_git;
     use commander_protocol::{CommanderTaskKind, CommanderTaskStatus};

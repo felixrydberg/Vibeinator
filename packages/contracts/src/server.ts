@@ -522,6 +522,11 @@ const variants = [
     githubRepo: string,
   }),
   exact({ repositories: list(exact({ nameWithOwner: string })) }),
+  exact({
+    pstackRepoReady: bool,
+    emptyFolder: bool,
+    originRepo: (value) => value === null || string(value),
+  }),
   exact({ project, tasks: list(task) }),
   exact({ project, summaryRefresh: optional(refreshed) }),
   exact({ tasks: list(task) }),

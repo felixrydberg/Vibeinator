@@ -465,3 +465,29 @@ fn requires_a_fresh_manual_choice_at_tier_four_and_refuses_stale_plans() {
     assert_eq!(code(&case.send(manual)), "STALE_SOURCE_TURN");
     assert_eq!(case.calls().len(), 3);
 }
+
+#[test]
+fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
+    let case = setup("plan", 2, true);
+    // The visible thread, plus a hidden planner thread with its own worktree.
+    let id = case.implement["taskId"].clone();
+    let worktree = |task: &Value| {
+        let status = json!({"type":"tasks.worktree.status","taskId":task});
+        let found = ok(case.send(status))["worktree"].clone();
+        Path::new(found["worktreePath"].as_str().unwrap()).to_owned()
+    };
+    assert_ne!(id, case.win["taskId"]);
+    let (path, sibling) = (worktree(&id), worktree(&case.win["taskId"]));
+    let archive = json!({"type":"tasks.archive","taskId":id,"archived":true});
+
+    std::fs::write(path.join("dirty.txt"), "x").unwrap();
+    let refused = serde_json::to_string(&case.send(archive.clone())).unwrap();
+    assert!(refused.contains("WORKTREE_DIRTY"), "{refused}");
+    assert!(path.exists() && sibling.exists());
+
+    std::fs::remove_file(path.join("dirty.txt")).unwrap();
+    let archived = ok(case.send(archive));
+    assert!(archived["task"]["archivedAt"].is_string(), "{archived}");
+    assert!(archived["task"]["worktreePath"].is_null(), "{archived}");
+    assert!(!path.exists() && !sibling.exists());
+}

@@ -205,52 +205,69 @@ export function Sidebar({
                             ? IconAlertCircle
                             : IconMessage;
                       return (
-                        <Button
-                          key={t.id}
-                          title={t.title + " · " + t.status}
-                          className={cn(
-                            "item-button min-h-5 w-full justify-start gap-1 rounded-md px-1 font-normal",
-                            selected && "bg-accent font-medium",
-                          )}
-                          variant="ghost"
-                          aria-current={selected}
-                          disabled={navigationLocked}
-                          onClick={() => void app.selectTask(t.id)}
-                          onContextMenu={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            if (!app.busy)
-                              setThreadMenu({
-                                id: t.id,
-                                name: t.title,
-                                x: event.clientX,
-                                y: event.clientY,
-                              });
-                          }}
-                        >
-                          <span className="grid size-[18px] shrink-0 place-items-center">
-                            {running ? (
-                              <>
-                                <ActivityMark />
-                                <span className="sr-only">Running</span>
-                              </>
-                            ) : app.unreadTasks.has(t.id) ? (
-                              <>
-                                <IconStarFilled className="size-3.5 text-blue-500 dark:text-blue-400" />
-                                <span className="sr-only">Unread</span>
-                              </>
-                            ) : (
-                              <Icon
-                                aria-label={t.status}
-                                className={cn(
-                                  "size-3.5 text-muted-foreground",
-                                  Icon === IconAlertCircle && "text-destructive",
-                                )}
-                              />
+                        <div key={t.id} className="group/thread relative">
+                          <Button
+                            title={t.title + " · " + t.status}
+                            className={cn(
+                              "item-button min-h-5 w-full justify-start gap-1 rounded-md px-1 pr-7 font-normal",
+                              selected && "bg-accent font-medium",
                             )}
-                          </span>
-                          <span className="truncate">{t.title}</span>
-                        </Button>
+                            variant="ghost"
+                            aria-current={selected}
+                            disabled={navigationLocked}
+                            onClick={() => void app.selectTask(t.id)}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              if (!app.busy)
+                                setThreadMenu({
+                                  id: t.id,
+                                  name: t.title,
+                                  x: event.clientX,
+                                  y: event.clientY,
+                                });
+                            }}
+                          >
+                            <span className="grid size-[18px] shrink-0 place-items-center">
+                              {running ? (
+                                <>
+                                  <ActivityMark />
+                                  <span className="sr-only">Running</span>
+                                </>
+                              ) : app.unreadTasks.has(t.id) ? (
+                                <>
+                                  <IconStarFilled className="size-3.5 text-blue-500 dark:text-blue-400" />
+                                  <span className="sr-only">Unread</span>
+                                </>
+                              ) : (
+                                <Icon
+                                  aria-label={t.status}
+                                  className={cn(
+                                    "size-3.5 text-muted-foreground",
+                                    Icon === IconAlertCircle && "text-destructive",
+                                  )}
+                                />
+                              )}
+                            </span>
+                            <span className="truncate">{t.title}</span>
+                          </Button>
+                          {!running && !t.archivedAt && (
+                            <button
+                              type="button"
+                              aria-label={`Archive thread ${t.title}`}
+                              title="Archive thread"
+                              className="absolute top-1/2 right-1 grid size-5 -translate-y-1/2 place-items-center rounded-sm text-muted-foreground opacity-0 group-hover/thread:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100"
+                              disabled={app.busy || navigationLocked}
+                              onClick={() =>
+                                void app
+                                  .run({ type: "tasks.archive", taskId: t.id, archived: true })
+                                  .catch((error) => app.notify(String(error)))
+                              }
+                            >
+                              <IconArchive size={14} />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   {!threads.length && (

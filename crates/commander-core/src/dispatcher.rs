@@ -397,6 +397,8 @@ impl Commander {
             | C::ProjectsDoctor { .. }
             | C::ProjectsIssues { .. }
             | C::ProjectsRepositories
+            | C::ProjectsInspect { .. }
+            | C::ProjectsClone { .. }
             | C::TasksList { .. }
             | C::TasksCreate { .. }
             | C::TasksArchive { .. }

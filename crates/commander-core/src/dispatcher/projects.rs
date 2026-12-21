@@ -184,6 +184,16 @@ impl Commander {
  let tasks=query(&self.db(),"SELECT * FROM tasks WHERE project_id=? ORDER BY updated_at DESC,id",[&p],task_row)?;
  Ok(V::Doctor{doctor:block_on(crate::doctor::run_project_doctor(&proj,&tasks,None))})
  }
+ C::ProjectsInspect{root_path}=>{
+ let root=absolute(&root_path)?;
+ Ok(V::ProjectFolder{pstack_repo_ready:crate::doctor::repo_has_pstack_setup(root),empty_folder:crate::github::is_empty_or_missing(root),origin_repo:block_on(crate::github::origin_repo(root))})
+ }
+ C::ProjectsClone{github_repo,root_path}=>{
+ let root=absolute(&root_path)?;
+ ensure(crate::github::is_empty_or_missing(root),"FOLDER_NOT_EMPTY","Clone into a new or empty folder.")?;
+ github(cancel,|rx|crate::github::clone_github_repository(&github_repo,&self.home,root,None,Some(rx)))?;
+ Ok(V::Ok{ok:true,message:format!("Cloned {github_repo}.")})
+ }
  C::ProjectsIssues{project_id}=>{
  let p=project(&self.db(),&project_id)?;
  let repo=p.github_repo.ok_or_else(||fault("NO_REPOSITORY","Link a GitHub repository first."))?;
@@ -201,7 +211,21 @@ impl Commander {
  }),
  C::TasksUpdate{ref task_id,..}|C::TasksArchive{ref task_id,..}=>{
  let (before,p)=self.task_project(task_id)?;
- let _lease=if matches!(cmd,C::TasksUpdate{..}){Some(self.reserve(&p,root(&before,&p),None)?)}else{None};
+                // Archiving also removes the thread's worktrees, including hidden workflow planners'.
+                let stale = match cmd {
+                    C::TasksArchive { archived: true, .. } => self.thread_worktrees(&before.id)?,
+                    _ => Vec::new(),
+                };
+                let _lease = if matches!(cmd, C::TasksUpdate { .. }) {
+                    Some(self.reserve(&p, root(&before, &p), None)?)
+                } else {
+                    None
+                };
+                let _stale_leases = stale
+                    .iter()
+                    .map(|t| self.reserve(&p, root(t, &p), None))
+                    .collect::<Result<Vec<_>>>()?;
+                self.remove_worktrees(&stale, &p)?;
  let id=task_id.clone();
  let (t,refresh)=self.write(|db,events|{
  let old=task(db,&id)?;
@@ -256,6 +280,52 @@ impl Commander {
  }
  _=>unreachable!()
  }
+    }
+}
+impl Commander {
+    /// The thread's own worktree and those of its workflow's planner threads.
+    fn thread_worktrees(&self, task_id: &str) -> Result<Vec<CommanderTask>> {
+        query(
+            &self.db(),
+            "SELECT * FROM tasks WHERE worktree_path IS NOT NULL AND (id=?1 OR id IN (
+             SELECT p.task_id FROM workflow_plans p JOIN workflows w ON w.id=p.workflow_id
+             WHERE w.active_task_id=?1))",
+            params![task_id],
+            task_row,
+        )
+    }
+    /// Removes nothing if any worktree is dirty. A branch is deleted only if git considers it merged.
+    fn remove_worktrees(&self, tasks: &[CommanderTask], p: &CommanderProject) -> Result<()> {
+        for path in tasks.iter().filter_map(|t| t.worktree_path.as_deref()) {
+            if block_on(crate::worktree::is_worktree_dirty(path.as_ref())) {
+                return Err(fault(
+                    "WORKTREE_DIRTY",
+                    format!("Commit, stash, or discard the changes in the dirty worktree at {path} first."),
+                ));
+            }
+        }
+        for t in tasks {
+            let project_root = absolute(&p.root_path)?;
+            block_on(remove_task_worktree(RemoveWorktreeInput {
+                task_id: &t.id,
+                project_root,
+                worktree_path: t.worktree_path.as_deref(),
+                worktree_branch: t.worktree_branch.as_deref(),
+                worktree_base: t.worktree_base.as_deref(),
+                dry_run: false,
+            }))
+            .map_err(worktree_error)?;
+            self.db().execute(
+                "UPDATE tasks SET worktree_path=NULL,worktree_branch=NULL,worktree_base=NULL WHERE id=?",
+                params![t.id],
+            )?;
+            if let Some(branch) = t.worktree_branch.as_deref() {
+                let args = ["branch", "-d", "--", branch].map(str::to_owned);
+                // An unmerged branch holds the thread's commits, so a refusal here is fine.
+                block_on(crate::worktree::run_git(project_root, &args, 15_000, None));
+            }
+        }
+        Ok(())
     }
 }
 fn changed<'a, T: serde::Serialize>(old: &T, new: &T, keys: &[&'a str]) -> Vec<&'a str> {

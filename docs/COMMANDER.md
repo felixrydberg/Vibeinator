@@ -12,8 +12,19 @@ delivery state, and outcome. A provider result ends a turn. Only a user changes 
 
 Select **Set up pstack** when creating a desktop project to preselect **Use pstack guidance**
 for new Feature and Bug threads. You can clear it for one thread without changing the project
-default. Existing projects keep guidance off by default. This setting uses installed pstack
-guidance and leaves provider configuration unchanged.
+default. Existing projects keep guidance off by default.
+
+Creating a project with **Set up pstack** selected, or turning it on for an existing one, also starts a workspace-write **Set up pstack**
+thread, which you can stop. It runs the installed setup-pstack skill and adds a missing AGENTS.md
+and verify skill. It needs pstack installed for at least one provider. When pstack is installed and
+the folder already has AGENTS.md and a `verify-*` skill, the dialog says it is
+already set up and no thread starts.
+
+Choosing a local folder in **Create a project** fills an empty GitHub repository field from that
+checkout's `origin` or `upstream` GitHub remote. If the folder is new or empty and a repository is
+entered, creating the project first clones it there with `gh repo clone`. Existing files are never
+overwritten or pulled. With **Set up pstack** selected, the setup thread then works in the cloned
+code, including any instructions in it. Clear the box for a repository you do not trust.
 
 The Rust `commander` binary owns all application logic. One server per `VIBEINATOR_HOME` runs
 the command dispatcher. The CLI and the Electron host are both clients of that server. The
@@ -91,6 +102,8 @@ The migration leaves earlier token rows intact, including imported Vibeinator to
 ## Guided workflows
 
 Schema 10 stores workflow state, proposal task membership and request receipts. The visible task switches to the selected planner atomically with preparation of the first implementation turn. This preserves the selected session's ownership and working directory. Task usage on the visible thread aggregates every linked proposal, synthesis, implementation and review. Sibling tasks remain addressable by ID for inspection and worktree management.
+
+Archiving a thread removes its worktree and its planner threads' worktrees. It refuses if any is dirty, and deletes a task branch only when Git considers it merged. Unarchiving does not recreate a worktree.
 
 Provider execution goes through the same durable turn path as chat. A matching planner resumes with a short instruction. A different route gets a new handoff packet with the approved proposal. Each handoff must still reference the latest turn. Workflow checkpoint text includes reported progress, cached input when available and a bounded Git status on quota failure. Treat this text as evidence from the provider. It cannot grant permissions or select a route.
 
