@@ -17,7 +17,6 @@
     }
   },
   "include": [
-    "apps/commander/src/**/*.ts",
     "apps/shell/**/*.ts",
     "apps/chat/**/*.ts",
     "packages/*/src/**/*.ts",

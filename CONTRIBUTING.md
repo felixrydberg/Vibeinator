@@ -6,7 +6,7 @@ Keep pull requests focused. Describe the behavior that changes, the reason for t
 
 ## Workspace boundaries
 
-- **apps/commander** owns the local CLI, dispatcher, provider adapters, durable storage, and context summaries.
+- **crates/commander-core**, **commander-server** and **commander-cli** own the dispatcher, provider adapters, durable storage, context summaries, the per-home server and the CLI.
 - **apps/shell** owns the Electron host and private worker boundary.
 - **apps/chat** owns the embedded renderer.
 - **packages/contracts** owns schemas shared across process boundaries. Keep runtime orchestration out of it.

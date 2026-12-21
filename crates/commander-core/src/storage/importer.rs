@@ -1620,8 +1620,8 @@ mod tests {
     fn imports_v147_fixture_with_surrogate_chunks_redaction_and_idempotency() {
         let dir = tempfile::tempdir().unwrap();
         let legacy_path = dir.path().join("legacy-v147.sqlite");
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/commander/src/storage/fixtures/legacy-v147.sql");
+        let fixture_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/storage/fixtures/legacy-v147.sql");
         let fixture_sql = std::fs::read_to_string(&fixture_path).expect("read v147 fixture");
         {
             let legacy = Connection::open(&legacy_path).unwrap();

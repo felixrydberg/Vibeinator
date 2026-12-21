@@ -1,6 +1,6 @@
 ---
 name: verify-commander-lifecycle
-description: "Formally verify Commander's durable project ownership, crash recovery, reconciliation, stop-before-submission, and turn continuation protocol with TLA+/TLC. Use whenever changing apps/commander/src/dispatcher.ts (ownership leases, recovery, startTurn, requestStopForTurn, reconcileTurn, ensureNoUnresolvedTurn), apps/commander/src/storage/store.ts (projects, turns, reconciliation, events schema), or packages/shared/src/commanderProcessTree.ts (inspectProcess)."
+description: "Formally verify Commander's durable project ownership, crash recovery, reconciliation, stop-before-submission, and turn continuation protocol with TLA+/TLC. Use whenever changing crates/commander-core/src/dispatcher/ownership.rs or turns.rs (ownership leases, recovery, start_turn, stop, reconcile, unresolved-turn gate), crates/commander-core/src/storage/mod.rs (projects, turns, reconciliation, events schema), or crates/commander-core/src/process_runtime.rs (inspect_process)."
 ---
 
 # Verify Commander Durable Turn Lifecycle
@@ -21,21 +21,21 @@ Read every TLC result with the pstack `/statechart` skill (pass the spec, config
 - **Sync baseline:** `0b59d093c` plus the parallel chat change identified by the file hashes below.
 - `CommanderTurnLifecycle.tla` follows one task on one execution root. Independent worktrees have separate leases.
 - `ParallelChats.tla`, `ParallelChats.cfg`, and `ParallelChats.view.mjs` check how one Commander instance shares the lease across two chat tasks. An exclusive command runs alone. A second chat can join only under the same owner, with a different task and at most one workspace writer. The final departure releases the root. A durable Stop event applies only to its matching turn.
-- `apps/commander/src/dispatcher.ts` (SHA-256 `0f46d0bc34833c0ee02a3440979decda4e4c225c437f00e1538f13b540ed4751`)
-  - `isDeadOwner` (407), `isUnresolved` (559), `ensureNoUnresolvedTurn` (567)
-  - `insertTurnStart` (845), `requestStopForTurn` (1138)
-  - `recoverAbandonedRoot` (1222), `recoverDeadOwnersOnOpen` (1275)
-  - `acquireRootOwner` (1308), `releaseRootOwner` (1419), `withRootOwner` (1434)
-  - `checkReconciledSource` (1583), `startTurn` (1598), `reconcileTurn` (2077), `openCommander` (3138)
-- `apps/commander/src/storage/store.ts` (SHA-256 `08ba946336301a781475f107b1315df48e36f05df7d670be665c1e7c0481cea2`)
-  - Project ownership (63–80), turns (95–114), events (134–155), reconciliation (157–165), root leases (370–382), transactions (756 onward).
-- `packages/shared/src/commanderProcessTree.ts` (SHA-256 `ce7a0949fa02918ca8540925735ee9d8c86f37dc930ec0f6d8e01f42a8d2fd59`), `inspectProcess` (20–31).
+- The model was last checked against the TypeScript dispatcher at `8428b3bf9` (`apps/commander/src/dispatcher.ts`, `storage/store.ts`, `packages/shared/src/commanderProcessTree.ts`). Issue #47 ported that code to Rust without changing the protocol. TLC has not been rerun against the Rust code. Recheck each action against the Rust functions below before relying on a result.
+- `crates/commander-core/src/dispatcher/ownership.rs`
+  - `dead` (isDeadOwner), `recover` (recoverAbandonedRoot), `recover_dead_owners_on_open`
+  - `reserve` (acquireRootOwner, withRootOwner), `TurnSlot` drop (releaseRootOwner)
+  - `stop` (requestStopForTurn), `reconcile` (reconcileTurn)
+- `crates/commander-core/src/dispatcher/turns.rs`
+  - `validate_source` (checkReconciledSource, ensureNoUnresolvedTurn), `start_turn` (insertTurnStart, startTurn, stop-before-submission check)
+- `crates/commander-core/src/storage/mod.rs`: schema migrations for projects, turns, events, reconciliation and `owner_leases`.
+- `crates/commander-core/src/process_runtime.rs`: `inspect_process`.
 
 ### Does your change touch covered code?
 
 Check whether your diff modifies any of the files above or adds a new code path that reads or writes `projects.owner_pid`, `projects.owner_token`, `projects.stop_requested_at`, `turns.delivery_state`, `turns.outcome`, `reconciliation`, or `turn.stop-requested` / `turn.finished` / `turn.reconciled` events.
 
-- Compare the current SHA-256 of the three files above (or `git diff <sync-commit> -- apps/commander/src/dispatcher.ts apps/commander/src/storage/store.ts packages/shared/src/commanderProcessTree.ts` once committed).
+- Run `git log -- crates/commander-core/src/dispatcher/ownership.rs crates/commander-core/src/dispatcher/turns.rs crates/commander-core/src/storage/mod.rs crates/commander-core/src/process_runtime.rs` and review changes since the Rust port.
 - If none of those paths or columns changed, you do not need to update the model.
 
 ## Properties Verified
@@ -68,8 +68,8 @@ node .agents/skills/verify-commander-lifecycle/spec/run-tlc.mjs --spec .agents/s
 TLC checks the TLA+ model, not TypeScript directly. When an invariant fails:
 
 1. **Read the shortest counterexample path** via `/statechart`.
-2. **Check every step against the real code** in `apps/commander/src/dispatcher.ts`, `apps/commander/src/storage/store.ts`, and `packages/shared/src/commanderProcessTree.ts`.
-3. **Replay the exact step sequence against `openCommander`** in a temporary `VIBEINATOR_HOME` outside the repo (using fake `probeProvider` / `runProvider` and an isolated SQLite home, never production state):
+2. **Check every step against the real code** in the Rust files listed above.
+3. **Replay the exact step sequence against the Rust `Commander`** in a temporary `VIBEINATOR_HOME` outside the repo (using fake provider executables and an isolated SQLite home, never production state):
    - If every step executes in the real code and reaches the same bad state, **it is a real bug**. Report the counterexample in the code's words and the harm. Never weaken the property or model to make it pass.
    - If a step in the counterexample cannot happen in the real code (for example, a guard or SQLite transaction boundary was omitted from the TLA+ action), **it is a modeling error**. Fix the TLA+ model to match the real code and rerun.
 
@@ -79,7 +79,7 @@ TLC and statechart explored 30,500 distinct states. All eight invariants and the
 
 The parallel model explored 145 states. All five invariants and the deadlock check passed. A scratch model that released ownership on every departure failed after two chats joined and one left.
 
-Recovery excludes reconciled rows. A delivered resolution still requires Resume or Handoff. Once a later continuation completes, fresh requests are allowed again. Keep the regression in `apps/commander/src/lifecycle.test.ts` and preserve all invariants.
+Recovery excludes reconciled rows. A delivered resolution still requires Resume or Handoff. Once a later continuation completes, fresh requests are allowed again. Keep the regression in the Rust dispatcher tests and preserve all invariants.
 
 ## Updating the Verification After an Intended Code Change
 
