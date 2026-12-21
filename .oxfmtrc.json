@@ -1,5 +1,6 @@
 {
   "ignorePatterns": [
+    "target/**",
     "**/dist/**",
     "**/dist-electron/**",
     "**/node_modules/**",

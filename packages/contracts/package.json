@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./commander": "./src/commander.ts",
+    "./server": "./src/server.ts",
     "./providerCli": "./src/providerCli.ts",
     "./desktop": "./src/desktop.ts"
   }

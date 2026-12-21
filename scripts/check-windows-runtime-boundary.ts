@@ -4,7 +4,7 @@ import path from "node:path";
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs"]);
 
-const scopedRoots = ["apps/commander/src", "apps/chat", "apps/shell", "packages/contracts/src"];
+const scopedRoots = ["apps/chat", "apps/shell", "packages/contracts/src"];
 const windowPolicyRoots = ["packages/shared/src"];
 const unsafeDirectDependencies = new Set(["tree-kill"]);
 const RAW_PROCESS_LAUNCH =

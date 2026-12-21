@@ -2,9 +2,9 @@
 
 Commander is a local-first coding-agent workspace with a CLI and one Electron desktop app. The Vibeinator repository stores project and task history in SQLite and supports Codex, Claude Code, and Antigravity provider CLIs.
 
-Try the standalone CLI with Node.js 24.13.1 or later in the Node 24 series. No dependency installation is needed for this command:
+Try the standalone CLI with a Rust toolchain:
 
-    node apps/commander/src/bin.ts --help
+    cargo run -p commander-cli -- --help
 
 The replacement and recovery rationale is recorded in [docs/COMMANDER.md](docs/COMMANDER.md), with implementation decisions in [docs/decisions.tsv](docs/decisions.tsv). [UPSTREAM.md](UPSTREAM.md) records source provenance and license notices.
 
@@ -12,6 +12,7 @@ The replacement and recovery rationale is recorded in [docs/COMMANDER.md](docs/C
 
 - Node.js 24.13.1 or later in the Node 24 series (the package engine is below 25).
 - Bun 1.4.4.
+- Rust stable 1.92 or later. On Windows, the MSVC toolchain.
 - Install and authenticate any provider CLI you plan to use. Commander uses the installed provider's own login and permission behavior.
 
 From the repository root:
@@ -157,6 +158,10 @@ The panel also shows average output tokens per second for completed turns with r
     bun run commander task usage <task-id> --json
 
 Each turn contributes its reported total once. If that field is absent, Commander adds the input and output counts when both are available. Claude's separate cache reads and writes count toward input. Older records can only contribute the fields saved at the time. A display of `110 tokens · 4/5 turns` means four of the five turns supplied enough information to count. The fifth is excluded. Empty chats start at zero. A chat with turns but no usable counts shows an unavailable total. Both `task usage` and `task show` expose `tokenUsage` with `totalTokens`, `reportedTurns`, `turnCount`, per-metric coverage and `outputRate`.
+
+## Per-home server
+
+Each `VIBEINATOR_HOME` has one Commander server. The desktop app and every CLI command connect to it, so both see the same history and the same running turns. A client starts an on-demand server when none is running. It exits once idle. Use `commander server start` for a server that stays up, and `server status` or `server stop` to inspect or stop it. [docs/COMMANDER.md](docs/COMMANDER.md#per-home-server) covers discovery, authentication, and shutdown.
 
 ## Sessions, stop, recovery, and handoffs
 

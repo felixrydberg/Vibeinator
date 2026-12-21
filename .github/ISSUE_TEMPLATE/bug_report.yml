@@ -27,7 +27,7 @@ body:
       label: Area
       description: Which part of the project is affected?
       options:
-        - apps/commander (CLI, providers, storage)
+        - crates/commander-* (server, CLI, providers, storage)
         - apps/shell (Electron host)
         - apps/chat (renderer)
         - packages/contracts

@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "module": "ESNext",
-    "target": "ES2023",
+    "target": "ES2024",
     "moduleResolution": "Bundler",
     "strict": true,
     "skipLibCheck": true,
@@ -17,7 +17,6 @@
     }
   },
   "include": [
-    "apps/commander/src/**/*.ts",
     "apps/shell/**/*.ts",
     "apps/chat/**/*.ts",
     "packages/*/src/**/*.ts",

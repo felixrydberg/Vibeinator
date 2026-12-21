@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { _electron as electron } from "playwright";
 import { resolveProviderExecutable } from "../packages/shared/src/executable.ts";
-import { runGit } from "../apps/commander/src/worktree.ts";
+import { spawnProcessSync } from "../packages/shared/src/processRuntime.ts";
 
 const require = createRequire(import.meta.url);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -346,10 +346,11 @@ async function gracefulQuit() {
 }
 
 try {
-  const init = await runGit(projectRoot, ["init", "-b", "smoke"], 15000, smokeEnvironment);
+  const gitOptions = { cwd: projectRoot, env: smokeEnvironment, timeout: 15_000, encoding: "utf8" };
+  const init = spawnProcessSync("git", ["init", "-b", "smoke"], gitOptions);
   assert.equal(init.status, 0, init.stderr);
   await writeFile(join(projectRoot, "summary.txt"), "tracked change\n");
-  const add = await runGit(projectRoot, ["add", "summary.txt"], 15000, smokeEnvironment);
+  const add = spawnProcessSync("git", ["add", "summary.txt"], gitOptions);
   assert.equal(add.status, 0, add.stderr);
   await launch();
   let page = await electronApp.firstWindow();
@@ -732,6 +733,23 @@ try {
     window.commander.dispatch(crypto.randomUUID(), { type: "projects.list" }),
   );
   assert.equal(readResult.ok, true, "a project read should work after cancelling one generation");
+  const binary = join(
+    dirname(mainPath),
+    process.platform === "win32" ? "commander.exe" : "commander",
+  );
+  const cli = (...args) => {
+    const output = spawnProcessSync(binary, [...args, "--json"], {
+      env: smokeEnvironment,
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    assert.equal(output.status, 0, output.stderr);
+    return JSON.parse(output.stdout.trim().split("\n").at(-1));
+  };
+  const server = cli("server", "status").status;
+  assert.ok(server.activeConnections >= 2);
+  assert.deepEqual(cli("project", "list").value, readResult.value);
+  assert.equal(cli("server", "status").status.instanceId, server.instanceId);
   await gracefulQuit();
 
   await launch();

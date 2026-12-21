@@ -15,14 +15,12 @@ for new Feature and Bug threads. You can clear it for one thread without changin
 default. Existing projects keep guidance off by default. This setting uses installed pstack
 guidance and leaves provider configuration unchanged.
 
-Commander runs on Node 24 and owns all application logic. Use the same command dispatcher
-for terminal requests and a private Electron worker. The sandboxed renderer receives a narrow
-preload API. Correlate requests and committed stream events by ID. Stop targets a specific turn.
-Closing a worker requests cancellation. Reopening a task reads committed history.
+The Rust `commander` binary owns all application logic. One server per `VIBEINATOR_HOME` runs
+the command dispatcher. The CLI and the Electron host are both clients of that server. The
+sandboxed renderer receives a narrow preload API. Correlate requests and committed stream events
+by ID. Stop targets a specific turn. Reopening a task reads committed history.
 
-The three design reviews agreed on a single owner for active work, durable receipts, and
-offline import. A persistent per-home daemon would require socket authentication, discovery,
-and lifecycle management. Instead use SQLite transactions (`owner_leases`) to admit one owner
+SQLite transactions (`owner_leases`) admit one owner
 per `(project_id, execution_root)` — either the project root or a task's isolated worktree under
 `VIBEINATOR_HOME/worktrees/<project-id>/<task-id>`. Within one Commander instance, regular
 chats on distinct tasks can share that lease. Only one chat per root can use workspace write
@@ -33,16 +31,54 @@ across clients. Never signal a PID from storage. Detect abandoned owners conserv
 equate an unreadable process with a dead one. Block uncertain work until the user reconciles it.
 Never replay a saved prompt or tool call.
 
-Keep protocol types in packages/contracts. Port the shared Node executable resolver, process
-planner, spawn and teardown code under packages/shared. Keep provider commands, authorization,
+Keep protocol types in crates/commander-protocol, with matching TypeScript parsers in
+packages/contracts for the desktop host. Keep executable resolution, process planning, spawn and
+teardown in crates/commander-core `process_runtime` and, for the desktop host, packages/shared. Keep provider commands, authorization,
 native IDs, terminal evidence, and usage in adapters. Exclude credentials before storage or
 publication. The decision engine classifies bounded text. It cannot change permissions or
 status. Refresh task and project knowledge separately. On failure retain the last committed
 revision and label bounded uncovered text in handoff context.
 
+## Per-home server
+
+The server code lives in crates/commander-server and the CLI in crates/commander-cli.
+
+- **Identity.** The home is the canonical `VIBEINATOR_HOME` path. Its home ID is the first 32
+  hex characters of the SHA-256 of that path. Runtime files live in `VIBEINATOR_HOME/runtime/`.
+- **Election.** The server that creates `runtime/server.lock` with an exclusive create wins.
+  Others connect to it. A stale lock is removed only when its process is reported dead and its
+  socket is unreachable. An unreadable process counts as alive. A stored PID is never signaled.
+- **Discovery.** `server.json` holds metadata and the transport path, never the token.
+  `server.token` holds the per-instance token. Both are written atomically.
+- **Transport.** Windows uses a named pipe that rejects remote clients. POSIX uses a Unix socket
+  in a `0700` runtime directory, with `0600` files. On Windows the runtime files inherit the
+  ACL of the home directory and the pipe uses the default DACL. Treat the token, not the file
+  mode, as the access check there.
+- **Authentication.** A client must send `hello` with the protocol version, home ID and token
+  within the authentication timeout. The token comparison is constant time.
+- **Events.** Each connection has a bounded event queue. A slow client loses its oldest events
+  and receives `events.dropped`. It never stalls the dispatcher or other clients. Results and
+  control frames are never dropped.
+- **Lifecycle.** `on-demand` servers exit once idle, or on `shutdown` with `ifIdle` when no other
+  client or request remains. `daemon` servers stay until an explicit stop. Shutdown closes the
+  listener, closes the dispatcher, then removes metadata, token, socket and the lock last.
+- **Disconnects.** A client whose connection drops fails its in-flight requests with
+  `SERVER_DISCONNECTED` and never resends them. The next request reconnects or starts a server.
+  Recovery then marks unfinished turns uncertain until `turns.reconcile`.
+
+CLI commands:
+
+    commander server start [--idle-ms <ms>]
+    commander server run [--lifecycle daemon|on-demand] [--idle-ms <ms>]
+    commander server status
+    commander server stop
+
+Other commands connect to the running server or start an on-demand one. `migrate` refuses
+while a server runs or when the lock is unreadable.
+
 ## Usage and chat accounting
 
-The dispatcher shares a five-minute quota snapshot between the desktop worker and CLI.
+The dispatcher shares a five-minute quota snapshot between the desktop and CLI clients.
 Each provider adapter selects the quota fields to save. Snapshot reads check the configured
 executable, profile location and file-backed login metadata. No credential contents enter
 the cache. A failed refresh preserves the reading and observation time. An expired window
