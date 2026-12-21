@@ -37,6 +37,31 @@ describe("provider CLI contracts", () => {
     expect("credential" in probe).toBe(false);
   });
 
+  it("validates provider model aliases before publishing selector metadata", () => {
+    const probe = {
+      provider: "claude",
+      installed: true,
+      authentication: "authenticated",
+      models: [],
+      capabilities: {
+        start: true,
+        resume: true,
+        stop: true,
+        usage: true,
+        fullAccess: false,
+        modelAliases: [{ id: "opus", label: "Opus" }],
+      },
+    };
+
+    expect(isProviderProbe(probe)).toBe(true);
+    expect(
+      isProviderProbe({
+        ...probe,
+        capabilities: { ...probe.capabilities, modelAliases: [{ id: "--unsafe", label: "Model" }] },
+      }),
+    ).toBe(false);
+  });
+
   it("rejects providers and result states outside the declared boundary", () => {
     expect(
       isProviderProbe({

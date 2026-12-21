@@ -18,17 +18,20 @@ Read every TLC result with the pstack `/statechart` skill (pass the spec, config
 
 ## Sync Record and Coverage
 
-- **Sync commit:** `38a6e2bb12562feda662b274b9731705b0e3c7a6` (working tree on top of `HEAD` where the covered Commander files were untracked/uncommitted; exact file digests below)
+- **Sync commit:** `b652c3a74522bb0154f1b0b8817c4e001ce969f1` (covered Commander code is committed at `cce75c4f3`; the spec and code first landed together there. No later committed changes through this sync commit alter the modeled lifecycle paths.)
+- The old sync anchor, `38a6e2bb12562feda662b274b9731705b0e3c7a6`, predates the Commander rewrite. `cce75c4f3 feat: rework to commander` added the covered source and this verification together; the model was checked against that implementation, rather than against code present at the old anchor.
 - The model follows a single execution root. Independent worktrees have separate leases.
-- `apps/commander/src/dispatcher.ts` (SHA-256 `845ae90d9477c6d8e31263605aae75002c11f2f659fae42498f254ea52aadb2c`)
-  - `isDeadOwner` (332–335), `isUnresolved` (484–490), `ensureNoUnresolvedTurn` (492–531)
-  - `insertTurnStart` (707–795), `requestStopForTurn` (929–1010)
-  - `recoverAbandonedRoot` (1012–1063), `recoverDeadOwnersOnOpen` (1065–1096)
-  - `acquireRootOwner` (1098–1211), `releaseRootOwner` (1213–1226), `withRootOwner` (1228–1242)
-  - `checkReconciledSource` (1340–1353), `startTurn` (1355–1710), `reconcileTurn` (1823–1897)
-- `apps/commander/src/storage/store.ts` (SHA-256 `16a335f64db124c18f87d7892dec2a6145c452f15e7ad0b4df77e1755954292e`)
-  - Project ownership (63–80), turns (95–114), events (134–155), reconciliation (157–165), root leases (370–382), transactions (722–751).
-- `packages/shared/src/commanderProcessTree.ts` (SHA-256 `ce7a0949fa02918ca8540925735ee9d8c86f37dc930ec0f6d8e01f42a8d2fd59`), `inspectProcess` (20–31).
+- `apps/commander/src/dispatcher.ts` (HEAD SHA-256 `32669851e31ba6fbc589e1eac950aaaaaa492d13bdb5ecb70b025c324fe8cd12`)
+  - `isDeadOwner` (339), `isUnresolved` (491), `ensureNoUnresolvedTurn` (499)
+  - `insertTurnStart` (714), `requestStopForTurn` (992)
+  - `recoverAbandonedRoot` (1075), `recoverDeadOwnersOnOpen` (1128)
+  - `acquireRootOwner` (1161), `releaseRootOwner` (1276), `withRootOwner` (1291)
+  - `checkReconciledSource` (1403), `startTurn` (1418), `reconcileTurn` (1895)
+- `apps/commander/src/storage/store.ts` (HEAD SHA-256 `0bff5438e872cbcbc909a34d79d10452f76e60ba12d3827aff53391a49574166`)
+  - Project ownership (63–80), turns (95–114), events (134–155), reconciliation (157–165), root leases (370–382), transactions (753 onward).
+- `packages/shared/src/commanderProcessTree.ts` (HEAD SHA-256 `ce7a0949fa02918ca8540925735ee9d8c86f37dc930ec0f6d8e01f42a8d2fd59`), `inspectProcess` (20–31).
+
+The current working tree has uncommitted changes in `dispatcher.ts` and `store.ts`. They add archive/delete/repository behavior and schema fields; the lifecycle functions above remain unchanged. The new `projects.delete` branch reads `projects.owner_pid` to block deletion during project-root work. That read-only project deletion policy is outside this turn-lifecycle model and is not proved here.
 
 ### Does your change touch covered code?
 
@@ -48,7 +51,7 @@ Check whether your diff modifies any of the files above or adds a new code path 
 | `ReconciledTurnMatchesDecision`           | Once a user reconciles a turn, its stored `delivery_state` and `outcome` remain consistent with that reconciliation and are never reverted to `uncertain` by crash recovery. | A later crash silently corrupts an already-reconciled turn back to `uncertain`, contradicting `reconciliation`.                                    |
 | `NoFreshStartAfterDeliveredReconcile`     | After a turn is reconciled as `delivered` (null outcome), the next turn must be `turns.resume` or `turns.handoff`, never a fresh `turns.start`.                              | A fresh turn bypasses `RESUME_OR_HANDOFF_REQUIRED` and duplicates or splits an already-delivered prompt.                                           |
 | `CompletedContinuationUnblocksFreshStart` | Completing a `turns.resume` or `turns.handoff` after a `delivered` reconciliation unblocks future fresh `turns.start` commands on that task.                                 | The task becomes permanently unable to accept `turns.start` forever, pointing at a stale earlier turn that can no longer be resumed or handed off. |
-| `NoDeadlock`                              | The protocol never stalls while at least one client is alive (`AllClientsCrashed` handles the all-dead end state).                                                           | Clients become permanently unable to acquire ownership, recover, reconcile, or proceed.                                                            |
+| TLC deadlock check                        | No reachable nonterminal state has no enabled next action; `AllClientsCrashed` provides terminal stuttering after every client dies.                                         | A live client can become permanently unable to acquire ownership, recover, reconcile, or proceed.                                                  |
 
 ## Run the Check
 
@@ -88,7 +91,7 @@ Recovery excludes reconciled rows. A delivered resolution still requires Resume 
 ## Scope, Bounds, and Assumptions
 
 - **Bounds:** 2 concurrent clients (`Clients = {"c1", "c2"}`), 1 project, 1 task, up to 2 turns (`MaxTurns = 2`).
-- **What is verified:** Every interleaving within those bounds of lease acquisition/release, `inspectProcess` returning `"alive" | "unknown" | "dead"`, client crashes at any point while holding a lease, `recoverDeadOwnersOnOpen`, `recoverAbandonedProject`, `insertTurnStart`, durable cross-client `requestStopForTurn`, `stopBeforeSubmission`, provider dispatch and terminal classification (`completed`, `spawn_error`, `uncertain`), `reconcileTurn` (`not-delivered`, `delivered`, `resolved`), and `turns.start` vs `turns.resume`/`turns.handoff` guards.
+- **What is verified:** Every interleaving within those bounds of lease acquisition/release, `inspectProcess` returning `"alive" | "unknown" | "dead"`, client crashes at any point while holding a lease, `recoverDeadOwnersOnOpen`, `recoverAbandonedRoot`, `insertTurnStart`, durable cross-client `requestStopForTurn`, `stopBeforeSubmission`, provider dispatch and terminal classification (`completed`, `spawn_error`, `uncertain`), `reconcileTurn` (`not-delivered`, `delivered`, `resolved`), and `turns.start` vs `turns.resume`/`turns.handoff` guards.
 - **What is assumed / left out:**
   - SQLite `BEGIN IMMEDIATE` transactions are assumed atomic and serializable.
   - The stop check and transition to submitting share one SQLite transaction. Workflow planning, quota evidence, model selection and checkpoint content are tested separately. Each provider invocation enters through the modeled turn guards.

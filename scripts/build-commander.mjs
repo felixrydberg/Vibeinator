@@ -13,6 +13,8 @@ if (relativeOutput === "" || relativeOutput.startsWith(`..${sep}`) || relativeOu
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await copyFile(join(root, "apps/chat/index.html"), join(output, "index.html"));
+await copyFile(join(root, "apps/shell/commander-icon.png"), join(output, "commander-icon.png"));
+await copyFile(join(root, "apps/shell/commander-icon.svg"), join(output, "commander-icon.svg"));
 await Bun.$`bun run build:css`.cwd(join(root, "apps/chat"));
 const bundles = [
   { entry: "apps/shell/main.ts", name: "main.cjs", target: "node", format: "cjs" },

@@ -1,17 +1,18 @@
 import { ActivityMark } from "./ActivityMark.tsx";
 import { useEffect, useState } from "react";
 import {
-  IconCommand,
   IconFolder,
   IconFolderOpen,
   IconPlus,
   IconPencilPlus,
   IconSearch,
-  IconSun,
-  IconMoon,
   IconMessage,
   IconCircleCheck,
   IconAlertCircle,
+  IconSettings,
+  IconPin,
+  IconArchive,
+  IconTrash,
 } from "@tabler/icons-react";
 import { dispatch, type Workspace } from "./types.ts";
 import { Button, Hint, Input, cn } from "./components/ui/controls.tsx";
@@ -23,13 +24,22 @@ export function Sidebar({
   dark,
   toggleTheme,
   setCreation,
+  onConfigureProject,
 }: {
   app: Workspace;
   dark: boolean;
   toggleTheme: () => void;
   setCreation: (v: "project" | "thread" | null) => void;
+  onConfigureProject: (project: NonNullable<Workspace["project"]>) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [projectMenu, setProjectMenu] = useState<{ id: string; name: string; x: number; y: number } | null>(null);
+  const [threadMenu, setThreadMenu] = useState<{ id: string; name: string; x: number; y: number } | null>(null);
+  const [deleteThread, setDeleteThread] = useState<{ id: string; name: string } | null>(null);
+  const [deleteProject, setDeleteProject] = useState<NonNullable<Workspace["project"]> | null>(null);
+  const [pinnedProjects, setPinnedProjects] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("commander.pinnedProjects") ?? "[]") as string[]; } catch { return []; }
+  });
   const [matches, setMatches] = useState<readonly CommanderMessage[]>([]);
   useEffect(() => {
     let current = true;
@@ -52,26 +62,30 @@ export function Sidebar({
       clearTimeout(timer);
     };
   }, [query, app.project?.id, app.notify]);
+  useEffect(() => {
+    if (!projectMenu && !threadMenu) return;
+    const close = () => {
+      setProjectMenu(null);
+      setThreadMenu(null);
+    };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", key);
+    return () => { window.removeEventListener("pointerdown", close); window.removeEventListener("keydown", key); };
+  }, [projectMenu, threadMenu]);
   return (
     <aside
       aria-label="Workspace"
       className="sidebar flex h-full w-60 shrink-0 flex-col gap-2 overflow-auto border-r bg-sidebar p-2.5"
     >
       <header className="mb-1 flex items-center gap-2 px-1.5">
-        <IconCommand size={19} />
+        <img
+          src="./commander-icon.svg"
+          alt=""
+          aria-hidden="true"
+          className="size-[19px]"
+        />
         <strong className="font-semibold tracking-tight">Commander</strong>
-        <Hint label={dark ? "Light theme" : "Dark theme"}>
-          <Button
-            id="theme-toggle"
-            aria-label="Toggle theme"
-            className="ml-auto"
-            size="icon"
-            variant="ghost"
-            onClick={toggleTheme}
-          >
-            {dark ? <IconSun /> : <IconMoon />}
-          </Button>
-        </Hint>
       </header>
       <Button
         id="new-task"
@@ -113,17 +127,22 @@ export function Sidebar({
           </Button>
         </Hint>
       </div>
-      <nav id="projects" aria-label="Projects" className="min-h-24 flex-1 overflow-y-auto">
+      <nav id="projects" aria-label="Projects" className="min-h-24 flex-1 space-y-1 overflow-y-auto">
         {app.projects.map((project) => {
           const active = project.id === app.project?.id;
           const Folder = active ? IconFolderOpen : IconFolder;
           return (
-            <div key={project.id}>
+            <div key={project.id} className="group/project relative">
               <Button
-                className="item-button w-full justify-start gap-2 px-2"
+                className="item-button min-h-5 w-full justify-start gap-1 rounded-md px-1 pr-7"
                 variant="ghost"
                 aria-expanded={active}
                 disabled={app.busy}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (!app.busy) setProjectMenu({ id: project.id, name: project.name, x: event.clientX, y: event.clientY });
+                }}
                 onClick={() => {
                   setQuery("");
                   void app.selectProject(project.id);
@@ -132,9 +151,9 @@ export function Sidebar({
                 <Folder />
                 <span className="truncate">{project.name}</span>
               </Button>
-              {active && (
-                <div id="tasks" className="ml-3.5 border-l pl-1">
-                  {app.tasks
+              {active && !app.archivedOnly && (
+                <div id="tasks" className="ml-3.5 mt-1 space-y-1 border-l border-border/70 py-0.5 pl-2">
+                {app.tasks
                     .filter((t) => t.title.toLowerCase().includes(query.trim().toLowerCase()))
                     .map((t) => {
                       const selected = app.current?.task.id === t.id;
@@ -155,13 +174,18 @@ export function Sidebar({
                           key={t.id}
                           title={t.title + " · " + t.status}
                           className={cn(
-                            "item-button w-full justify-start gap-2 px-2 font-normal",
+                            "item-button min-h-5 w-full justify-start gap-1 rounded-md px-1 font-normal",
                             selected && "bg-accent font-medium",
                           )}
                           variant="ghost"
                           aria-current={selected}
                           disabled={app.busy}
                           onClick={() => void app.selectTask(t.id)}
+                          onContextMenu={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            if (!app.busy) setThreadMenu({ id: t.id, name: t.title, x: event.clientX, y: event.clientY });
+                          }}
                         >
                           {running ? (
                             <>
@@ -183,7 +207,7 @@ export function Sidebar({
                       );
                     })}
                   {!app.tasks.length && (
-                    <p className="p-2 text-xs text-muted-foreground">No threads yet</p>
+                    <p className="p-2 text-xs text-muted-foreground">{app.archivedOnly ? "No archived threads" : "No threads yet"}</p>
                   )}
                   {matches.map((m) => (
                     <button
@@ -205,7 +229,58 @@ export function Sidebar({
           );
         })}
       </nav>
-      <Providers app={app} />
+      {projectMenu && (
+        <div role="menu" aria-label={`${projectMenu.name} project options`} className="fixed z-[100] min-w-44 rounded-md border bg-card p-1 text-ui-sm shadow-lg" style={{ left: projectMenu.x, top: projectMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
+          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-muted" onClick={() => { const selected = app.projects.find((item) => item.id === projectMenu.id); setProjectMenu(null); if (selected) onConfigureProject(selected); }}>
+            <IconSettings size={15} /> Configure project
+          </button>
+          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-muted" onClick={() => {
+            const id = projectMenu.id;
+            const next = pinnedProjects.includes(id) ? pinnedProjects.filter((item) => item !== id) : [...pinnedProjects, id];
+            setPinnedProjects(next);
+            localStorage.setItem("commander.pinnedProjects", JSON.stringify(next));
+            setProjectMenu(null);
+          }}><IconPin size={15} />{pinnedProjects.includes(projectMenu.id) ? "Unpin project" : "Pin project"}</button>
+          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-muted" onClick={() => {
+            setProjectMenu(null);
+            const selected = app.projects.find((item) => item.id === projectMenu.id);
+            if (selected) void window.commander.openFolder(selected.rootPath).catch((error) => app.notify(String(error)));
+          }}><IconFolderOpen size={15} />Open in Explorer</button>
+          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-muted" onClick={() => {
+            setProjectMenu(null);
+            if (projectMenu.id !== app.project?.id) {
+              app.notify("Select this project before archiving its chats.");
+              return;
+            }
+            void (async () => {
+              for (const task of app.tasks) await app.run({ type: "tasks.update", taskId: task.id, status: "completed" });
+            })().catch((error) => app.notify(String(error)));
+          }}><IconArchive size={15} />Archive chats</button>
+          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-muted" onClick={() => {
+            const selected = app.projects.find((item) => item.id === projectMenu.id);
+            setProjectMenu(null);
+            if (selected) setDeleteProject(selected);
+          }}><IconTrash size={15} />Delete project…</button>
+        </div>
+      )}
+      {threadMenu && <div role="menu" aria-label={`${threadMenu.name} thread options`} className="fixed z-[100] min-w-44 rounded-md border bg-card p-1 text-ui-sm shadow-lg" style={{ left: threadMenu.x, top: threadMenu.y }} onPointerDown={(event) => event.stopPropagation()}>
+        <button role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-muted" onClick={() => { const task = app.tasks.find((item) => item.id === threadMenu.id); setThreadMenu(null); if (task) void app.run({ type: "tasks.archive", taskId: task.id, archived: !task.archivedAt }).catch((error) => app.notify(String(error))); }}><IconArchive size={15} />{app.tasks.find((item) => item.id === threadMenu.id)?.archivedAt ? "Unarchive thread" : "Archive thread"}</button>
+        <button role="menuitem" className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-muted" onClick={() => { setDeleteThread(threadMenu); setThreadMenu(null); }}><IconTrash size={15} />Delete thread…</button>
+      </div>}
+      {deleteProject && <div className="fixed inset-0 z-[110] grid place-items-center bg-black/35 p-4" role="presentation">
+        <section role="alertdialog" aria-modal="true" aria-labelledby="delete-project-title" className="w-full max-w-md rounded-xl border bg-card p-5 shadow-xl">
+          <h2 id="delete-project-title" className="text-base font-semibold">Delete “{deleteProject.name}” permanently?</h2>
+          <p className="mt-2 text-sm text-muted-foreground">This removes the project from the active project list. Its chats and history are retained. Files in the project folder are not deleted.</p>
+          <footer className="mt-5 flex justify-end gap-2">
+            <Button onClick={() => setDeleteProject(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => {
+              void app.run({ type: "projects.delete", projectId: deleteProject.id }).then(() => setDeleteProject(null)).catch((error) => app.notify(String(error)));
+            }}><IconTrash size={14} />Remove project</Button>
+          </footer>
+        </section>
+      </div>}
+      {deleteThread && <div className="fixed inset-0 z-[110] grid place-items-center bg-black/35 p-4"><section role="alertdialog" aria-modal="true" className="w-full max-w-md rounded-xl border bg-card p-5 shadow-xl"><h2 className="text-base font-semibold">Delete “{deleteThread.name}”?</h2><p className="mt-2 text-sm text-muted-foreground">This removes the thread from the active list. Its history is retained in Commander storage.</p><footer className="mt-5 flex justify-end gap-2"><Button onClick={() => setDeleteThread(null)}>Cancel</Button><Button variant="destructive" onClick={() => { void app.run({ type: "tasks.delete", taskId: deleteThread.id }).then(() => setDeleteThread(null)).catch((error) => app.notify(String(error))); }}><IconTrash size={14} />Delete thread</Button></footer></section></div>}
+      <Providers app={app} dark={dark} toggleTheme={toggleTheme} />
     </aside>
   );
 }

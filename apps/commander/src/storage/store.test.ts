@@ -155,6 +155,10 @@ describe("Commander SQLite store", () => {
       totalTokens: 42,
       reportedTurns: 1,
       turnCount: 2,
+      input: { tokens: null, reportedTurns: 0 },
+      output: { tokens: null, reportedTurns: 0 },
+      cachedInput: { tokens: null, reportedTurns: 0 },
+      outputRate: null,
     });
     const upgraded = openStore(home);
     try {

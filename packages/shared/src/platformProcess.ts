@@ -15,6 +15,8 @@ export interface ProcessLaunchInput {
   readonly platform?: NodeJS.Platform;
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Preserve a launched GUI application's window on Windows. */
+  readonly showWindow?: boolean;
   /** Fail before spawn when the native executable or the working directory is missing. */
   readonly requireExecutable?: boolean;
 }
@@ -127,6 +129,7 @@ export function prepareProcess(
       platform,
       cwd: input.cwd,
       env,
+      showWindow: input.showWindow,
     });
     return {
       ...prepared,
@@ -162,7 +165,7 @@ export function prepareProcess(
       command: resolveWindowsPowerShellExecutable(env),
       args: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolvedCommand, ...args],
       shell: false,
-      windowsHide: true,
+      ...(input.showWindow ? {} : { windowsHide: true }),
       requestedCommand: command,
       resolvedCommand,
       executionBackend: "native",
@@ -173,6 +176,7 @@ export function prepareProcess(
     platform,
     cwd: input.cwd,
     env,
+    showWindow: input.showWindow,
   });
   return {
     ...prepared,

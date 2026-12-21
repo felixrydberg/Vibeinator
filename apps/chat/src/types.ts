@@ -3,6 +3,7 @@ import type {
   CommanderCommand,
   CommanderValue,
   CommanderTask,
+  CommanderTaskUsage,
   CommanderTurn,
   CommanderMessage,
   CommanderWorkflow,
@@ -18,11 +19,13 @@ export type Snapshot = {
   messages: readonly CommanderMessage[];
   workflow: CommanderWorkflow | null;
   tokens: string;
+  tokenUsage: CommanderTaskUsage | null;
 };
 export type Workspace = {
   projects: readonly CommanderProject[];
   project: CommanderProject | null;
   tasks: readonly CommanderTask[];
+  archivedOnly: boolean;
   current: Snapshot | null;
   provider: CommanderProvider;
   setProvider: (p: CommanderProvider) => void;
@@ -34,6 +37,7 @@ export type Workspace = {
   loadUsage: (provider: CommanderProvider, refresh?: boolean) => Promise<CommanderProviderUsage>;
   selectProject: (id: string) => Promise<void>;
   selectTask: (id: string) => Promise<void>;
+  openArchivedTask: (id: string) => Promise<boolean>;
   refresh: () => Promise<void>;
   run: (command: CommanderCommand) => Promise<CommanderValue>;
   stop: () => void;
@@ -63,6 +67,9 @@ declare global {
     commander: {
       dispatch(requestId: string, command: CommanderCommand): Promise<CommanderResult>;
       cancel(requestId: string): Promise<boolean>;
+      openFolder(folder: string): Promise<string>;
+      chooseFolder(defaultPath?: string): Promise<string | null>;
+      setTitleBarTheme(dark: boolean): Promise<void>;
       onEvent(listener: (event: CommanderEvent) => void): () => void;
     };
   }

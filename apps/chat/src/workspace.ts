@@ -9,7 +9,7 @@ import type {
   CommanderTask,
   CommanderValue,
 } from "../../../packages/contracts/src/commander.ts";
-import { chatTokenText } from "../../../packages/shared/src/usageDisplay.ts";
+import { chatTokenSummary } from "../../../packages/shared/src/usageDisplay.ts";
 import { dispatch, providerIds, type Snapshot, type Workspace } from "./types.ts";
 
 function saved(key: string) {
@@ -33,7 +33,8 @@ async function snapshot(id: string): Promise<Snapshot> {
     messages,
     turns: ("turns" in result ? result.turns : null) ?? [],
     workflow: ("workflow" in result ? result.workflow : null) ?? null,
-    tokens: "tokenUsage" in result && result.tokenUsage ? chatTokenText(result.tokenUsage) : "",
+    tokens: "tokenUsage" in result && result.tokenUsage ? chatTokenSummary(result.tokenUsage) : "",
+    tokenUsage: "tokenUsage" in result ? (result.tokenUsage ?? null) : null,
   };
 }
 
@@ -41,6 +42,8 @@ type Selection = Pick<Workspace, "project" | "projects" | "tasks" | "current">;
 const empty: Selection = { projects: [], project: null, tasks: [], current: null };
 export function useWorkspace() {
   const [selection, setSelection] = useState(empty);
+  const [archivedOnly, setArchivedOnlyState] = useState(false);
+  const archivedOnlyRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, notify] = useState("");
   const version = useRef(0);
@@ -174,43 +177,77 @@ export function useWorkspace() {
     const timer = setTimeout(refreshUsage, next - now + 100);
     return () => clearTimeout(timer);
   }, [usage]);
-  const load = useCallback(async (projectId: string, taskId: string) => {
-    const ticket = ++version.current;
-    setLoading(true);
-    try {
-      const value = await dispatch({ type: "projects.list" });
-      if (!("projects" in value)) throw Error("Could not load projects");
-      const projects = value.projects;
-      const project = projects.find((p) => p.id === projectId) ?? projects[0] ?? null;
-      let tasks: readonly CommanderTask[] = [];
-      if (project) {
-        const result = await dispatch({ type: "tasks.list", projectId: project.id });
-        if (!("tasks" in result)) throw Error("Could not load threads");
-        tasks = result.tasks;
+  const load = useCallback(
+    async (projectId: string, taskId: string, archiveView = archivedOnlyRef.current) => {
+      const ticket = ++version.current;
+      setLoading(true);
+      try {
+        const value = await dispatch({ type: "projects.list" });
+        if (!("projects" in value)) throw Error("Could not load projects");
+        const projects = value.projects;
+        const project = projects.find((p) => p.id === projectId) ?? projects[0] ?? null;
+        let tasks: readonly CommanderTask[] = [];
+        if (archiveView) {
+          const lists = await Promise.all(
+            projects.map((item) =>
+              dispatch({ type: "tasks.list", projectId: item.id, archived: true }),
+            ),
+          );
+          tasks = lists.flatMap((result) => ("tasks" in result ? result.tasks : []));
+        } else if (project) {
+          const result = await dispatch({
+            type: "tasks.list",
+            projectId: project.id,
+            archived: archiveView,
+          });
+          if (!("tasks" in result)) throw Error("Could not load threads");
+          tasks = result.tasks;
+        }
+        const current = tasks.some((t) => t.id === taskId) ? await snapshot(taskId) : null;
+        if (ticket !== version.current) return;
+        setSelection({ projects, project, tasks, current });
+        localStorage.setItem("commander.projectId", project?.id ?? "");
+        localStorage.setItem("commander.taskId", current?.task.id ?? "");
+        return current;
+      } catch (e) {
+        if (ticket === version.current) notify(String(e));
+      } finally {
+        if (ticket === version.current) setLoading(false);
       }
-      const current = tasks.some((t) => t.id === taskId) ? await snapshot(taskId) : null;
-      if (ticket !== version.current) return;
-      setSelection({ projects, project, tasks, current });
-      localStorage.setItem("commander.projectId", project?.id ?? "");
-      localStorage.setItem("commander.taskId", current?.task.id ?? "");
-      return current;
-    } catch (e) {
-      if (ticket === version.current) notify(String(e));
-    } finally {
-      if (ticket === version.current) setLoading(false);
-    }
-  }, []);
+    },
+    [],
+  );
   useEffect(() => {
     void load(saved("projectId"), saved("taskId"));
     void refreshProviders().catch((e) => notify(String(e)));
     return window.commander.onEvent((event) => {
-      if (event.requestId !== request.current || event.type === "turn.text.delta") return;
+      if (
+        event.requestId !== request.current ||
+        event.type === "turn.text.delta" ||
+        event.type === "turn.text.part"
+      )
+        return;
       if (event.type === "turn.finished") refreshUsage();
       setEvents((old) => [...old.slice(-99), event]);
     });
   }, [load, refreshProviders]);
   const refresh = async () => {
     await load(selection.project?.id ?? "", selection.current?.task.id ?? "");
+  };
+  const openArchivedTask = async (id: string) => {
+    if (request.current) return false;
+    const previous = selection;
+    notify("");
+    archivedOnlyRef.current = true;
+    setArchivedOnlyState(true);
+    const current = await load(selection.project?.id ?? "", id, true);
+    if (current) return true;
+    archivedOnlyRef.current = false;
+    setArchivedOnlyState(false);
+    setSelection(previous);
+    localStorage.setItem("commander.projectId", previous.project?.id ?? "");
+    localStorage.setItem("commander.taskId", previous.current?.task.id ?? "");
+    return false;
   };
   async function run(command: CommanderCommand): Promise<CommanderValue> {
     if (request.current) throw Error("Wait for the current operation to finish.");
@@ -233,7 +270,16 @@ export function useWorkspace() {
         }
         await refreshProviders();
       } else if ("task" in value) {
-        const thread = await load(value.task.projectId, value.task.id);
+        const archiveCommand = command.type === "tasks.archive";
+        if (archiveCommand) {
+          archivedOnlyRef.current = false;
+          setArchivedOnlyState(false);
+        }
+        const thread = await load(
+          value.task.projectId,
+          value.task.id,
+          archiveCommand ? false : undefined,
+        );
         if (command.type === "workflows.implement" || command.type === "workflows.verify") {
           const last = thread?.turns.at(-1);
           if (last && last.provider !== "unknown") {
@@ -241,7 +287,8 @@ export function useWorkspace() {
             setModel(last.model ?? "");
           }
         }
-      } else if (command.type === "projects.update") await refresh();
+      } else if (command.type === "projects.update" || command.type === "projects.delete")
+        await refresh();
       else if ("project" in value) await load(value.project.id, "");
       else await refresh();
       return value;
@@ -268,6 +315,7 @@ export function useWorkspace() {
   }
   const app: Workspace = {
     ...selection,
+    archivedOnly,
     active,
     busy: !!active,
     events,
@@ -287,15 +335,19 @@ export function useWorkspace() {
     selectProject: async (id) => {
       if (!request.current) {
         notify("");
-        await load(id, "");
+        archivedOnlyRef.current = false;
+        setArchivedOnlyState(false);
+        await load(id, "", false);
       }
     },
     selectTask: async (id) => {
       if (!request.current) {
         notify("");
-        await load(selection.project?.id ?? "", id);
+        const task = selection.tasks.find((item) => item.id === id);
+        await load(task?.projectId ?? selection.project?.id ?? "", id, archivedOnlyRef.current);
       }
     },
+    openArchivedTask,
   };
   return { app, requestId, loading };
 }

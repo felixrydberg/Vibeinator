@@ -1,11 +1,19 @@
 import { compactQuota, modelWindows, quotaLabel, ringColor } from "./quotaDisplay.ts";
 import { ActivityMark } from "./ActivityMark.tsx";
 import { useEffect, useState } from "react";
-import { IconRefresh, IconSettings } from "@tabler/icons-react";
-import { providerIds, providerNames, type Workspace } from "./types.ts";
+import {
+  IconArchive,
+  IconRefresh,
+  IconSettings,
+  IconSun,
+  IconMoon,
+  IconAdjustments,
+} from "@tabler/icons-react";
+import { dispatch, providerIds, providerNames, type Workspace } from "./types.ts";
 import type {
   CommanderProvider,
   CommanderProviderUsage,
+  CommanderTask,
 } from "../../../packages/contracts/src/commander.ts";
 import {
   quotaCountdown,
@@ -13,7 +21,7 @@ import {
   remainingQuota,
   sidebarQuota,
 } from "../../../packages/shared/src/usageDisplay.ts";
-import { Button, Hint, Input, Modal, Select } from "./components/ui/controls.tsx";
+import { Button, Hint, Input, Modal, Select, cn } from "./components/ui/controls.tsx";
 
 export function Countdown({ reset }: { reset: string }) {
   const [now, setNow] = useState(Date.now);
@@ -185,9 +193,102 @@ function Usage({
     </Modal>
   );
 }
-export function Providers({ app }: { app: Workspace }) {
+function ArchivedThreads({
+  app,
+  openTask,
+  unarchiveTask,
+}: {
+  app: Workspace;
+  openTask: (taskId: string) => void;
+  unarchiveTask: (taskId: string) => void;
+}) {
+  const [tasks, setTasks] = useState<readonly CommanderTask[]>([]);
+  const [pending, setPending] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let current = true;
+    setPending(true);
+    setError("");
+    void Promise.all(
+      app.projects.map((project) =>
+        dispatch({ type: "tasks.list", projectId: project.id, archived: true }),
+      ),
+    )
+      .then((results) => {
+        const archived = results
+          .flatMap((result) => {
+            if (!("tasks" in result)) throw new Error("Could not load archived threads.");
+            return result.tasks;
+          })
+          .toSorted((left, right) =>
+            (right.archivedAt ?? "").localeCompare(left.archivedAt ?? ""),
+          );
+        if (current) setTasks(archived);
+      })
+      .catch((cause) => {
+        if (current) setError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (current) setPending(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [app.projects]);
+
+  return (
+    <section
+      id="archived-settings-view"
+      aria-label="Archived threads"
+      className="flex min-h-[320px] min-w-0 flex-col gap-4"
+    >
+      <header>
+        <h2 className="font-semibold">Archived threads</h2>
+        <p className="text-xs text-muted-foreground">Chats archived across your projects.</p>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto">
+        {pending ? (
+          <div className="grid min-h-24 place-items-center">
+            <ActivityMark />
+          </div>
+        ) : error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        ) : tasks.length ? (
+          <ul className="grid gap-2">
+            {tasks.map((task) => (
+              <li key={task.id} className="flex items-center gap-3 rounded-lg border p-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium">{task.title}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {app.projects.find((project) => project.id === task.projectId)?.name ?? "Project"}
+                  </p>
+                </div>
+                <Button variant="ghost" disabled={app.busy} onClick={() => openTask(task.id)}>
+                  Open
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={app.busy}
+                  onClick={() => unarchiveTask(task.id)}
+                >
+                  Unarchive
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">No archived threads.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+export function Providers({ app, dark, toggleTheme }: { app: Workspace; dark: boolean; toggleTheme: () => void }) {
   const [view, setView] = useState<CommanderProvider | null>(null);
   const [config, setConfig] = useState(false);
+  const [section, setSection] = useState<"general" | "providers" | "archived">("providers");
   const status = app.providers.get(app.provider);
   const label = !status
     ? "Checking installation…"
@@ -200,21 +301,22 @@ export function Providers({ app }: { app: Workspace }) {
           : "Installed · authentication " + status.authentication;
   return (
     <section className="grid gap-1.5 border-t px-1 pt-2">
-      <div className="flex items-center justify-between pl-1 text-xs font-medium text-muted-foreground">
-        Providers
-        <Hint label="Configure providers">
-          <Button
-            size="icon"
-            variant="ghost"
-            id="configure-provider"
-            aria-label="Configure providers"
-            disabled={app.busy}
-            onClick={() => setConfig(true)}
-          >
-            <IconSettings />
-          </Button>
-        </Hint>
-      </div>
+      <Hint label="Settings">
+        <Button
+          id="configure-provider"
+          aria-label="Settings"
+          className="w-full justify-start gap-2 px-1 text-xs font-medium"
+          disabled={app.busy}
+          onClick={() => {
+            setSection("providers");
+            setConfig(true);
+          }}
+          variant="ghost"
+        >
+          <IconSettings className="size-4" />
+          Settings
+        </Button>
+      </Hint>
       <div id="usage-overview">
         {providerIds.map((id) => {
           const usage = app.usage.get(id);
@@ -271,10 +373,103 @@ export function Providers({ app }: { app: Workspace }) {
       {view && <Usage app={app} provider={view} close={() => setView(null)} />}
       <Modal
         id="provider-dialog"
-        title={"Configure " + providerNames[app.provider]}
+        title="Settings"
         open={config}
         onClose={() => setConfig(false)}
+        className="w-[720px] p-0"
+        headerClassName="mb-0 min-h-11 border-b px-5 py-2.5"
       >
+        <div className="grid min-h-[360px] grid-cols-[180px_minmax(0,1fr)]">
+          <nav aria-label="Settings sections" className="border-r bg-muted/30 p-3">
+            <p className="mb-2 px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Settings
+            </p>
+            <Button
+              id="config-general"
+              variant="ghost"
+              className={cn(
+                "mb-1 w-full justify-start gap-2",
+                section === "general" && "bg-accent text-foreground",
+              )}
+              onClick={() => setSection("general")}
+            >
+              <IconAdjustments className="size-4" /> General
+            </Button>
+            <Button
+              id="config-providers"
+              variant="ghost"
+              className={cn(
+                "w-full justify-start gap-2",
+                section === "providers" && "bg-accent text-foreground",
+              )}
+              onClick={() => setSection("providers")}
+            >
+              <IconSettings className="size-4" /> Providers
+            </Button>
+            <Button
+              id="config-archived"
+              variant="ghost"
+              className={cn(
+                "w-full justify-start gap-2",
+                section === "archived" && "bg-accent text-foreground",
+              )}
+              onClick={() => setSection("archived")}
+            >
+              <IconArchive className="size-4" /> Archived threads
+            </Button>
+          </nav>
+          <div className="min-w-0 p-5">
+            {section === "general" ? (
+              <div className="grid gap-4">
+                <div>
+                  <h2 className="font-semibold">General</h2>
+                  <p className="text-xs text-muted-foreground">
+                    Customize Commander’s appearance.
+                  </p>
+                </div>
+                <div className="flex items-center justify-between rounded-lg border p-3">
+                  <div>
+                    <p className="text-sm font-medium">Appearance</p>
+                    <p className="text-xs text-muted-foreground">
+                      Choose Commander’s color theme.
+                    </p>
+                  </div>
+                  <Button
+                    id="theme-toggle"
+                    variant="outline"
+                    onClick={toggleTheme}
+                    aria-label={dark ? "Switch to light theme" : "Switch to dark theme"}
+                  >
+                    {dark ? (
+                      <IconSun className="mr-2 size-4" />
+                    ) : (
+                      <IconMoon className="mr-2 size-4" />
+                    )}
+                    {dark ? "Light" : "Dark"}
+                  </Button>
+                </div>
+              </div>
+            ) : section === "archived" ? (
+              <ArchivedThreads
+                app={app}
+                openTask={(taskId) => {
+                  void app
+                    .openArchivedTask(taskId)
+                    .then((opened) => {
+                      if (opened) setConfig(false);
+                    })
+                    .catch((error) => app.notify(String(error)));
+                }}
+                unarchiveTask={(taskId) => {
+                  void (async () => {
+                    await app.run({ type: "tasks.archive", taskId, archived: false });
+                    setConfig(false);
+                  })().catch((error) => app.notify(String(error)));
+                }}
+              />
+            ) : (
+              <>
+        <div className="mb-3"><h2 className="font-semibold">Providers</h2><p className="text-xs text-muted-foreground">Configure the active provider and its CLI.</p></div>
         <div className="mb-3 flex items-center gap-2">
           <Hint label="Check installation">
             <Button
@@ -354,6 +549,10 @@ export function Providers({ app }: { app: Workspace }) {
             Save and check
           </Button>
         </form>
+              </>
+            )}
+          </div>
+        </div>
       </Modal>
     </section>
   );

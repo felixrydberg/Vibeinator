@@ -85,6 +85,14 @@
     isolation: isolate;
   }
 }
+.window-controls-safe-area-start {
+  padding-inline-start: calc(1rem + env(titlebar-area-x, 0px));
+}
+.window-controls-safe-area-end {
+  padding-inline-end: calc(
+    1rem + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)
+  );
+}
 @media (prefers-reduced-motion: reduce) {
   * {
     transition-duration: 0s !important;

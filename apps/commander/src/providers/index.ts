@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { statSync } from "node:fs";
 import { mkdtemp, rmdir } from "node:fs/promises";
@@ -5,14 +6,17 @@ import { tmpdir } from "node:os";
 import { detectPstackForProvider } from "../pstack.ts";
 import { codexUsageExchange, parseQuota } from "./usage.ts";
 import { SubagentTracker } from "./subagents.ts";
+import modelCatalog from "./model-catalog.json" with { type: "json" };
 import { StringDecoder } from "node:string_decoder";
 import { resolve as resolvePath } from "node:path";
 import {
   type ProviderAuthenticationStatus,
   type ProviderEvent,
   type ProviderId,
+  type ProviderModelAlias,
   type ProviderPermissionProfile,
   type ProviderProbe,
+  type ProviderReasoningEffort,
   type ProviderRunEvidence,
   type ProviderRunResult,
   type ProviderUsage,
@@ -34,11 +38,32 @@ import {
   didProcessFailToSpawn,
   spawnProcess,
 } from "../../../../packages/shared/src/processRuntime.ts";
+import { providerModelLabel } from "../../../../packages/shared/src/providerModelDisplay.ts";
 
 const DEFAULT_EXECUTABLE: Record<ProviderId, string> = {
   codex: "codex",
   claude: "claude",
   antigravity: "agy",
+};
+const REASONING_EFFORTS: Record<ProviderId, ReadonlyArray<ProviderReasoningEffort>> = {
+  codex: ["low", "medium", "high", "xhigh"],
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  antigravity: [],
+};
+const antigravityCatalog = modelCatalog.providers.antigravity;
+const antigravityEffortSuffixes = Object.entries(antigravityCatalog.effortSuffixes) as [
+  ProviderReasoningEffort,
+  string,
+][];
+const MODEL_ALIASES: Record<ProviderId, ReadonlyArray<ProviderModelAlias>> = {
+  codex: [],
+  claude: [
+    { id: "opus", label: "Opus" },
+    { id: "sonnet", label: "Sonnet" },
+    { id: "fable", label: "Fable" },
+    { id: "haiku", label: "Haiku" },
+  ],
+  antigravity: [],
 };
 
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
@@ -55,6 +80,7 @@ export interface RunProviderInput {
   readonly executable?: string;
   readonly cwd: string;
   readonly model?: string;
+  readonly reasoningEffort?: ProviderReasoningEffort;
   readonly sessionId?: string;
   readonly permissionProfile?: ProviderPermissionProfile;
   /** Force the provider into its read-only planning/review mode. */
@@ -83,6 +109,8 @@ interface RunInvocation {
 interface TextAccumulator {
   readonly subagents: SubagentTracker;
   readonly byItemId: Map<string, string>;
+  readonly startedTextParts: Set<string>;
+  readonly completedTextParts: Set<string>;
   readonly streamedMessageIds: Set<string>;
   readonly emittedAssistantMessageIds: Set<string>;
   activeClaudeMessageId: string;
@@ -354,7 +382,7 @@ function parseModelNames(output: string): string[] {
     if (
       first &&
       MODEL_PATTERN.test(first) &&
-      !/^(?:model|models|name|available)$/iu.test(first) &&
+      !/^(?:model|models|name|available|default)$/iu.test(first) &&
       !models.includes(first)
     )
       models.push(first);
@@ -385,6 +413,53 @@ function parseCodexBundledModels(output: string): string[] {
   } catch {
     return [];
   }
+}
+
+function antigravityModelAliases(models: ReadonlyArray<string>): ProviderModelAlias[] {
+  type ModelGroup = {
+    id: string;
+    label: string;
+    effortModels: Partial<Record<ProviderReasoningEffort, string>>;
+    hasDefaultModel: boolean;
+  };
+  const groups = new Map<string, ModelGroup>();
+  for (const model of models) {
+    const effortSuffix = antigravityEffortSuffixes.find(([, suffix]) => model.endsWith(suffix));
+    if (effortSuffix) {
+      const [effort, suffix] = effortSuffix;
+      const id = model.slice(0, -suffix.length);
+      if (!id) continue;
+      const group = groups.get(id) ?? {
+        id,
+        label: providerModelLabel(id),
+        effortModels: {},
+        hasDefaultModel: false,
+      };
+      group.effortModels[effort] = model;
+      groups.set(id, group);
+      continue;
+    }
+    const group = groups.get(model) ?? {
+      id: model,
+      label: providerModelLabel(model),
+      effortModels: {},
+      hasDefaultModel: true,
+    };
+    group.hasDefaultModel = true;
+    groups.set(model, group);
+  }
+  return [...groups.values()].map((group) => {
+    const defaultEffort = group.hasDefaultModel
+      ? undefined
+      : (Object.keys(group.effortModels)[0] as ProviderReasoningEffort | undefined);
+    const alias: ProviderModelAlias = {
+      id: group.id,
+      label: group.label,
+      effortModels: group.effortModels,
+    };
+    if (defaultEffort) Object.assign(alias, { defaultEffort });
+    return alias;
+  });
 }
 
 function probeArguments(provider: ProviderId): {
@@ -455,19 +530,34 @@ export async function probeProvider(
       )
     : "unknown";
   const usage = installed && supportsUsage(provider, version);
+  const models = await discoveredModels(provider, resolvedCommand ?? command, installed);
+  const modelAliases =
+    provider === "antigravity"
+      ? antigravityModelAliases(models)
+      : provider === "codex"
+        ? models.map(
+            (model): ProviderModelAlias => ({ id: model, label: providerModelLabel(model) }),
+          )
+        : MODEL_ALIASES[provider];
+  const reasoningEfforts =
+    provider === "antigravity"
+      ? [...new Set(modelAliases.flatMap((alias) => Object.keys(alias.effortModels ?? {})))]
+      : REASONING_EFFORTS[provider];
   return {
     provider,
     executable: resolvedCommand ?? command,
     installed,
     ...(version ? { version } : {}),
     authentication,
-    models: await discoveredModels(provider, resolvedCommand ?? command, installed),
+    models,
     capabilities: {
       start: true,
       resume: true,
       stop: true,
       usage,
       fullAccess: false,
+      ...(modelAliases.length ? { modelAliases } : {}),
+      reasoningEfforts: reasoningEfforts as ReadonlyArray<ProviderReasoningEffort>,
     },
     pstack: detectPstackForProvider(provider),
   };
@@ -667,6 +757,23 @@ function deltaForItem(
   return current;
 }
 
+function startTextPart(state: TextAccumulator, partId: string): ProviderEvent[] {
+  if (state.startedTextParts.has(partId)) return [];
+  state.startedTextParts.add(partId);
+  return [{ type: "text_part", partId, state: "started" }];
+}
+
+function completeTextPart(state: TextAccumulator, partId: string): ProviderEvent[] {
+  if (!state.startedTextParts.has(partId) || state.completedTextParts.has(partId)) return [];
+  state.completedTextParts.add(partId);
+  return [{ type: "text_part", partId, state: "completed" }];
+}
+
+function safeTextPartId(provider: "codex" | "claude", providerItemId: string): string {
+  const digest = createHash("sha256").update(providerItemId).digest("hex").slice(0, 20);
+  return `${provider}:${digest}`;
+}
+
 function parseCodexFrame(value: Record<string, unknown>, state: TextAccumulator): ParsedFrame {
   const type = value.type;
   if (type === "thread.started") {
@@ -697,13 +804,23 @@ function parseCodexFrame(value: Record<string, unknown>, state: TextAccumulator)
     if (!item) return { events: [] };
     if (item.type === "agent_message") {
       const text = deltaForItem(state, item);
+      const sourceItemId = typeof item.id === "string" && item.id.length > 0 ? item.id : undefined;
+      const partId = sourceItemId ? safeTextPartId("codex", sourceItemId) : undefined;
+      const events: ProviderEvent[] = [];
+      if (partId && (type === "item.started" || text)) {
+        events.push(...startTextPart(state, partId));
+      }
+      if (text) {
+        events.push(
+          { type: "status", status: "running" },
+          { type: "text_delta", text, ...(partId ? { partId } : {}) },
+        );
+      }
+      if (type === "item.completed" && partId) {
+        events.push(...completeTextPart(state, partId));
+      }
       return {
-        events: text
-          ? [
-              { type: "status", status: "running" },
-              { type: "text_delta", text },
-            ]
-          : [],
+        events,
       };
     }
     const itemType = typeof item.type === "string" ? item.type : "";
@@ -745,6 +862,11 @@ function parseClaudeFrame(value: Record<string, unknown>, state: TextAccumulator
       state.activeClaudeMessageId = messageId;
       return { events: [] };
     }
+    if (event.type === "message_stop") {
+      return {
+        events: completeTextPart(state, safeTextPartId("claude", state.activeClaudeMessageId)),
+      };
+    }
     if (
       event.type === "content_block_delta" &&
       typeof event.delta === "object" &&
@@ -754,14 +876,16 @@ function parseClaudeFrame(value: Record<string, unknown>, state: TextAccumulator
       if (delta.type === "text_delta" && typeof delta.text === "string") {
         state.streamedMessageIds.add(state.activeClaudeMessageId);
       }
+      const partId = safeTextPartId("claude", state.activeClaudeMessageId);
+      const textEvents =
+        delta.type === "text_delta" && typeof delta.text === "string"
+          ? [
+              ...startTextPart(state, partId),
+              { type: "text_delta" as const, text: delta.text, partId },
+            ]
+          : [];
       return {
-        events:
-          delta.type === "text_delta" && typeof delta.text === "string"
-            ? [
-                { type: "status", status: "running" },
-                { type: "text_delta", text: delta.text },
-              ]
-            : [],
+        events: textEvents.length ? [{ type: "status", status: "running" }, ...textEvents] : [],
       };
     }
     if (
@@ -807,27 +931,39 @@ function parseClaudeFrame(value: Record<string, unknown>, state: TextAccumulator
       typeof message.id === "string" && message.id.length > 0
         ? message.id
         : state.activeClaudeMessageId;
+    const partId = safeTextPartId("claude", messageId);
     if (state.streamedMessageIds.has(messageId) || state.emittedAssistantMessageIds.has(messageId))
-      return { events: [] };
+      return { events: completeTextPart(state, partId) };
     state.emittedAssistantMessageIds.add(messageId);
     const blocks = Array.isArray(message.content) ? message.content : [];
-    const events = blocks.flatMap<ProviderEvent>((block: unknown) => {
-      if (typeof block !== "object" || block === null) return [];
-      const record = block as Record<string, unknown>;
-      if (record.type === "text" && typeof record.text === "string") {
-        return [
-          { type: "status", status: "running" },
-          { type: "text_delta", text: record.text },
-        ];
-      }
-      if (record.type === "tool_use") {
-        return [
-          { type: "status", status: "running" },
-          { type: "tool", kind: toolKind(record.name), state: "started" },
-        ];
-      }
-      return [];
-    });
+    const hasText = blocks.some(
+      (block: unknown) =>
+        typeof block === "object" &&
+        block !== null &&
+        (block as Record<string, unknown>).type === "text" &&
+        typeof (block as Record<string, unknown>).text === "string",
+    );
+    const events: ProviderEvent[] = hasText ? startTextPart(state, partId) : [];
+    events.push(
+      ...blocks.flatMap<ProviderEvent>((block: unknown) => {
+        if (typeof block !== "object" || block === null) return [];
+        const record = block as Record<string, unknown>;
+        if (record.type === "text" && typeof record.text === "string") {
+          return [
+            { type: "status", status: "running" },
+            { type: "text_delta", text: record.text, partId },
+          ];
+        }
+        if (record.type === "tool_use") {
+          return [
+            { type: "status", status: "running" },
+            { type: "tool", kind: toolKind(record.name), state: "started" },
+          ];
+        }
+        return [];
+      }),
+    );
+    if (hasText) events.push(...completeTextPart(state, partId));
     return { events };
   }
   if (value.type === "rate_limit_event") {
@@ -973,11 +1109,13 @@ function parseProviderFrame(
 
 function buildInvocation(input: RunProviderInput): RunInvocation {
   const modelArgs = input.model ? ["--model", input.model] : [];
+  const effort = input.reasoningEffort;
   const profile: ProviderPermissionProfile =
     input.workflowReadOnly === true ? "read-only" : (input.permissionProfile ?? "read-only");
   if (input.provider === "codex") {
     const sandboxMode = profile === "workspace-write" ? "workspace-write" : "read-only";
-    const common = ["exec", "--sandbox", sandboxMode, ...modelArgs];
+    const effortArgs = effort ? ["--config", `model_reasoning_effort="${effort}"`] : [];
+    const common = ["exec", "--sandbox", sandboxMode, ...modelArgs, ...effortArgs];
     return input.sessionId
       ? {
           args: [...common, "resume", "--json", "--skip-git-repo-check", input.sessionId, "-"],
@@ -1002,6 +1140,7 @@ function buildInvocation(input: RunProviderInput): RunInvocation {
         "--permission-mode",
         permissionMode,
         ...modelArgs,
+        ...(effort ? ["--effort", effort] : []),
         ...(input.sessionId ? ["--resume", input.sessionId] : []),
       ],
       stdin: `${JSON.stringify({
@@ -1175,6 +1314,19 @@ export async function runProvider(input: RunProviderInput): Promise<ProviderRunR
   if (input.model !== undefined && !validateProviderModel(input.provider, input.model)) {
     throw new TypeError("Unsupported provider model.");
   }
+  if (
+    input.reasoningEffort !== undefined &&
+    !REASONING_EFFORTS[input.provider].includes(input.reasoningEffort) &&
+    !(
+      input.provider === "antigravity" &&
+      input.model &&
+      antigravityModelAliases([input.model]).some(
+        (alias) => alias.effortModels?.[input.reasoningEffort!] === input.model,
+      )
+    )
+  ) {
+    throw new TypeError("Unsupported provider reasoning effort.");
+  }
   if (input.sessionId !== undefined && !validSessionId(input.provider, input.sessionId)) {
     throw new TypeError("Invalid provider session reference.");
   }
@@ -1313,12 +1465,20 @@ export async function runProvider(input: RunProviderInput): Promise<ProviderRunR
   });
 
   const credentialRedactor = createProviderCredentialStreamRedactor();
+  let latestTextPartId: string | undefined;
   const emit = async (event: ProviderEvent): Promise<void> => {
     const safeEvent = parseProviderEvent(event);
     if (!safeEvent) return;
     if (safeEvent.type === "text_delta") {
+      latestTextPartId = safeEvent.partId;
       const text = credentialRedactor.write(safeEvent.text);
-      if (text) await input.onEvent({ type: "text_delta", text });
+      if (text) {
+        await input.onEvent({
+          type: "text_delta",
+          text,
+          ...(safeEvent.partId ? { partId: safeEvent.partId } : {}),
+        });
+      }
       return;
     }
     await input.onEvent(safeEvent);
@@ -1328,6 +1488,8 @@ export async function runProvider(input: RunProviderInput): Promise<ProviderRunR
     const accumulator: TextAccumulator = {
       subagents: new SubagentTracker(),
       byItemId: new Map(),
+      startedTextParts: new Set(),
+      completedTextParts: new Set(),
       streamedMessageIds: new Set(),
       emittedAssistantMessageIds: new Set(),
       activeClaudeMessageId: "claude-message-0",
@@ -1469,7 +1631,11 @@ export async function runProvider(input: RunProviderInput): Promise<ProviderRunR
   const remainingText = credentialRedactor.flush();
   if (remainingText) {
     try {
-      await input.onEvent({ type: "text_delta", text: remainingText });
+      await input.onEvent({
+        type: "text_delta",
+        text: remainingText,
+        ...(latestTextPartId ? { partId: latestTextPartId } : {}),
+      });
     } catch {
       callbackFailed = true;
     }

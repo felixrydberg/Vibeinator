@@ -1,5 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain, utilityProcess, type UtilityProcess } from "electron";
-import { join } from "node:path";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  shell,
+  utilityProcess,
+  type UtilityProcess,
+} from "electron";
+import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   parseDesktopDispatchRequest,
@@ -204,6 +213,40 @@ ipcMain.handle("commander:cancel", async (event, rawRequestId): Promise<boolean>
   });
 });
 
+ipcMain.handle("commander:openFolder", async (event, folder: unknown): Promise<string> => {
+  assertTrustedSender(event);
+  if (typeof folder !== "string" || !isAbsolute(folder))
+    throw new Error("Folder path must be absolute.");
+  return await shell.openPath(folder);
+});
+
+ipcMain.handle(
+  "commander:chooseFolder",
+  async (event, rawDefaultPath: unknown): Promise<string | null> => {
+    assertTrustedSender(event);
+    const defaultPath =
+      typeof rawDefaultPath === "string" && isAbsolute(rawDefaultPath) ? rawDefaultPath : undefined;
+    const result = await dialog.showOpenDialog(windowRef!, {
+      title: "Choose project folder",
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  },
+);
+
+ipcMain.handle("commander:setTitleBarTheme", (event, dark: unknown): void => {
+  assertTrustedSender(event);
+  if (typeof dark !== "boolean") throw new Error("Title bar theme must be a boolean.");
+  const win = windowRef;
+  if (!win || win.isDestroyed()) return;
+  win.setTitleBarOverlay({
+    color: dark ? "#0e0e0e" : "#fcfcfc",
+    symbolColor: dark ? "#f2f2f2" : "#262626",
+    height: 39,
+  });
+});
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1440,
@@ -211,6 +254,14 @@ function createWindow(): void {
     minWidth: 1000,
     minHeight: 680,
     backgroundColor: "#101114",
+    icon: join(appDirectory, "commander-icon.png"),
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: "#fcfcfc",
+      symbolColor: "#262626",
+      height: 39,
+    },
+    autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload: join(appDirectory, "preload.cjs"),
@@ -229,14 +280,28 @@ function createWindow(): void {
     if (url !== rendererUrl) event.preventDefault();
   });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  win.webContents.on("console-message", (details) => {
+    if (details.level === "error") openRendererDiagnostics(win);
+  });
+  win.webContents.once("did-finish-load", () => {
+    if (!app.isPackaged) openRendererDiagnostics(win);
+  });
   win.webContents.on("render-process-gone", (_event, details) => {
-    console.error(`Commander renderer stopped (${details.reason}).`);
+    if (details.reason === "clean-exit") return;
+    console.error(`Commander renderer stopped (${details.reason}, exit code ${details.exitCode}).`);
+    openRendererDiagnostics(win);
   });
   win.once("ready-to-show", () => win.show());
   win.on("closed", () => {
     if (windowRef === win) windowRef = null;
   });
   void win.loadFile(rendererFile);
+}
+
+function openRendererDiagnostics(win: BrowserWindow): void {
+  if (win.isDestroyed() || win.webContents.isDestroyed() || win.webContents.isDevToolsOpened())
+    return;
+  win.webContents.openDevTools({ mode: "detach", title: "Commander renderer diagnostics" });
 }
 
 async function shutdownWorker(): Promise<void> {
@@ -252,6 +317,7 @@ async function shutdownWorker(): Promise<void> {
 }
 
 app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

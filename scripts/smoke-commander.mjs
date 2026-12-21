@@ -4,12 +4,76 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { _electron as electron } from "playwright";
 import { resolveProviderExecutable } from "../packages/shared/src/executable.ts";
 import { runGit } from "../apps/commander/src/worktree.ts";
 
 const require = createRequire(import.meta.url);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const screens = [
+  "welcome",
+  "new-project",
+  "project-home",
+  "quota-tooltip",
+  "provider-settings",
+  "provider-usage",
+  "new-thread",
+  "empty-thread",
+  "file-diff",
+  "thread-details",
+  "subagent-chat",
+  "transcript",
+  "generating",
+  "feature-setup",
+  "plan-comparison",
+  "implementation-review",
+  "general-settings",
+  "bug-setup",
+  "bug-plan-comparison",
+  "recovery",
+  "recovery-dialog",
+];
+const { values } = parseArgs({
+  options: {
+    screenshots: { type: "boolean" },
+    screen: { type: "string", multiple: true },
+    output: { type: "string" },
+    list: { type: "boolean" },
+  },
+});
+for (const name of values.screen ?? []) {
+  if (!screens.includes(name))
+    throw new Error(`Unknown screen "${name}". Use --list to see the available names.`);
+}
+if (values.list) {
+  console.log(screens.join("\n"));
+  process.exit(0);
+}
+const pendingScreens = new Set(
+  values.screen ?? (values.screenshots || values.output !== undefined ? screens : []),
+);
+let screenshotDirectory;
+
+async function capture(page, name) {
+  if (!pendingScreens.has(name)) return;
+  if (!screenshotDirectory) {
+    const output =
+      values.output === undefined ? join(root, ".smoke", "screenshots") : resolve(values.output);
+    await mkdir(output, { recursive: true });
+    screenshotDirectory = await mkdtemp(join(output, "run-"));
+    console.log(`Saving Commander screenshots to ${screenshotDirectory}`);
+  }
+  await page.screenshot({
+    path: join(screenshotDirectory, `${name}.png`),
+    animations: "disabled",
+    scale: "css",
+    timeout: 10_000,
+  });
+  pendingScreens.delete(name);
+  console.log(`Captured ${name}.png`);
+}
+
 const mainPath = resolve(root, "apps/shell/dist/main.cjs");
 await access(mainPath);
 
@@ -299,9 +363,12 @@ try {
     undefined,
     { polling: 250 },
   );
+  await page.locator("#welcome-new-project").getByText("Create a project").waitFor();
+  await capture(page, "welcome");
   await page.locator("#welcome-new-project").click();
   await page.locator("#project-dialog").waitFor({ state: "visible" });
   await page.locator("#project-name-input").fill("Commander smoke project");
+  await capture(page, "new-project");
   await page.locator("#project-root-input").fill(projectRoot);
   const setupPstack = page.getByRole("checkbox", { name: "Set up pstack" });
   assert.equal(await setupPstack.isChecked(), false);
@@ -311,6 +378,9 @@ try {
     .locator("#projects .item-button")
     .filter({ hasText: "Commander smoke project" })
     .waitFor();
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  await page.locator("#welcome-new-project").getByText("New thread").waitFor();
+  await capture(page, "project-home");
 
   await configureProvider(page, "antigravity", wrapperPaths.agy);
   const agyRow = page.locator("#usage-overview button").filter({ hasText: "Antigravity" });
@@ -326,6 +396,7 @@ try {
   await tip.getByText("Gemini · Weekly").waitFor();
   await tip.getByText("Gemini · 5h").waitFor();
   await tip.getByText(/Updated/).waitFor();
+  await capture(page, "quota-tooltip");
   await page.mouse.move(0, 0);
   assert.equal(await readFile(readsPath, "utf8"), reads);
   await page.locator("#configure-provider").click();
@@ -334,20 +405,31 @@ try {
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await configureProvider(page, "codex", wrapperPaths.codex);
   await page.locator("#configure-provider").click();
+  await page
+    .locator("#provider-status")
+    .getByText(/Installed.*signed in/i)
+    .waitFor();
+  await capture(page, "provider-settings");
   await page.locator("#show-usage").click();
   await page.locator("#usage-result").getByText("78% left").waitFor();
+  await capture(page, "provider-usage");
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.locator("#new-task").click();
   await page.locator("#task-dialog").waitFor({ state: "visible" });
   await page.locator("#task-title-input").fill("Streaming and recovery smoke");
+  await capture(page, "new-thread");
   await page.locator("#task-form button[type=submit]").click();
   await page.locator("#task-title").getByText("Streaming and recovery smoke").waitFor();
 
   await page.locator("#chat-tokens").getByText("0 tokens", { exact: true }).waitFor();
   if ((await page.locator("#toggle-summary").getAttribute("aria-expanded")) !== "true")
     await page.locator("#toggle-summary").click();
+  await page.getByText("Send a message to start this thread.").waitFor();
+  await page.locator("#task-dialog").waitFor({ state: "hidden" });
+  await capture(page, "empty-thread");
   await page.getByRole("button", { name: "View diff for summary.txt" }).click();
   await page.locator("#summary-diff pre").filter({ hasText: "+tracked change" }).waitFor();
+  await capture(page, "file-diff");
   await page.keyboard.press("Escape");
   await page.locator("#toggle-summary").click();
   await page.locator("#task-summary").waitFor({ state: "hidden" });
@@ -360,6 +442,7 @@ try {
       .locator("#thread-details")
       .evaluate((dialog) => dialog.contains(document.activeElement)),
   );
+  await capture(page, "thread-details");
   await page.keyboard.press("Escape");
   await page.locator("#thread-details").waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.activeElement?.id === "thread-details-button");
@@ -384,7 +467,6 @@ try {
     () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
   );
   assert.equal(await page.locator("#turn-mode").inputValue(), "resume");
-
   assert.equal(await page.locator("#chat-tokens").textContent(), "8 tokens");
   const agentThread = (provider) =>
     page.locator("#summary-agents button").filter({ hasText: provider });
@@ -394,6 +476,7 @@ try {
   assert.match(await childChat.innerText(), /Check the fixture/);
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.doesNotMatch(await page.locator("#chat").innerText(), /Fixture checked/);
+  await capture(page, "subagent-chat");
   await page.locator("#prompt").fill("Resume Codex session");
   await page.locator("#send-turn").click();
   await page
@@ -423,9 +506,10 @@ try {
   assert.doesNotMatch(await page.locator("#chat").innerText(), /The changes look good/);
   await agentThread("Codex").click();
   await childChat.filter({ hasText: "Fixture checked" }).waitFor();
-  await page.getByRole("button", { name: "Back to summary" }).click();
+  await page.getByRole("button", { name: "Back to summary" }).press("Enter");
   await page.locator("#summary-files").waitFor();
   assert.equal(await childChat.count(), 0);
+  await capture(page, "transcript");
   await page.locator("#prompt").fill("Follow behavior in transcript");
   await page.locator("#send-turn").click();
   await page.waitForFunction(() => {
@@ -496,6 +580,8 @@ try {
   await page.emulateMedia({ reducedMotion: "reduce" });
   assert.equal(await mark.evaluate((el) => el.getAnimations({ subtree: true }).length), 0);
   await page.emulateMedia({ reducedMotion: null });
+  await page.locator("#stop-turn").waitFor();
+  await capture(page, "generating");
   await page.locator("#stop-turn").click();
   await page.locator("#send-turn").waitFor({ state: "visible" });
   await page.waitForFunction(
@@ -625,6 +711,7 @@ try {
   assert.equal(await guidance().isChecked(), true);
   await page.getByRole("checkbox", { name: "Codex planner", exact: true }).check();
   await page.getByRole("checkbox", { name: "Claude planner", exact: true }).check();
+  await capture(page, "feature-setup");
   await page.locator("#task-form button[type=submit]").click();
   await page
     .locator(".workflow-plan-select")
@@ -635,6 +722,8 @@ try {
     .filter({ hasText: "Fake Codex first response." })
     .click();
   await page.locator("#expand-plans").click();
+  await page.locator("#plan-reader-content").waitFor();
+  await capture(page, "plan-comparison");
   await page
     .locator("#plan-reader-content article")
     .filter({ hasText: "Fake Claude response." })
@@ -671,13 +760,22 @@ try {
   await page.keyboard.press("Escape");
   await page.locator("#plan-reader").waitFor({ state: "hidden" });
   await page.locator("#workflow-toggle").click();
+  await page.getByRole("region", { name: "Implementation review" }).waitFor();
+  await capture(page, "implementation-review");
   await page.getByRole("button", { name: "Mark complete" }).click();
   await page.locator("#task-status").getByText("completed", { exact: true }).waitFor();
   await page.locator("#toggle-nav").click();
   assert.equal(await page.locator(".sidebar").isVisible(), false);
   await page.keyboard.press("Control+b");
   assert.equal(await page.locator(".sidebar").isVisible(), true);
+  await page.locator("#configure-provider").click();
+  await page.locator("#config-general").click();
+  await page.getByRole("button", { name: "Switch to dark theme" }).waitFor();
+  await capture(page, "general-settings");
   await page.locator("#theme-toggle").click();
+  await page.locator("html[data-theme=dark]").waitFor({ state: "attached" });
+  await page.keyboard.press("Escape");
+  await page.locator("#provider-dialog").waitFor({ state: "hidden" });
   await page.locator("#new-task").click();
   await page.locator('.creation-segment[data-value="bug"]').click();
   await page.getByLabel("Search open issues").fill("#21");
@@ -690,6 +788,7 @@ try {
   assert.equal(await guidance().isChecked(), false);
   await page.locator("#task-objective-input").fill("Missing audit record after retry");
   await page.getByRole("checkbox", { name: "Antigravity planner", exact: true }).check();
+  await capture(page, "bug-setup");
   await page.locator("#task-submit").click();
   await page.locator(".workflow-plan-select").filter({ hasText: "Phase 24" }).waitFor();
   await page.locator("#expand-plans").click();
@@ -698,6 +797,7 @@ try {
   const third = page.locator("#plan-reader-content article").nth(2);
   assert.match(await third.textContent(), /duplicate an entry/);
   assert.doesNotMatch(await third.textContent(), /Phase 24/);
+  await capture(page, "bug-plan-comparison");
   await page.locator(".comparison-topic select").selectOption("all");
   await third.getByRole("button", { name: "Use this plan" }).click();
   assert.equal(await page.locator("#workflow-implement-provider").inputValue(), "antigravity");
@@ -742,16 +842,19 @@ try {
       .count(),
     1,
   );
+  await capture(page, "recovery");
   await page.locator("#recovery-panel button").click();
   assert.ok(await page.getByRole("button", { name: "Save recovery note" }).isDisabled());
   await page.locator("#recovery-dialog select").selectOption("failed");
   await page
     .locator("#recovery-dialog textarea")
     .fill("Offline fixture exited without a terminal record.");
+  await capture(page, "recovery-dialog");
   await page.getByRole("button", { name: "Save recovery note" }).click();
   await page.locator("#recovery-panel").waitFor({ state: "hidden" });
   await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
   assert.deepEqual(pageErrors, [], "the renderer should not throw during startup or recovery");
+  assert.deepEqual([...pendingScreens], [], "the smoke flow should capture every requested screen");
   console.log(
     "Commander Electron smoke passed: Git diff, subagent chat, streaming, resume, handoff, exact cancellation, usage, comparison, session reuse, verification, completion, three-way bug planning, quota fallback, keyboard focus, uncertain delivery, reconciliation and state roundtrip.",
   );

@@ -4,10 +4,13 @@ import {
   PROVIDER_IDS,
   PROVIDER_PERMISSION_PROFILES,
   type ProviderId,
+  type ProviderModelAlias,
   type ProviderPermissionProfile,
+  type ProviderReasoningEffort,
   type ProviderSubagent,
   type ProviderUsageWindow,
   type ProviderUsageTotals,
+  isProviderReasoningEffort,
 } from "./providerCli.ts";
 
 export const commanderProviders = PROVIDER_IDS;
@@ -103,6 +106,7 @@ export type CommanderCommand =
       githubRepo?: string;
     }
   | { type: "projects.get"; projectId: string }
+  | { type: "projects.delete"; projectId: string }
   | { type: "projects.doctor"; projectId: string }
   | {
       type: "projects.update";
@@ -110,9 +114,12 @@ export type CommanderCommand =
       name?: string;
       objective?: string;
       githubRepo?: string;
+      rootPath?: string;
+      pstackEnabled?: boolean;
     }
   | { type: "projects.issues"; projectId: string }
-  | { type: "tasks.list"; projectId: string; status?: CommanderTaskStatus }
+  | { type: "projects.repositories" }
+  | { type: "tasks.list"; projectId: string; status?: CommanderTaskStatus; archived?: boolean }
   | {
       type: "tasks.create";
       projectId: string;
@@ -125,6 +132,8 @@ export type CommanderCommand =
       kind?: CommanderTaskKind;
     }
   | { type: "tasks.get"; taskId: string }
+  | { type: "tasks.archive"; taskId: string; archived: boolean }
+  | { type: "tasks.delete"; taskId: string }
   | { type: "tasks.usage"; taskId: string }
   | { type: "tasks.overview"; taskId: string }
   | { type: "tasks.diff"; taskId: string; path: string }
@@ -171,6 +180,7 @@ export type CommanderCommand =
       taskId: string;
       provider: CommanderProvider;
       model?: string;
+      reasoningEffort?: ProviderReasoningEffort;
       prompt: string;
       recallHandoffId?: string;
     }
@@ -179,6 +189,7 @@ export type CommanderCommand =
       taskId: string;
       provider: CommanderProvider;
       model?: string;
+      reasoningEffort?: ProviderReasoningEffort;
       prompt?: string;
       recallHandoffId?: string;
     }
@@ -188,6 +199,7 @@ export type CommanderCommand =
       sourceTurnId: string;
       provider: CommanderProvider;
       model?: string;
+      reasoningEffort?: ProviderReasoningEffort;
       prompt: string;
     }
   | {
@@ -195,6 +207,7 @@ export type CommanderCommand =
       sourceTurnId: string;
       provider: CommanderProvider;
       model?: string;
+      reasoningEffort?: ProviderReasoningEffort;
       prompt: string;
     }
   | { type: "turns.stop"; turnId: string }
@@ -272,6 +285,18 @@ export type CommanderEvent =
       taskId: string;
       turnId: string;
       text: string;
+      partId?: string;
+    }
+  | {
+      type: "turn.text.part";
+      requestId: string;
+      eventSeq: number;
+      at: string;
+      projectId: string;
+      taskId: string;
+      turnId: string;
+      partId: string;
+      state: "started" | "completed";
     }
   | {
       type: "turn.session";
@@ -406,6 +431,7 @@ export type CommanderEvent =
         | "permissionProfile"
         | "pinnedInstruction"
         | "pinnedPath"
+        | "archivedAt"
       )[];
     }
   | {
@@ -414,7 +440,14 @@ export type CommanderEvent =
       eventSeq: number;
       at: string;
       projectId: string;
-      changedFields: readonly ("name" | "objective" | "githubRepo")[];
+      changedFields: readonly (
+        | "name"
+        | "objective"
+        | "githubRepo"
+        | "rootPath"
+        | "pstackEnabled"
+        | "deletedAt"
+      )[];
     }
   | {
       type: "project.created";
@@ -477,6 +510,7 @@ export type CommanderProjectDoctor = {
 };
 
 export type GitHubIssue = { number: number; title: string; body: string };
+export type GitHubRepository = { nameWithOwner: string };
 
 export type CommanderProject = {
   pstackEnabled: boolean;
@@ -532,6 +566,7 @@ export type CommanderWorktreeStatus = {
 };
 
 export type CommanderTask = {
+  archivedAt: string | null;
   id: string;
   projectId: string;
   title: string;
@@ -584,7 +619,14 @@ export type CommanderMessage = {
   ordinal: number;
   role: "user" | "assistant" | "system";
   content: string;
+  contentParts?: readonly CommanderMessagePart[];
   createdAt: string;
+};
+
+export type CommanderMessagePart = {
+  id: string;
+  text: string;
+  complete: boolean;
 };
 
 export type CommanderTurn = {
@@ -593,6 +635,7 @@ export type CommanderTurn = {
   ordinal: number;
   provider: CommanderProvider | "unknown";
   model: string | null;
+  reasoningEffort?: ProviderReasoningEffort;
   sessionRef: string | null;
   permissionProfile: CommanderPermissionProfile;
   pinnedInstruction: string | null;
@@ -659,6 +702,7 @@ export type CommanderValue =
   | CommanderHelp
   | { projects: readonly CommanderProject[] }
   | { issues: readonly GitHubIssue[]; githubRepo: string }
+  | { repositories: readonly GitHubRepository[] }
   | { project: CommanderProject; tasks: readonly CommanderTask[] }
   | { project: CommanderProject }
   | { tasks: readonly CommanderTask[] }
@@ -733,6 +777,8 @@ export type CommanderProviderStatus = {
     stop: true;
     usage: boolean;
     fullAccess: boolean;
+    modelAliases?: ReadonlyArray<ProviderModelAlias>;
+    reasoningEfforts?: ReadonlyArray<ProviderReasoningEffort>;
   };
   pstack?: {
     installed: boolean;
@@ -744,6 +790,15 @@ export type CommanderTaskUsage = {
   totalTokens: number | null;
   reportedTurns: number;
   turnCount: number;
+  input: CommanderTaskUsageMetric;
+  output: CommanderTaskUsageMetric;
+  cachedInput: CommanderTaskUsageMetric;
+  outputRate: { tokensPerSecond: number; measuredTurns: number } | null;
+};
+
+export type CommanderTaskUsageMetric = {
+  tokens: number | null;
+  reportedTurns: number;
 };
 
 export type CommanderProviderUsage = {
@@ -964,6 +1019,16 @@ function optionalPermissionProfile(
   return record.permissionProfile as CommanderPermissionProfile;
 }
 
+function optionalReasoningEffort(
+  record: Record<string, unknown>,
+): ProviderReasoningEffort | undefined {
+  if (record.reasoningEffort === undefined) return undefined;
+  if (!isProviderReasoningEffort(record.reasoningEffort)) {
+    return inputError("reasoningEffort", "must be low, medium, high, xhigh, or max");
+  }
+  return record.reasoningEffort;
+}
+
 function optionalCount(
   record: Record<string, unknown>,
   key: string,
@@ -1028,19 +1093,43 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
     case "projects.get":
       exactKeys(record, ["type", "projectId"]);
       return { type, projectId: requiredString(record, "projectId", 256) };
+    case "projects.repositories":
+      exactKeys(record, ["type"]);
+      return { type };
     case "projects.doctor":
       exactKeys(record, ["type", "projectId"]);
       return { type, projectId: requiredString(record, "projectId", 256) };
+    case "projects.delete":
+      exactKeys(record, ["type", "projectId"]);
+      return { type, projectId: requiredString(record, "projectId", 256) };
     case "projects.update": {
-      exactKeys(record, ["type", "projectId", "name", "objective", "githubRepo"]);
+      exactKeys(record, [
+        "type",
+        "projectId",
+        "name",
+        "objective",
+        "githubRepo",
+        "rootPath",
+        "pstackEnabled",
+      ]);
       const name = optionalString(record, "name", 256);
       const objective = optionalText(record, "objective", 20_000);
+      const rootPath =
+        record.rootPath === undefined ? undefined : requiredString(record, "rootPath", 4096);
+      const pstackEnabled =
+        record.pstackEnabled === undefined ? undefined : requiredBoolean(record, "pstackEnabled");
       const githubRepo =
         record.githubRepo === undefined || record.githubRepo === ""
           ? record.githubRepo
           : parseGitHubRepo(record.githubRepo);
-      if (name === undefined && objective === undefined && githubRepo === undefined) {
-        return inputError("update", "must include name, objective or githubRepo");
+      if (
+        name === undefined &&
+        objective === undefined &&
+        githubRepo === undefined &&
+        rootPath === undefined &&
+        pstackEnabled === undefined
+      ) {
+        return inputError("update", "must include a project setting");
       }
       return {
         type,
@@ -1048,11 +1137,18 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         name,
         objective,
         githubRepo,
+        rootPath,
+        pstackEnabled,
       };
     }
     case "tasks.list":
-      exactKeys(record, ["type", "projectId", "status"]);
-      return { type, projectId: requiredString(record, "projectId", 256), status: status(record) };
+      exactKeys(record, ["type", "projectId", "status", "archived"]);
+      return {
+        type,
+        projectId: requiredString(record, "projectId", 256),
+        status: status(record),
+        ...(record.archived === undefined ? {} : { archived: requiredBoolean(record, "archived") }),
+      };
     case "tasks.create":
       exactKeys(record, [
         "type",
@@ -1079,6 +1175,16 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
     case "tasks.get":
     case "tasks.overview":
     case "tasks.usage":
+      exactKeys(record, ["type", "taskId"]);
+      return { type, taskId: requiredString(record, "taskId", 256) };
+    case "tasks.archive":
+      exactKeys(record, ["type", "taskId", "archived"]);
+      return {
+        type,
+        taskId: requiredString(record, "taskId", 256),
+        archived: requiredBoolean(record, "archived"),
+      };
+    case "tasks.delete":
       exactKeys(record, ["type", "taskId"]);
       return { type, taskId: requiredString(record, "taskId", 256) };
     case "tasks.diff": {
@@ -1236,42 +1342,70 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         executable: optionalNullableString(record, "executable", 4096),
       };
     case "turns.start":
-      exactKeys(record, ["type", "taskId", "provider", "model", "prompt", "recallHandoffId"]);
+      exactKeys(record, [
+        "type",
+        "taskId",
+        "provider",
+        "model",
+        "reasoningEffort",
+        "prompt",
+        "recallHandoffId",
+      ]);
       return {
         type,
         taskId: requiredString(record, "taskId", 256),
         provider: provider(record),
         model: optionalString(record, "model", 256),
+        reasoningEffort: optionalReasoningEffort(record),
         prompt: requiredString(record, "prompt", 200_000),
         recallHandoffId: optionalString(record, "recallHandoffId", 256),
       };
     case "turns.continue":
-      exactKeys(record, ["type", "taskId", "provider", "model", "prompt", "recallHandoffId"]);
+      exactKeys(record, [
+        "type",
+        "taskId",
+        "provider",
+        "model",
+        "reasoningEffort",
+        "prompt",
+        "recallHandoffId",
+      ]);
       return {
         type,
         taskId: requiredString(record, "taskId", 256),
         provider: provider(record),
         model: optionalString(record, "model", 256),
+        reasoningEffort: optionalReasoningEffort(record),
         prompt: optionalString(record, "prompt", 200_000),
         recallHandoffId: optionalString(record, "recallHandoffId", 256),
       };
     case "turns.resume":
-      exactKeys(record, ["type", "taskId", "sourceTurnId", "provider", "model", "prompt"]);
+      exactKeys(record, [
+        "type",
+        "taskId",
+        "sourceTurnId",
+        "provider",
+        "model",
+        "reasoningEffort",
+        "prompt",
+      ]);
       return {
         type,
         taskId: requiredString(record, "taskId", 256),
         sourceTurnId: requiredString(record, "sourceTurnId", 256),
         provider: provider(record),
         model: optionalString(record, "model", 256),
+        reasoningEffort: optionalReasoningEffort(record),
         prompt: requiredString(record, "prompt", 200_000),
       };
     case "turns.handoff":
-      exactKeys(record, ["type", "sourceTurnId", "provider", "model", "prompt"]);
+      exactKeys(record, ["type", "sourceTurnId", "provider", "model", "reasoningEffort", "prompt"]);
       return {
         type,
         sourceTurnId: requiredString(record, "sourceTurnId", 256),
         provider: provider(record),
         model: optionalString(record, "model", 256),
+        reasoningEffort: optionalReasoningEffort(record),
         prompt: requiredString(record, "prompt", 20_000),
       };
     case "turns.stop":

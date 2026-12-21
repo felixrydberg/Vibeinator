@@ -132,7 +132,7 @@ Commander supports developing external repositories with pstack skills across Co
 
 ### Account quota
 
-The desktop displays saved quota at startup while checking for updates. It checks the shared cache every minute, when a quota resets, when the window regains focus and after a turn finishes. Hover over a provider for reset times and the last update. The sidebar prioritizes session or five-hour limits and uses the selected Antigravity model group when known. Rings turn amber below 25% and red below 10%. Click a provider row for details, or open the **Configure providers** gear to change the active provider and view **Usage**. Each available limit shows the remaining percentage or count and a countdown when the provider supplies a reset time. **Refresh** requests a new reading. The same operations work from the CLI.
+The desktop displays saved quota at startup while checking for updates. It checks the shared cache every minute, when a quota resets, when the window regains focus and after a turn finishes. Hover over a provider for reset times and the last update. The sidebar prioritizes session or five-hour limits and uses the selected Antigravity model group when known. Rings turn amber below 25% and red below 10%. Click a provider row for details, or open **Settings** and select **Providers** to change the active provider and view **Usage**. Each available limit shows the remaining percentage or count and a countdown when the provider supplies a reset time. **Refresh** requests a new reading. The same operations work from the CLI.
 
     bun run commander provider usage codex
     bun run commander provider usage claude --refresh
@@ -148,12 +148,14 @@ The CLI and desktop share a five-minute SQLite cache. A passed reset time trigge
 
 ### Chat tokens
 
-The chat header shows the total recorded for the selected task across resumes and provider handoffs. Run either command without contacting a provider.
+The composer footer shows a compact total across resumes and provider handoffs. Hover over it, or focus it from the keyboard, to see input, output, cached input, uncached input and cache hit. The cache hit percentage appears only when input and cache counts cover every turn. When coverage is incomplete, the panel shows each metric's turn coverage.
+
+The panel also shows average output tokens per second for completed turns with reported output tokens and a positive duration. This is an end-to-end turn average that includes provider startup and tool time, not model decode speed. JSON exposes it as `tokenUsage.outputRate`; no rate is shown when there are no qualifying turns. Run either command without contacting a provider.
 
     bun run commander task usage <task-id>
     bun run commander task usage <task-id> --json
 
-Each turn contributes its reported total once. If that field is absent, Commander adds the input and output counts when both are available. Claude's separate cache reads and writes count toward input. Older records can only contribute the fields saved at the time. A display of `110 tokens · 4/5 turns` means four of the five turns supplied enough information to count. The fifth is excluded. Empty chats start at zero. A chat with turns but no usable counts shows an unavailable total. Both `task usage` and `task show` expose `tokenUsage` with `totalTokens`, `reportedTurns` and `turnCount`.
+Each turn contributes its reported total once. If that field is absent, Commander adds the input and output counts when both are available. Claude's separate cache reads and writes count toward input. Older records can only contribute the fields saved at the time. A display of `110 tokens · 4/5 turns` means four of the five turns supplied enough information to count. The fifth is excluded. Empty chats start at zero. A chat with turns but no usable counts shows an unavailable total. Both `task usage` and `task show` expose `tokenUsage` with `totalTokens`, `reportedTurns`, `turnCount`, per-metric coverage and `outputRate`.
 
 ## Sessions, stop, recovery, and handoffs
 
@@ -220,6 +222,18 @@ Root scripts from the workspace package:
     bun run windows-runtime:check
     bun run build
     bun run smoke:desktop
+
+Run the desktop smoke flow and capture PNGs at its named screen checkpoints on Windows.
+
+```powershell
+bun run screenshots:desktop
+bun run screenshots:desktop --screen welcome --screen plan-comparison --screen recovery-dialog
+node scripts/smoke-commander.mjs --list
+```
+
+Each capture run writes to a new `run-*` directory under `.smoke/screenshots/`. Pass `--output <directory>` to choose a different parent directory. The script captures the Electron window's rendered content after the relevant screen is ready. Both the smoke and capture runs use an isolated Commander home and fake provider and GitHub CLIs. When you select specific screens, the full smoke flow still runs and only those PNGs are saved.
+
+To add a checkpoint, register its name in `screens` in [scripts/smoke-commander.mjs](scripts/smoke-commander.mjs) and call `capture(page, name)` after the screen's readiness check.
 
 The desktop smoke and fixture tests provide local evidence. They do not prove a signed release or successful use of every installed provider. Windows process handling must be checked through the shared runtime boundary and the real desktop smoke flow.
 

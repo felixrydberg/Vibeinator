@@ -30,6 +30,30 @@ function windowsEnv(pathValue = root): NodeJS.ProcessEnv {
 }
 
 describe("prepareProcess", () => {
+  it("preserves a Windows GUI application's window when requested", () => {
+    const executable = path.join(root, "commander.exe");
+    writeFileSync(executable, "native");
+
+    expect(
+      prepareProcess(executable, ["main.cjs"], {
+        platform: "win32",
+        env: windowsEnv(),
+        showWindow: true,
+      }),
+    ).toMatchObject({
+      command: executable,
+      args: ["main.cjs"],
+      shell: false,
+      executionBackend: "native",
+    });
+    expect(
+      prepareProcess(executable, [], {
+        platform: "win32",
+        env: windowsEnv(),
+      }),
+    ).toHaveProperty("windowsHide", true);
+  });
+
   it("plans the non-cwd Windows PATH shim and fails closed when only cwd matches", () => {
     const workingDirectory = path.join(root, "working");
     const pathDirectory = path.join(root, "bin");

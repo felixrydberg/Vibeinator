@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { listGitHubIssues } from "./github.ts";
+import { listGitHubIssues, listGitHubRepositories } from "./github.ts";
 import { homedir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { basename, isAbsolute, join, resolve, win32 } from "node:path";
@@ -35,6 +35,7 @@ import {
   type ProviderUsageTotals,
   isProviderId,
   isProviderProbe,
+  isProviderReasoningEffort,
   isProviderRunResult,
   parseProviderEvent,
 } from "../../../packages/contracts/src/providerCli.ts";
@@ -223,6 +224,7 @@ function taskFromRow(value: SqlRow | undefined): CommanderTask {
     value.permission_profile === "workspace-write" ? "workspace-write" : "read-only";
   const kind = value.kind === "seat" ? "seat" : "standard";
   return {
+    archivedAt: typeof value.archived_at === "string" ? value.archived_at : null,
     id: String(value.id),
     projectId: String(value.project_id),
     title: String(value.title),
@@ -254,12 +256,14 @@ function turnFromRow(value: SqlRow | undefined): CommanderTurn {
     throw new CommanderFault("STORE_INVALID", "Turn outcome is invalid in the Commander database.");
   const permissionProfile =
     value.permission_profile === "workspace-write" ? "workspace-write" : "read-only";
+  const reasoningEffort = jsonRecord(value.metadata_json).reasoningEffort;
   return {
     id: String(value.id),
     taskId: String(value.task_id),
     ordinal: Number(value.ordinal),
     provider,
     model: typeof value.model === "string" ? value.model : null,
+    ...(isProviderReasoningEffort(reasoningEffort) ? { reasoningEffort } : {}),
     sessionRef: typeof value.session_ref === "string" ? value.session_ref : null,
     permissionProfile,
     pinnedInstruction:
@@ -294,6 +298,65 @@ function messageFromRow(value: SqlRow): CommanderMessage {
         : String(value.content),
     createdAt: String(value.created_at),
   };
+}
+
+function attachMessageContentParts(
+  db: DatabaseSync,
+  taskId: string,
+  messages: readonly CommanderMessage[],
+): CommanderMessage[] {
+  const turnIds = [
+    ...new Set(
+      messages
+        .filter((message) => message.role === "assistant" && message.turnId)
+        .map((message) => message.turnId!),
+    ),
+  ];
+  if (turnIds.length === 0) return [...messages];
+
+  const placeholders = turnIds.map(() => "?").join(",");
+  const events = rows(
+    db,
+    `SELECT turn_id,kind,payload_json FROM events
+      WHERE task_id=? AND turn_id IN (${placeholders})
+        AND kind IN ('turn.text.delta','turn.text.part')
+      ORDER BY sequence`,
+    taskId,
+    ...turnIds,
+  );
+  const byTurn = new Map<
+    string,
+    { parts: Map<string, { id: string; text: string; complete: boolean }>; unsegmented: boolean }
+  >();
+  for (const event of events) {
+    const turnId = String(event.turn_id ?? "");
+    const payload = jsonRecord(event.payload_json);
+    const state = byTurn.get(turnId) ?? { parts: new Map(), unsegmented: false };
+    byTurn.set(turnId, state);
+    const partId = typeof payload.partId === "string" ? payload.partId : undefined;
+    if (event.kind === "turn.text.delta") {
+      if (!partId) {
+        state.unsegmented = true;
+        continue;
+      }
+      const part = state.parts.get(partId) ?? { id: partId, text: "", complete: false };
+      if (typeof payload.text === "string") part.text += payload.text;
+      state.parts.set(partId, part);
+    } else if (partId) {
+      const part = state.parts.get(partId) ?? { id: partId, text: "", complete: false };
+      if (payload.state === "completed") part.complete = true;
+      state.parts.set(partId, part);
+    }
+  }
+
+  return messages.map((message) => {
+    if (message.role !== "assistant" || !message.turnId) return message;
+    const state = byTurn.get(message.turnId);
+    if (!state || state.unsegmented || state.parts.size === 0) return message;
+    const contentParts = [...state.parts.values()];
+    if (contentParts.map((part) => part.text).join("") !== message.content) return message;
+    return { ...message, contentParts };
+  });
 }
 
 function requestIdIsValid(value: string): boolean {
@@ -611,6 +674,26 @@ function validateProviderReady(
       `${command.model} is not a supported ${command.provider} model.`,
     );
   }
+  if (
+    command.reasoningEffort !== undefined &&
+    !probe.capabilities.reasoningEfforts?.includes(command.reasoningEffort)
+  ) {
+    throw new CommanderFault(
+      "REASONING_EFFORT_UNSUPPORTED",
+      `${command.reasoningEffort} reasoning effort is not supported by ${command.provider}.`,
+    );
+  }
+  if (command.provider === "antigravity" && command.reasoningEffort !== undefined) {
+    const modelAlias = probe.capabilities.modelAliases?.find((alias) =>
+      Object.values(alias.effortModels ?? {}).includes(command.model ?? ""),
+    );
+    if (modelAlias?.effortModels?.[command.reasoningEffort] !== command.model) {
+      throw new CommanderFault(
+        "REASONING_EFFORT_UNSUPPORTED",
+        `${command.reasoningEffort} reasoning effort is not supported by the selected Antigravity model.`,
+      );
+    }
+  }
 }
 
 function writeUsageTotals(
@@ -645,7 +728,11 @@ function taskUsage(db: DatabaseSync, taskId: string): CommanderTaskUsage {
         MAX(u.value) FILTER (WHERE u.metric='tokens'),
         MAX(u.value) FILTER (WHERE u.metric='inputTokens') +
           MAX(u.value) FILTER (WHERE u.metric='outputTokens')
-      ) AS tokens
+      ) AS tokens,
+      MAX(u.value) FILTER (WHERE u.metric='inputTokens') AS input,
+      MAX(u.value) FILTER (WHERE u.metric='outputTokens') AS output,
+      MAX(u.value) FILTER (WHERE u.metric='cachedInputTokens') AS cached_input,
+      t.outcome AS outcome, t.started_at AS started_at, t.finished_at AS finished_at
       FROM turns t LEFT JOIN usage u
         ON u.task_id=t.task_id AND u.turn_id=t.id AND u.unit='tokens'
       WHERE t.task_id=? OR t.task_id IN (
@@ -653,7 +740,24 @@ function taskUsage(db: DatabaseSync, taskId: string): CommanderTaskUsage {
         WHERE w.active_task_id=?
       ) GROUP BY t.id
     )
-    SELECT COUNT(*) AS turns, COUNT(tokens) AS reported, SUM(tokens) AS tokens FROM per_turn
+    SELECT COUNT(*) AS turns, COUNT(tokens) AS reported, SUM(tokens) AS tokens,
+      COUNT(input) AS input_reported, SUM(input) AS input_tokens,
+      COUNT(output) AS output_reported, SUM(output) AS output_tokens,
+      COUNT(cached_input) AS cached_input_reported, SUM(cached_input) AS cached_input_tokens,
+      COUNT(output) FILTER (WHERE outcome='completed' AND julianday(started_at) IS NOT NULL
+        AND julianday(finished_at) IS NOT NULL AND julianday(finished_at)>julianday(started_at)
+        AND output IS NOT NULL)
+        AS output_rate_reported,
+      SUM(output) FILTER (WHERE outcome='completed' AND julianday(started_at) IS NOT NULL
+        AND julianday(finished_at) IS NOT NULL AND julianday(finished_at)>julianday(started_at)
+        AND output IS NOT NULL)
+        AS output_rate_tokens,
+      SUM(ROUND((julianday(finished_at)-julianday(started_at))*86400000.0))
+        FILTER (WHERE outcome='completed' AND julianday(started_at) IS NOT NULL
+          AND julianday(finished_at) IS NOT NULL AND julianday(finished_at)>julianday(started_at)
+          AND output IS NOT NULL)
+        AS output_rate_milliseconds
+    FROM per_turn
   `,
     taskId,
     taskId,
@@ -661,10 +765,32 @@ function taskUsage(db: DatabaseSync, taskId: string): CommanderTaskUsage {
   const turnCount = Number(aggregate.turns);
   const reportedTurns = Number(aggregate.reported);
   const total = Number(aggregate.tokens);
+  const metric = (reportedValue: unknown, tokensValue: unknown) => {
+    const metricTurns = Number(reportedValue);
+    const tokens = Number(tokensValue);
+    return {
+      tokens: metricTurns > 0 && Number.isSafeInteger(tokens) ? tokens : null,
+      reportedTurns: metricTurns,
+    };
+  };
+  const measuredTurns = Number(aggregate.output_rate_reported);
+  const rateTokens = Number(aggregate.output_rate_tokens);
+  const rateSeconds = Number(aggregate.output_rate_milliseconds) / 1000;
+  const outputRate =
+    measuredTurns > 0 &&
+    Number.isSafeInteger(rateTokens) &&
+    Number.isFinite(rateSeconds) &&
+    rateSeconds > 0
+      ? { tokensPerSecond: rateTokens / rateSeconds, measuredTurns }
+      : null;
   return {
     turnCount,
     reportedTurns,
     totalTokens: turnCount === 0 ? 0 : reportedTurns && Number.isSafeInteger(total) ? total : null,
+    input: metric(aggregate.input_reported, aggregate.input_tokens),
+    output: metric(aggregate.output_reported, aggregate.output_tokens),
+    cachedInput: metric(aggregate.cached_input_reported, aggregate.cached_input_tokens),
+    outputRate,
   };
 }
 
@@ -718,6 +844,7 @@ function insertTurnStart(
     taskId: string;
     provider: CommanderProvider;
     model?: string;
+    reasoningEffort?: CommanderTurn["reasoningEffort"];
     permissionProfile: CommanderTask["permissionProfile"];
     pinnedInstruction: string | null;
     pinnedPath: string | null;
@@ -770,7 +897,10 @@ function insertTurnStart(
       input.pinnedPath,
       input.executionRoot,
       input.dispatchText,
-      JSON.stringify({ requestFingerprint: input.fingerprint }),
+      JSON.stringify({
+        requestFingerprint: input.fingerprint,
+        ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+      }),
     );
     const userMessageId = randomId();
     const assistantMessageId = randomId();
@@ -849,10 +979,21 @@ function addEvent(
           taskId,
           turnId,
           text: event.text,
+          ...(event.partId ? { partId: event.partId } : {}),
         });
         return published;
       });
     }
+    case "text_part":
+      return appendEvent(db, {
+        type: "turn.text.part",
+        requestId,
+        projectId,
+        taskId,
+        turnId,
+        partId: event.partId,
+        state: event.state,
+      });
     case "session":
       return transaction(db, () => {
         db.prepare("UPDATE turns SET session_ref = ? WHERE id = ?").run(event.sessionId, turnId);
@@ -1534,6 +1675,7 @@ async function startTurn(
       taskId,
       provider: command.provider,
       model: command.model,
+      reasoningEffort: command.reasoningEffort,
       permissionProfile,
       pinnedInstruction: pinned.preamble,
       pinnedPath: pinned.resolvedPath,
@@ -1599,6 +1741,7 @@ async function startTurn(
       ...(executable ? { executable } : {}),
       cwd,
       ...(command.model ? { model: command.model } : {}),
+      ...(command.reasoningEffort ? { reasoningEffort: command.reasoningEffort } : {}),
       ...(previousSession ? { sessionId: previousSession } : {}),
       permissionProfile,
       ...(workflow && permissionProfile === "read-only" ? { workflowReadOnly: true } : {}),
@@ -1805,17 +1948,26 @@ function updateProject(
   const name = command.name ?? existing.name;
   const githubRepo = (command.githubRepo ?? existing.githubRepo) || undefined;
   const objective = command.objective ?? existing.objective;
+  const rootPath =
+    command.rootPath === undefined ? existing.rootPath : absoluteProjectRoot(command.rootPath);
+  const pstackEnabled = command.pstackEnabled ?? existing.pstackEnabled;
   const changedFields = [
     ...(githubRepo !== existing.githubRepo ? ["githubRepo" as const] : []),
     ...(name !== existing.name ? ["name" as const] : []),
     ...(objective !== existing.objective ? ["objective" as const] : []),
+    ...(rootPath !== existing.rootPath ? ["rootPath" as const] : []),
+    ...(pstackEnabled !== existing.pstackEnabled ? ["pstackEnabled" as const] : []),
   ];
   if (changedFields.length === 0) return existing;
   transaction(db, () => {
-    db.prepare("UPDATE projects SET github_repo=?,name=?,objective=?,updated_at=? WHERE id=?").run(
+    db.prepare(
+      "UPDATE projects SET github_repo=?,name=?,objective=?,root_path=?,pstack_enabled=?,updated_at=? WHERE id=?",
+    ).run(
       githubRepo ?? null,
       name,
       objective,
+      rootPath,
+      Number(pstackEnabled),
       now(),
       command.projectId,
     );
@@ -1961,7 +2113,7 @@ function reconcileTurn(
   });
 }
 
-const visibleTasks = `SELECT * FROM tasks WHERE project_id=? AND NOT EXISTS (
+const visibleTasks = `SELECT * FROM tasks WHERE project_id=? AND deleted_at IS NULL AND NOT EXISTS (
   SELECT 1 FROM workflow_plans p JOIN workflows w ON w.id=p.workflow_id
   WHERE p.task_id=tasks.id AND w.active_task_id!=tasks.id)`;
 
@@ -1973,9 +2125,10 @@ function requestedValue(
   switch (command.type) {
     case "projects.list":
       return {
-        projects: rows(db, "SELECT * FROM projects ORDER BY updated_at DESC,id").map((item) =>
-          projectFromRow(item),
-        ),
+        projects: rows(
+          db,
+          "SELECT * FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC,id",
+        ).map((item) => projectFromRow(item)),
       };
     case "projects.create": {
       const id = `commander:project:${requestId}`;
@@ -2025,6 +2178,31 @@ function requestedValue(
       );
       return { project, tasks };
     }
+    case "projects.delete": {
+      const projectId = projectIdForScope(db, { kind: "project", id: command.projectId });
+      const project = projectFromRow(row(db, "SELECT * FROM projects WHERE id=?", projectId));
+      const activeOwner = row(
+        db,
+        "SELECT owner_pid FROM projects WHERE id=?",
+        projectId,
+      )?.owner_pid;
+      if (activeOwner !== null && activeOwner !== undefined)
+        throw new CommanderFault("PROJECT_BUSY", "Stop project work before deleting this project.");
+      transaction(db, () => {
+        db.prepare("UPDATE projects SET deleted_at=?,updated_at=? WHERE id=?").run(
+          now(),
+          now(),
+          projectId,
+        );
+        appendEvent(db, {
+          type: "project.updated",
+          requestId,
+          projectId,
+          changedFields: ["deletedAt"],
+        });
+      });
+      return { project };
+    }
     case "projects.update":
       return { project: updateProject(db, command, requestId) };
     case "tasks.list": {
@@ -2033,7 +2211,7 @@ function requestedValue(
       );
       const tasks = rows(
         db,
-        `${visibleTasks} ${command.status ? "AND status=?" : ""} ORDER BY updated_at DESC,id`,
+        `${visibleTasks} AND ${command.archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"} ${command.status ? "AND status=?" : ""} ORDER BY updated_at DESC,id`,
         ...(command.status ? [project.id, command.status] : [project.id]),
       ).map((item) => taskFromRow(item));
       return { tasks };
@@ -2119,6 +2297,36 @@ function requestedValue(
       const workflow = workflowForTask(db, task.id);
       return { task, turns, tokenUsage: taskUsage(db, task.id), ...(workflow ? { workflow } : {}) };
     }
+    case "tasks.archive": {
+      const task = getTaskStatus(db, command.taskId);
+      const archivedAt = command.archived ? now() : null;
+      if ((task.archivedAt !== null) === command.archived) return { task };
+      transaction(db, () => {
+        db.prepare("UPDATE tasks SET archived_at=?,updated_at=? WHERE id=?").run(
+          archivedAt,
+          now(),
+          task.id,
+        );
+        appendEvent(db, {
+          type: "task.updated",
+          requestId,
+          projectId: task.projectId,
+          taskId: task.id,
+          status: task.status,
+          changedFields: ["archivedAt"],
+        });
+      });
+      return { task: taskFromRow(row(db, "SELECT * FROM tasks WHERE id=?", task.id)) };
+    }
+    case "tasks.delete": {
+      const task = getTaskStatus(db, command.taskId);
+      db.prepare("UPDATE tasks SET deleted_at=?,updated_at=? WHERE id=?").run(
+        now(),
+        now(),
+        task.id,
+      );
+      return { task };
+    }
     case "tasks.update":
       return { task: updateTask(db, command, requestId) };
     case "history.get": {
@@ -2133,7 +2341,11 @@ function requestedValue(
         limit + 1,
       );
       const hasMore = results.length > limit;
-      const messages = results.slice(0, limit).map(messageFromRow);
+      const messages = attachMessageContentParts(
+        db,
+        command.taskId,
+        results.slice(0, limit).map(messageFromRow),
+      );
       return {
         messages,
         nextAfterOrdinal: hasMore ? (messages[messages.length - 1]?.ordinal ?? null) : null,
@@ -2235,6 +2447,7 @@ function requestedValue(
     case "tasks.worktree.status":
     case "tasks.worktree.remove":
     case "projects.issues":
+    case "projects.repositories":
     case "projects.doctor":
     case "workflows.plan":
     case "workflows.implement":
@@ -2401,6 +2614,17 @@ async function dispatchCommand(
       throw new CommanderFault(
         "GITHUB_UNAVAILABLE",
         "Could not load issues. Check the repository, network and GitHub CLI sign-in (gh auth login).",
+      );
+    }
+  }
+
+  if (command.type === "projects.repositories") {
+    try {
+      return { repositories: await listGitHubRepositories(commanderHome, options.signal) };
+    } catch {
+      throw new CommanderFault(
+        "GITHUB_UNAVAILABLE",
+        "Could not load repositories. Check that GitHub CLI is installed and signed in with gh auth login.",
       );
     }
   }

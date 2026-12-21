@@ -9,6 +9,21 @@ export function sidebarQuota<T extends { label: string }>(windows: readonly T[])
 }
 
 const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const compactAmount = new Intl.NumberFormat(undefined, {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+type ChatTokenUsage = {
+  totalTokens: number | null;
+  reportedTurns: number;
+  turnCount: number;
+  input: { tokens: number | null; reportedTurns: number };
+  output: { tokens: number | null; reportedTurns: number };
+  cachedInput: { tokens: number | null; reportedTurns: number };
+  outputRate: { tokensPerSecond: number; measuredTurns: number } | null;
+};
+
 export function remainingQuota(window: {
   remainingPercent?: number;
   remaining?: number;
@@ -41,16 +56,59 @@ export function quotaCountdown(resetsAt: string, now = Date.now()): string {
   return "Resets in " + time;
 }
 
-export function chatTokenText(usage: {
-  totalTokens: number | null;
-  reportedTurns: number;
-  turnCount: number;
-}): string {
+export function cacheHitPercent(usage: ChatTokenUsage): number | null {
+  if (
+    usage.turnCount === 0 ||
+    usage.input.tokens === null ||
+    usage.input.reportedTurns !== usage.turnCount ||
+    usage.cachedInput.tokens === null ||
+    usage.cachedInput.reportedTurns !== usage.turnCount ||
+    usage.input.tokens <= 0 ||
+    usage.cachedInput.tokens > usage.input.tokens
+  ) {
+    return null;
+  }
+  return (usage.cachedInput.tokens / usage.input.tokens) * 100;
+}
+
+export function chatTokenText(usage: ChatTokenUsage): string {
   if (usage.totalTokens === null) return "Token count unavailable";
   const count = amount.format(usage.totalTokens) + (usage.totalTokens === 1 ? " token" : " tokens");
-  return usage.reportedTurns === usage.turnCount
-    ? count
-    : count + " · " + usage.reportedTurns + "/" + usage.turnCount + " turns";
+  const metrics = [
+    usage.input.tokens === null ? null : `${amount.format(usage.input.tokens)} input`,
+    usage.output.tokens === null ? null : `${amount.format(usage.output.tokens)} output`,
+  ].filter((value): value is string => value !== null);
+  if (usage.cachedInput.tokens !== null) {
+    metrics.push(
+      usage.input.tokens !== null &&
+        usage.cachedInput.reportedTurns === usage.input.reportedTurns &&
+        usage.cachedInput.tokens <= usage.input.tokens
+        ? `${amount.format(usage.cachedInput.tokens)} cached · ${amount.format(usage.input.tokens - usage.cachedInput.tokens)} uncached input`
+        : `${amount.format(usage.cachedInput.tokens)} cached input (${usage.cachedInput.reportedTurns}/${usage.turnCount} turns)`,
+    );
+  }
+  if (usage.outputRate) {
+    const turnLabel = usage.outputRate.measuredTurns === 1 ? "turn" : "turns";
+    metrics.push(
+      `${amount.format(usage.outputRate.tokensPerSecond)} output tok/s turn avg (${usage.outputRate.measuredTurns} ${turnLabel})`,
+    );
+  }
+  return [
+    count,
+    ...metrics,
+    usage.reportedTurns === usage.turnCount
+      ? null
+      : usage.reportedTurns + "/" + usage.turnCount + " turns",
+  ]
+    .filter((value): value is string => value !== null)
+    .join(" · ");
+}
+
+export function chatTokenSummary(usage: ChatTokenUsage): string {
+  if (usage.totalTokens === null) return "Token usage unavailable";
+  const total = `${compactAmount.format(usage.totalTokens).replace(/K$/u, "k")} tok`;
+  const cacheHit = cacheHitPercent(usage);
+  return cacheHit === null ? total : `${total} · Cache hit ${Math.round(cacheHit)}%`;
 }
 
 const tokenNames: Record<string, string> = {

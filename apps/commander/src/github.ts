@@ -1,4 +1,8 @@
-import { parseGitHubRepo, type GitHubIssue } from "../../../packages/contracts/src/commander.ts";
+import {
+  parseGitHubRepo,
+  type GitHubIssue,
+  type GitHubRepository,
+} from "../../../packages/contracts/src/commander.ts";
 import { redactProviderCredentials } from "../../../packages/shared/src/providerCredentials.ts";
 import { runCommand } from "./providers/index.ts";
 
@@ -50,5 +54,35 @@ export async function listGitHubIssues(
       title: redactProviderCredentials(row.title),
       body: redactProviderCredentials(row.body),
     };
+  });
+}
+
+export async function listGitHubRepositories(
+  home: string,
+  signal?: AbortSignal,
+): Promise<GitHubRepository[]> {
+  const result = await runCommand(
+    "gh",
+    ["repo", "list", "--limit", "1000", "--json", "nameWithOwner"],
+    home,
+    2 * 1024 * 1024,
+    { signal },
+  );
+  if (result.error || result.status !== 0) throw Error("GitHub CLI failed");
+  const rows: unknown = JSON.parse(result.stdout);
+  if (!Array.isArray(rows) || rows.length > 1000) throw Error("Invalid repository list");
+  const names = new Set<string>();
+  return rows.map((row: unknown) => {
+    if (
+      !row ||
+      typeof row !== "object" ||
+      !("nameWithOwner" in row) ||
+      typeof row.nameWithOwner !== "string"
+    )
+      throw Error("Invalid GitHub repository");
+    const nameWithOwner = parseGitHubRepo(row.nameWithOwner);
+    if (names.has(nameWithOwner)) throw Error("Duplicate GitHub repository");
+    names.add(nameWithOwner);
+    return { nameWithOwner };
   });
 }

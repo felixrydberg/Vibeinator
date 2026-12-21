@@ -31,7 +31,7 @@ VARIABLES
   stoppedWhileNotStarted, \* Ghost history: turn.stop-requested committed while turn was still "not-started"
   finishedEvent,          \* [1..MaxTurns -> BOOLEAN] (turn.finished)
 
-  \* Per-client in-memory execution state — apps/commander/src/dispatcher.ts:114-124, 1228-1242, 1355-1710
+  \* Per-client in-memory execution state — apps/commander/src/dispatcher.ts:114-124, withRootOwner (1291), startTurn (1418)
   \* One top-level command per withRootOwner lease: idle -> leased -> ... -> releasing -> idle
   pc,              \* [Clients -> {"idle", "leased", "prepared", "submitting", "provider_running", "releasing"}]
   clientTurn       \* [Clients -> 0..MaxTurns] (lease.currentTurnId)
@@ -50,19 +50,19 @@ Kinds == {"none", "start", "continue"}
 Resolutions == {"none", "not-delivered", "delivered", "resolved"}
 Pcs == {"idle", "leased", "prepared", "submitting", "provider_running", "releasing"}
 
-\* packages/shared/src/commanderProcessTree.ts:20-31 & apps/commander/src/dispatcher.ts:332-335
+\* packages/shared/src/commanderProcessTree.ts:20-31 & apps/commander/src/dispatcher.ts:isDeadOwner (339)
 \* Only "dead" (ESRCH) is treated as dead; "unknown" (e.g. EPERM) is NOT treated as dead.
 IsDeadOwner(pid) ==
   pid /= "none" /\ procState[pid] = "dead"
 
-\* apps/commander/src/dispatcher.ts:484-490
+\* apps/commander/src/dispatcher.ts:isUnresolved (491)
 IsUnresolved(t) ==
   /\ t \in 1..turnCount
   /\ \/ turnOutcome[t] = "uncertain"
      \/ turnDelivery[t] = "uncertain"
      \/ (turnOutcome[t] = "none" /\ turnDelivery[t] /= "not-started")
 
-\* apps/commander/src/dispatcher.ts:492-531
+\* apps/commander/src/dispatcher.ts:ensureNoUnresolvedTurn (499)
 EnsureNoUnresolvedTurn(kind) ==
   \A t \in 1..turnCount :
     IsUnresolved(t) =>
@@ -70,7 +70,7 @@ EnsureNoUnresolvedTurn(kind) ==
       /\ ((kind = "start" /\ turnOutcome[t] = "none") =>
             \E later \in (t+1)..turnCount : turnOutcome[later] = "completed")
 
-\* apps/commander/src/dispatcher.ts:1012-1063 (recoverAbandonedRoot)
+\* apps/commander/src/dispatcher.ts:recoverAbandonedRoot (1075)
 \* Recovery is per execution root and skips reconciled turns.
 RecoveredDelivery(t) ==
   IF t \in 1..turnCount /\ turnOutcome[t] = "none" /\ reconciled[t] = "none" THEN
@@ -82,7 +82,7 @@ RecoveredOutcome(t) ==
     IF turnDelivery[t] = "not-started" THEN "cancelled" ELSE "uncertain"
   ELSE turnOutcome[t]
 
-\* apps/commander/src/dispatcher.ts:929-1010 (active turn lookup in requestStopForTurn)
+\* apps/commander/src/dispatcher.ts:requestStopForTurn (992; active-turn lookup)
 IsStoppableActiveTurn(t) ==
   /\ t \in 1..turnCount
   /\ turnOutcome[t] = "none"
@@ -110,7 +110,7 @@ Init ==
   /\ pc = [c \in Clients |-> "idle"]
   /\ clientTurn = [c \in Clients |-> 0]
 
-\* apps/commander/src/dispatcher.ts:1065-1096 (recoverDeadOwnersOnOpen)
+\* apps/commander/src/dispatcher.ts:recoverDeadOwnersOnOpen (1128)
 RecoverDeadOwnerOnOpen(c) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "idle"
@@ -121,7 +121,7 @@ RecoverDeadOwnerOnOpen(c) ==
   /\ stopRequested' = FALSE
   /\ UNCHANGED <<procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, pc, clientTurn>>
 
-\* apps/commander/src/dispatcher.ts:1098-1211 (acquireRootOwner inside withRootOwner)
+\* apps/commander/src/dispatcher.ts:acquireRootOwner (1161)
 AcquireLease(c) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "idle"
@@ -136,7 +136,7 @@ AcquireLease(c) ==
   /\ pc' = [pc EXCEPT ![c] = "leased"]
   /\ UNCHANGED <<procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn>>
 
-\* apps/commander/src/dispatcher.ts:1213-1226 (releaseRootOwner in withRootOwner finally)
+\* apps/commander/src/dispatcher.ts:releaseRootOwner (1276)
 \* Can run either after a command commits ("releasing") or after a rejected/non-turn project command ("leased").
 ReleaseLease(c) ==
   /\ procState[c] /= "dead"
@@ -150,7 +150,7 @@ ReleaseLease(c) ==
   /\ clientTurn' = [clientTurn EXCEPT ![c] = 0]
   /\ UNCHANGED <<procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent>>
 
-\* apps/commander/src/dispatcher.ts:1355-1486 & 707-795 (startTurn validation + insertTurnStart)
+\* apps/commander/src/dispatcher.ts:startTurn (1418) and insertTurnStart (714)
 PrepareTurn(c, kind) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "leased"
@@ -168,7 +168,7 @@ PrepareTurn(c, kind) ==
        /\ clientTurn' = [clientTurn EXCEPT ![c] = newT]
   /\ UNCHANGED <<ownerPid, stopRequested, procState, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent>>
 
-\* apps/commander/src/dispatcher.ts:1490-1533 & 1579-1688 (stopBeforeSubmission path)
+\* apps/commander/src/dispatcher.ts:startTurn stop-before-submission path (1564) and terminal commit (1662)
 StopBeforeSubmit(c) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "prepared"
@@ -181,7 +181,7 @@ StopBeforeSubmit(c) ==
   /\ clientTurn' = [clientTurn EXCEPT ![c] = 0]
   /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted>>
 
-\* apps/commander/src/dispatcher.ts:1497-1519 (transition not-started -> submitting)
+\* apps/commander/src/dispatcher.ts:startTurn transition not-started -> submitting (1564)
 BeginSubmitting(c) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "prepared"
@@ -192,7 +192,7 @@ BeginSubmitting(c) ==
   /\ pc' = [pc EXCEPT ![c] = "submitting"]
   /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn>>
 
-\* apps/commander/src/dispatcher.ts:1530-1558 (providerApi.runProvider invocation)
+\* apps/commander/src/dispatcher.ts:startTurn providerApi.runProvider invocation (1598)
 DispatchProvider(c) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "submitting"
@@ -201,7 +201,7 @@ DispatchProvider(c) ==
   /\ pc' = [pc EXCEPT ![c] = "provider_running"]
   /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnDelivery, turnOutcome, turnKind, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn>>
 
-\* apps/commander/src/dispatcher.ts:1579-1688 (terminal evidence classification + final SQLite commit)
+\* apps/commander/src/dispatcher.ts:startTurn terminal evidence classification + final SQLite commit (1636)
 FinishProvider(c, resultMode) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "provider_running"
@@ -223,7 +223,7 @@ FinishProvider(c, resultMode) ==
   /\ clientTurn' = [clientTurn EXCEPT ![c] = 0]
   /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted>>
 
-\* apps/commander/src/dispatcher.ts:929-1010 (requestStopForTurn — cross-client, no owner lease required)
+\* apps/commander/src/dispatcher.ts:requestStopForTurn (992; cross-client, no owner lease required)
 RequestStop(c, t) ==
   /\ procState[c] /= "dead"
   /\ ownerPid /= "none"
@@ -237,7 +237,7 @@ RequestStop(c, t) ==
        ELSE stoppedWhileNotStarted
   /\ UNCHANGED <<ownerPid, procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, finishedEvent, pc, clientTurn>>
 
-\* apps/commander/src/dispatcher.ts:1823-1897 (reconcileTurn inside withRootOwner)
+\* apps/commander/src/dispatcher.ts:reconcileTurn (1895)
 ReconcileTurn(c, t, res) ==
   /\ procState[c] /= "dead"
   /\ pc[c] = "leased"
@@ -271,7 +271,7 @@ CrashClient(c) ==
   /\ procState' = [procState EXCEPT ![c] = "dead"]
   /\ UNCHANGED <<ownerPid, stopRequested, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, pc, clientTurn>>
 
-\* Terminal stuttering when every modeled client has crashed (keeps NoDeadlock meaningful)
+\* Terminal stuttering when every modeled client has crashed (keeps TLC's deadlock check focused on live clients)
 AllClientsCrashed ==
   /\ \A c \in Clients : procState[c] = "dead"
   /\ UNCHANGED vars

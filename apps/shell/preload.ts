@@ -9,6 +9,9 @@ import type {
 type DesktopApi = {
   dispatch(requestId: string, command: CommanderCommand): Promise<CommanderResult>;
   cancel(requestId: string): Promise<boolean>;
+  openFolder(folder: string): Promise<string>;
+  chooseFolder(defaultPath?: string): Promise<string | null>;
+  setTitleBarTheme(dark: boolean): Promise<void>;
   onEvent(listener: (event: CommanderEvent) => void): () => void;
 };
 
@@ -32,6 +35,15 @@ const api: DesktopApi = {
   },
   cancel(requestId) {
     return ipcRenderer.invoke("commander:cancel", requestId);
+  },
+  openFolder(folder) {
+    return ipcRenderer.invoke("commander:openFolder", folder);
+  },
+  chooseFolder(defaultPath) {
+    return ipcRenderer.invoke("commander:chooseFolder", defaultPath);
+  },
+  setTitleBarTheme(dark) {
+    return ipcRenderer.invoke("commander:setTitleBarTheme", dark);
   },
   onEvent(listener) {
     listeners.add(listener);

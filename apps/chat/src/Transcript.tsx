@@ -1,13 +1,30 @@
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
-import { AsciiWaveBackground } from "./AsciiWaveBackground.tsx";
 import { memo, useLayoutEffect, useRef, useState } from "react";
+import type { CommanderMessagePart } from "../../../packages/contracts/src/commander.ts";
 import type { Snapshot, Workspace } from "./types.ts";
 import { providerNames } from "./types.ts";
 import { cn } from "./components/ui/controls.tsx";
 import { recordedTokenText } from "../../../packages/shared/src/usageDisplay.ts";
+import {
+  providerEffortLabel,
+  providerModelLabel,
+} from "../../../packages/shared/src/providerModelDisplay.ts";
 import type { CommanderEvent } from "../../../packages/contracts/src/commander.ts";
 
-function Message({ role, author, text }: { role: string; author: string; text: string }) {
+type StreamPart = CommanderMessagePart | { id: null; text: string; complete: boolean };
+
+function Message({
+  role,
+  author,
+  text,
+  parts,
+}: {
+  role: string;
+  author: string;
+  text: string;
+  parts?: readonly StreamPart[];
+}) {
+  const visibleParts = parts?.filter((part) => part.text.length > 0);
   return (
     <article
       data-role={role}
@@ -20,9 +37,19 @@ function Message({ role, author, text }: { role: string; author: string; text: s
             : "py-2",
       )}
     >
-      {role === "assistant" && <div className="mb-1.5 text-xs font-semibold">{author}</div>}
+      {role === "assistant" && (
+        <div className="mb-1.5 text-ui-xs font-medium text-muted-foreground">{author}</div>
+      )}
       <div className="message-content whitespace-pre-wrap text-chat leading-[1.65] [overflow-wrap:anywhere]">
-        {text}
+        {visibleParts?.length ? (
+          <div className="space-y-2">
+            {visibleParts.map((part) => (
+              <div key={part.id ?? "unsegmented"}>{part.text}</div>
+            ))}
+          </div>
+        ) : (
+          text
+        )}
       </div>
     </article>
   );
@@ -33,9 +60,17 @@ const History = memo(function History({ current }: { current: Snapshot }) {
     const turn = m.turnId ? turns.get(m.turnId) : null;
     const author =
       turn && turn.provider !== "unknown"
-        ? [providerNames[turn.provider], turn.model].filter(Boolean).join(" · ")
+        ? [
+            providerNames[turn.provider],
+            turn.model ? providerModelLabel(turn.model, turn.reasoningEffort ?? undefined) : null,
+            turn.reasoningEffort ? `${providerEffortLabel(turn.reasoningEffort)} effort` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
         : "Agent";
-    return <Message key={m.id} role={m.role} author={author} text={m.content} />;
+    return (
+      <Message key={m.id} role={m.role} author={author} text={m.content} parts={m.contentParts} />
+    );
   });
 });
 function status(event?: CommanderEvent) {
@@ -65,7 +100,7 @@ export function Transcript({
 }) {
   const view = useRef<HTMLDivElement>(null);
   const attached = useRef(true);
-  const [streams, setStreams] = useState<Map<string, string>>(new Map());
+  const [streams, setStreams] = useState<Map<string, StreamPart[]>>(new Map());
   const current = app.current!;
   const streaming =
     app.active?.type.startsWith("turns.") ||
@@ -74,15 +109,35 @@ export function Transcript({
   useLayoutEffect(() => {
     setStreams(new Map());
     if (!requestId || !streaming) return;
-    const text = new Map<string, string>();
+    const text = new Map<string, StreamPart[]>();
+    const partFor = (turnId: string, partId: string | null) => {
+      const parts = text.get(turnId) ?? [];
+      text.set(turnId, parts);
+      const existing = parts.find((item) => item.id === partId);
+      if (existing) return existing;
+      const part: StreamPart =
+        partId === null
+          ? { id: null, text: "", complete: false }
+          : { id: partId, text: "", complete: false };
+      parts.push(part);
+      return part;
+    };
     let frame = 0;
     const remove = window.commander.onEvent((event) => {
-      if (event.requestId !== requestId || event.type !== "turn.text.delta") return;
-      text.set(event.turnId, (text.get(event.turnId) ?? "") + event.text);
+      if (event.requestId !== requestId) return;
+      if (event.type === "turn.text.part") {
+        partFor(event.turnId, event.partId).complete = event.state === "completed";
+      } else if (event.type === "turn.text.delta") {
+        partFor(event.turnId, event.partId ?? null).text += event.text;
+      } else {
+        return;
+      }
       if (!frame)
         frame = requestAnimationFrame(() => {
           frame = 0;
-          setStreams(new Map(text));
+          setStreams(
+            new Map([...text].map(([id, parts]) => [id, parts.map((part) => ({ ...part }))])),
+          );
         });
     });
     return () => {
@@ -119,7 +174,6 @@ export function Transcript({
       }}
       className="relative isolate min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
     >
-      {!hidden && !current.messages.length && !streaming && <AsciiWaveBackground />}
       <div className="mx-auto flex min-h-full max-w-[820px] flex-col gap-5 px-7 py-7">
         <History current={current} />
         {!current.messages.length && !streaming && (
@@ -135,16 +189,22 @@ export function Transcript({
             {"prompt" in app.active && app.active.prompt && (
               <Message role="user" text={app.active.prompt} author="You" />
             )}
-            {[...streams].map(([id, text]) => {
+            {[...streams].map(([id, parts]) => {
               const start = app.events.find((e) => e.type === "turn.prepared" && e.turnId === id);
               return (
                 <Message
                   key={id}
                   role="assistant"
-                  text={text}
+                  text={parts.map((part) => part.text).join("")}
+                  parts={parts}
                   author={
                     start?.type === "turn.prepared"
-                      ? providerNames[start.provider]
+                      ? [
+                          providerNames[start.provider],
+                          start.model ? providerModelLabel(start.model) : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
                       : providerNames[app.provider]
                   }
                 />

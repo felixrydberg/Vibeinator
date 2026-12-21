@@ -4,6 +4,22 @@ export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const PROVIDER_PERMISSION_PROFILES = ["read-only", "workspace-write"] as const;
 export type ProviderPermissionProfile = (typeof PROVIDER_PERMISSION_PROFILES)[number];
 
+export const PROVIDER_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type ProviderReasoningEffort = (typeof PROVIDER_REASONING_EFFORTS)[number];
+
+const reasoningEffortSet = new Set<string>(PROVIDER_REASONING_EFFORTS);
+
+export function isProviderReasoningEffort(value: unknown): value is ProviderReasoningEffort {
+  return typeof value === "string" && reasoningEffortSet.has(value);
+}
+
+export interface ProviderModelAlias {
+  readonly id: string;
+  readonly label: string;
+  readonly effortModels?: Partial<Record<ProviderReasoningEffort, string>>;
+  readonly defaultEffort?: ProviderReasoningEffort;
+}
+
 export type ProviderAuthenticationStatus =
   | "authenticated"
   | "unauthenticated"
@@ -16,6 +32,8 @@ export interface ProviderCapabilities {
   readonly stop: true;
   readonly usage: boolean;
   readonly fullAccess: boolean;
+  readonly modelAliases?: ReadonlyArray<ProviderModelAlias>;
+  readonly reasoningEfforts?: ReadonlyArray<ProviderReasoningEffort>;
 }
 
 export interface ProviderPstackStatus {
@@ -77,7 +95,8 @@ export function isProviderSubagentId(value: unknown): value is string {
 
 export type ProviderEvent =
   | { readonly type: "subagent"; readonly agent: ProviderSubagent }
-  | { readonly type: "text_delta"; readonly text: string }
+  | { readonly type: "text_part"; readonly partId: string; readonly state: "started" | "completed" }
+  | { readonly type: "text_delta"; readonly text: string; readonly partId?: string }
   | { readonly type: "session"; readonly sessionId: string }
   | {
       readonly type: "status";
@@ -191,8 +210,18 @@ export function parseProviderEvent(value: unknown): ProviderEvent | null {
       }
       return { type: "subagent", agent: { id, state, ...(name ? { name } : {}) } };
     }
+    case "text_part":
+      return isNonEmptyString(value.partId) &&
+        value.partId.length <= 256 &&
+        (value.state === "started" || value.state === "completed")
+        ? { type: "text_part", partId: value.partId, state: value.state }
+        : null;
     case "text_delta":
-      return typeof value.text === "string" ? { type: "text_delta", text: value.text } : null;
+      if (typeof value.text !== "string") return null;
+      if (value.partId === undefined) return { type: "text_delta", text: value.text };
+      return isNonEmptyString(value.partId) && value.partId.length <= 256
+        ? { type: "text_delta", text: value.text, partId: value.partId }
+        : null;
     case "session":
       return isNonEmptyString(value.sessionId)
         ? { type: "session", sessionId: value.sessionId }
@@ -248,6 +277,7 @@ export function isProviderEvent(value: unknown): value is ProviderEvent {
 export function isProviderProbe(value: unknown): value is ProviderProbe {
   if (!isRecord(value) || !isProviderId(value.provider) || !isRecord(value.capabilities))
     return false;
+  const modelAliases = value.capabilities.modelAliases;
   return (
     typeof value.installed === "boolean" &&
     (value.executable === undefined || isNonEmptyString(value.executable)) &&
@@ -261,7 +291,41 @@ export function isProviderProbe(value: unknown): value is ProviderProbe {
     typeof value.capabilities.resume === "boolean" &&
     value.capabilities.stop === true &&
     typeof value.capabilities.usage === "boolean" &&
-    typeof value.capabilities.fullAccess === "boolean"
+    typeof value.capabilities.fullAccess === "boolean" &&
+    (modelAliases === undefined ||
+      (Array.isArray(modelAliases) && modelAliases.every(isProviderModelAlias))) &&
+    (value.capabilities.reasoningEfforts === undefined ||
+      (Array.isArray(value.capabilities.reasoningEfforts) &&
+        value.capabilities.reasoningEfforts.every(isProviderReasoningEffort)))
+  );
+}
+
+function isProviderModelAlias(value: unknown): value is ProviderModelAlias {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(value.id) ||
+    !isNonEmptyString(value.label) ||
+    value.label.length > 128
+  )
+    return false;
+  const effortModels = value.effortModels;
+  if (
+    effortModels !== undefined &&
+    (!isRecord(effortModels) ||
+      !Object.entries(effortModels).every(
+        ([effort, model]) =>
+          isProviderReasoningEffort(effort) &&
+          typeof model === "string" &&
+          /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(model),
+      ))
+  )
+    return false;
+  return (
+    value.defaultEffort === undefined ||
+    (isProviderReasoningEffort(value.defaultEffort) &&
+      isRecord(effortModels) &&
+      typeof effortModels[value.defaultEffort] === "string")
   );
 }
 

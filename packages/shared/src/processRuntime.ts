@@ -18,7 +18,10 @@ import {
 import { trackProcessSpawn } from "./processSpawnOutcome.ts";
 export { didProcessFailToSpawn } from "./processSpawnOutcome.ts";
 
-type ProcessPlanningOptions = Pick<ProcessLaunchInput, "platform" | "requireExecutable">;
+type ProcessPlanningOptions = Pick<
+  ProcessLaunchInput,
+  "platform" | "requireExecutable" | "showWindow"
+>;
 
 type ProcessGroupOptions = {
   /** Own a POSIX process group while keeping Windows launches attached for tree control. */
@@ -62,15 +65,17 @@ function planFromOptions(
     ...(options.requireExecutable !== undefined
       ? { requireExecutable: options.requireExecutable }
       : {}),
+    ...(options.showWindow !== undefined ? { showWindow: options.showWindow } : {}),
   });
 }
 
 function runtimeOptions<T extends ProcessPlanningOptions & ProcessGroupOptions>(
   options: T,
-): Omit<T, "platform" | "requireExecutable" | "ownProcessGroup"> {
+): Omit<T, "platform" | "requireExecutable" | "ownProcessGroup" | "showWindow"> {
   const {
     platform: _platform,
     requireExecutable: _requireExecutable,
+    showWindow: _showWindow,
     ownProcessGroup: _ownProcessGroup,
     ...nodeOptions
   } = options;

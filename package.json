@@ -20,9 +20,10 @@
     "migrations:check": "vitest run apps/commander/src/storage",
     "windows-runtime:check": "node scripts/check-windows-runtime-boundary.ts && vitest run packages/shared/src apps/commander/src/providers",
     "build": "bun scripts/build-commander.mjs",
-    "start": "electron apps/shell/dist/main.cjs",
+    "start": "node scripts/start-commander.mjs apps/shell/dist/main.cjs",
     "dev": "bun run build && bun run start",
-    "smoke:desktop": "bun run build && node scripts/smoke-commander.mjs"
+    "smoke:desktop": "bun run build && node scripts/smoke-commander.mjs",
+    "screenshots:desktop": "bun run build && node scripts/smoke-commander.mjs --screenshots"
   },
   "devDependencies": {
     "@types/node": "24.12.0",

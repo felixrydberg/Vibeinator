@@ -624,7 +624,7 @@ describe("Commander session lifecycle", () => {
       );
       expectSuccess(await commander.dispatch(request, { requestId: "usage-request-1" }));
       expect(turnIndex).toBe(1);
-      expectSuccess(
+      const second = expectSuccess<{ turn: { id: string } }>(
         await commander.dispatch({
           type: "turns.handoff",
           sourceTurnId: first.turn.id,
@@ -632,22 +632,51 @@ describe("Commander session lifecycle", () => {
           prompt: "switch",
         }),
       );
-      expectSuccess(
+      const third = expectSuccess<{ turn: { id: string } }>(
         await commander.dispatch({ ...request, provider: "claude", prompt: "partial telemetry" }),
       );
+      const db = database(home);
+      try {
+        const setTurnTimes = db.prepare("UPDATE turns SET started_at=?,finished_at=? WHERE id=?");
+        setTurnTimes.run("2024-01-01T00:00:00.000Z", "2024-01-01T00:00:02.000Z", first.turn.id);
+        setTurnTimes.run("2024-01-01T00:00:03.000Z", "2024-01-01T00:00:06.000Z", second.turn.id);
+        setTurnTimes.run("2024-01-01T00:00:06.000Z", "2024-01-01T00:00:08.000Z", third.turn.id);
+      } finally {
+        db.close();
+      }
       const other = expectSuccess<{ task: { id: string } }>(
         await commander.dispatch({ type: "tasks.create", projectId, title: "Other chat" }),
       );
       expect(
         await commander.dispatch({ type: "tasks.usage", taskId: other.task.id }),
       ).toMatchObject({
-        value: { tokenUsage: { totalTokens: 0, turnCount: 0, reportedTurns: 0 } },
+        value: {
+          tokenUsage: {
+            totalTokens: 0,
+            turnCount: 0,
+            reportedTurns: 0,
+            input: { tokens: null, reportedTurns: 0 },
+            output: { tokens: null, reportedTurns: 0 },
+            cachedInput: { tokens: null, reportedTurns: 0 },
+            outputRate: null,
+          },
+        },
       });
       expectSuccess(await commander.dispatch({ ...request, taskId: other.task.id }));
       expect(
         await commander.dispatch({ type: "tasks.usage", taskId: other.task.id }),
       ).toMatchObject({
-        value: { tokenUsage: { totalTokens: null, turnCount: 1, reportedTurns: 0 } },
+        value: {
+          tokenUsage: {
+            totalTokens: null,
+            turnCount: 1,
+            reportedTurns: 0,
+            input: { tokens: null, reportedTurns: 0 },
+            output: { tokens: null, reportedTurns: 0 },
+            cachedInput: { tokens: null, reportedTurns: 0 },
+            outputRate: null,
+          },
+        },
       });
     } finally {
       await commander.close();
@@ -657,7 +686,17 @@ describe("Commander session lifecycle", () => {
       for (const type of ["tasks.get", "tasks.usage"]) {
         expect(await reopened.dispatch({ type, taskId })).toMatchObject({
           ok: true,
-          value: { tokenUsage: { turnCount: 3, reportedTurns: 2, totalTokens: 33 } },
+          value: {
+            tokenUsage: {
+              turnCount: 3,
+              reportedTurns: 2,
+              totalTokens: 33,
+              input: { tokens: 23, reportedTurns: 3 },
+              output: { tokens: 9, reportedTurns: 2 },
+              cachedInput: { tokens: 11, reportedTurns: 2 },
+              outputRate: { tokensPerSecond: 1.8, measuredTurns: 2 },
+            },
+          },
         });
       }
     } finally {

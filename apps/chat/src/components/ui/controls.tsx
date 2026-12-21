@@ -62,13 +62,32 @@ export function Checkbox({
     </Check.Root>
   );
 }
-export function Hint({ label, children }: { label: ReactNode; children: ReactElement }) {
+export function Hint({
+  label,
+  children,
+  side,
+  align,
+  popupClassName,
+}: {
+  label: ReactNode;
+  children: ReactElement;
+  side?: "top" | "right" | "bottom" | "left";
+  align?: "start" | "center" | "end";
+  popupClassName?: string;
+}) {
   return (
     <Tooltip.Root>
       <Tooltip.Trigger render={children} />
       <Tooltip.Portal>
-        <Tooltip.Positioner sideOffset={6} className="z-80">
-          <Tooltip.Popup className="rounded-sm bg-primary px-2 py-1 text-[11px] text-primary-foreground shadow-sm">
+        <Tooltip.Positioner side={side} align={align} sideOffset={6} className="z-80">
+          <Tooltip.Popup
+            className={cn(
+              popupClassName
+                ? "text-ui-sm"
+                : "rounded-sm bg-primary px-2 py-1 text-[11px] text-primary-foreground shadow-sm",
+              popupClassName,
+            )}
+          >
             {label}
           </Tooltip.Popup>
         </Tooltip.Positioner>
@@ -83,6 +102,7 @@ export function Modal({
   id,
   children,
   className,
+  headerClassName,
 }: {
   open: boolean;
   onClose: () => void;
@@ -90,6 +110,7 @@ export function Modal({
   id: string;
   children: ReactNode;
   className?: string;
+  headerClassName?: string;
 }) {
   return (
     <Dialog.Root
@@ -107,7 +128,7 @@ export function Modal({
             className,
           )}
         >
-          <div className="mb-4 flex items-center justify-between gap-2">
+          <div className={cn("mb-4 flex items-center justify-between gap-2", headerClassName)}>
             <Dialog.Title className="text-[15px] font-semibold tracking-tight">
               {title}
             </Dialog.Title>

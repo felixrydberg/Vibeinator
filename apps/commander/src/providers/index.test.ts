@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
@@ -16,6 +17,10 @@ const temporaryDirectories: string[] = [];
 const PROVIDER_SESSION = "123e4567-e89b-42d3-a456-426614174000";
 const ANTIGRAVITY_SESSION = "ag-conversation-1";
 const SECRET = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456";
+
+function safeTextPartId(provider: "codex" | "claude", itemId: string): string {
+  return `${provider}:${createHash("sha256").update(itemId).digest("hex").slice(0, 20)}`;
+}
 
 interface FakeProviderOptions {
   readonly frames?: readonly unknown[];
@@ -412,11 +417,13 @@ describe("Commander provider adapters", () => {
           : provider === "claude"
             ? "sonnet"
             : "gemini-4-neon-high";
+      const reasoningEffort = provider === "antigravity" ? undefined : "high";
       const result = await runProvider({
         provider,
         executable: fake.executable,
         cwd: fake.cwd,
         model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         sessionId:
           provider === "claude"
             ? "claude-session-1"
@@ -450,7 +457,17 @@ describe("Commander provider adapters", () => {
         events.findIndex((event) => event.type === "status" && event.status === "running"),
       ).toBeGreaterThan(events.findIndex((event) => event.type === "session"));
       const textEvents = events.filter((event) => event.type === "text_delta");
-      expect(textEvents).toEqual([{ type: "text_delta", text: "  Hello  [redacted]  \n bye\t" }]);
+      expect(textEvents).toEqual([
+        {
+          type: "text_delta",
+          text: "  Hello  [redacted]  \n bye\t",
+          ...(provider === "codex"
+            ? { partId: safeTextPartId("codex", "message-1") }
+            : provider === "claude"
+              ? { partId: safeTextPartId("claude", "claude-message-0") }
+              : {}),
+        },
+      ]);
       expect(JSON.stringify(events)).not.toContain(SECRET);
       expect(JSON.stringify(events)).not.toContain("access_token");
 
@@ -460,10 +477,26 @@ describe("Commander provider adapters", () => {
       );
       expect(argv).not.toContain("--dangerously-skip-permissions");
       if (provider === "codex") {
-        expect(argv).toEqual(expect.arrayContaining(["--sandbox", "read-only", "--model", model]));
+        expect(argv).toEqual(
+          expect.arrayContaining([
+            "--sandbox",
+            "read-only",
+            "--model",
+            model,
+            "--config",
+            'model_reasoning_effort="high"',
+          ]),
+        );
       } else if (provider === "claude") {
         expect(argv).toEqual(
-          expect.arrayContaining(["--permission-mode", "plan", "--model", model]),
+          expect.arrayContaining([
+            "--permission-mode",
+            "plan",
+            "--model",
+            model,
+            "--effort",
+            "high",
+          ]),
         );
       } else {
         expect(argv).toEqual(expect.arrayContaining(["--mode", "plan", "--model", model]));
@@ -787,6 +820,21 @@ describe("Commander provider adapters", () => {
     expect(probe.models).toEqual([]);
   });
 
+  it("publishes Claude model family aliases without restricting custom model IDs", async () => {
+    const fake = await createFakeProvider("claude");
+    const probe = await probeProvider("claude", fake.executable);
+
+    expect(probe.models).toEqual([]);
+    expect(probe.capabilities.modelAliases).toEqual([
+      { id: "opus", label: "Opus" },
+      { id: "sonnet", label: "Sonnet" },
+      { id: "fable", label: "Fable" },
+      { id: "haiku", label: "Haiku" },
+    ]);
+    expect(validateProviderModel("claude", "opus", probe.models)).toBe(true);
+    expect(validateProviderModel("claude", "claude-opus-5-5", probe.models)).toBe(true);
+  });
+
   it("reads a bounded Codex catalog larger than the normal probe output limit", async () => {
     const bundledModelsOutput = JSON.stringify({
       models: [{ slug: "gpt-6-astra", visibility: "list" }],
@@ -846,8 +894,16 @@ describe("Commander provider adapters", () => {
 
     expect(result.outcome).toBe("completed");
     expect(events.filter((event) => event.type === "text_delta")).toEqual([
-      { type: "text_delta", text: "First message" },
-      { type: "text_delta", text: "Second message" },
+      {
+        type: "text_delta",
+        text: "First message",
+        partId: safeTextPartId("claude", "msg-1"),
+      },
+      {
+        type: "text_delta",
+        text: "Second message",
+        partId: safeTextPartId("claude", "msg-2"),
+      },
     ]);
   });
 

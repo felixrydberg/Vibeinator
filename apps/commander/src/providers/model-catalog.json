@@ -1,0 +1,13 @@
+{
+  "providers": {
+    "antigravity": {
+      "effortSuffixes": {
+        "low": "-low",
+        "medium": "-medium",
+        "high": "-high",
+        "xhigh": "-xhigh",
+        "max": "-max"
+      }
+    }
+  }
+}

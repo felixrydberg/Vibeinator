@@ -11,6 +11,7 @@ export interface WindowsSafeProcessInput {
   readonly platform?: NodeJS.Platform | undefined;
   readonly cwd?: string | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly showWindow?: boolean | undefined;
 }
 
 export interface WindowsSafeProcessCommand {
@@ -136,7 +137,7 @@ export function prepareWindowsSafeProcess(
         ...args,
       ],
       shell: false,
-      windowsHide: true,
+      ...(input.showWindow ? {} : { windowsHide: true }),
     };
   }
 
@@ -146,7 +147,7 @@ export function prepareWindowsSafeProcess(
       command: resolvedCommand,
       args: [...args],
       shell: false,
-      windowsHide: true,
+      ...(input.showWindow ? {} : { windowsHide: true }),
     };
   }
 
@@ -154,7 +155,7 @@ export function prepareWindowsSafeProcess(
     command: resolveWindowsComSpec(env),
     args: buildWindowsBatchCommandArgs(resolvedCommand, args),
     shell: false,
-    windowsHide: true,
+    ...(input.showWindow ? {} : { windowsHide: true }),
     windowsVerbatimArguments: true,
   };
 }

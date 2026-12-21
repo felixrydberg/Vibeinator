@@ -14,6 +14,7 @@ import type {
 } from "../../../packages/contracts/src/commander.ts";
 import { ActivityMark } from "./ActivityMark.tsx";
 import { Button, Hint, Modal, cn } from "./components/ui/controls.tsx";
+import { MessageDetails } from "./MessageDetails.tsx";
 import { dispatch, providerNames, type Snapshot } from "./types.ts";
 
 const FileDiff = memo(function FileDiff({ taskId, path }: { taskId: string; path: string }) {
@@ -326,7 +327,7 @@ export const TaskSummary = memo(function TaskSummary({ current }: { current: Sna
         if (chat && event.key === "Escape") setSelected(undefined);
       }}
     >
-      <header className="flex h-12 shrink-0 items-center justify-between border-b px-4">
+      <header className="window-controls-safe-area-start window-controls-safe-area-end flex h-10 shrink-0 items-center justify-between border-b bg-background">
         {chat ? (
           <Button variant="ghost" className="-ml-2" onClick={() => setSelected(undefined)}>
             <IconArrowLeft /> Back to summary
@@ -356,6 +357,7 @@ export const TaskSummary = memo(function TaskSummary({ current }: { current: Sna
         <>
           {!chat && <Changes taskId={current.task.id} git={overview.git} />}
           <Subagents overview={overview} chat={chat} select={setSelected} />
+          <MessageDetails current={current} />
           {chat && <SubagentChat key={selected} agent={chat} />}
         </>
       )}

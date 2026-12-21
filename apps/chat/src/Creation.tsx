@@ -1,9 +1,9 @@
 import type { GitHubIssueRef } from "../../../packages/contracts/src/commander.ts";
 import { GitHubIssues } from "./GitHubIssues.tsx";
 import { ActivityMark } from "./ActivityMark.tsx";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { IconBug, IconGitBranch, IconMessage } from "@tabler/icons-react";
-import { providerIds, providerNames, type Workspace } from "./types.ts";
+import { dispatch, providerIds, providerNames, type Workspace } from "./types.ts";
 import { Button, Checkbox, Input, Modal, Select, Textarea } from "./components/ui/controls.tsx";
 
 function suggest(text: string) {
@@ -29,37 +29,76 @@ export function Creation({
   app,
   creation,
   setCreation,
+  editingProject,
 }: {
   app: Workspace;
   creation: "project" | "thread";
   setCreation: (v: null) => void;
+  editingProject?: Workspace["project"];
 }) {
   const [kind, setKind] = useState<"feature" | "bug" | "chat">("chat");
   const [githubIssue, setGithubIssue] = useState<GitHubIssueRef>();
   const [objective, setObjective] = useState("");
+  const [projectObjective, setProjectObjective] = useState(editingProject?.objective ?? "");
   const [title, setTitle] = useState("");
   const [error, setError] = useState("");
+  const [rootPath, setRootPath] = useState(editingProject?.rootPath ?? "");
+  const [repositories, setRepositories] = useState<readonly string[]>([]);
+  const [repositoryLookup, setRepositoryLookup] = useState<
+    "loading" | "available" | "unavailable"
+  >("loading");
   const project = creation === "project";
+  const editing = project && !!editingProject;
   const auto = suggest(title + " " + objective);
   const planning = app.active?.type === "workflows.plan";
   const close = () => {
     if (!app.busy) setCreation(null);
   };
+  useEffect(() => {
+    if (!project) return;
+    const requestId = crypto.randomUUID();
+    let active = true;
+    void dispatch({ type: "projects.repositories" }, requestId)
+      .then((value) => {
+        if (!active) return;
+        if (!("repositories" in value)) throw Error("Invalid repository list");
+        setRepositories(value.repositories.map((repo) => repo.nameWithOwner));
+        setRepositoryLookup("available");
+      })
+      .catch(() => {
+        if (active) setRepositoryLookup("unavailable");
+      });
+    return () => {
+      active = false;
+      void window.commander.cancel(requestId).catch(() => {});
+    };
+  }, [project]);
   async function submit(data: FormData) {
     const get = (name: string) => String(data.get(name) ?? "").trim();
     const name = title.trim() || objective.trim().split("\n")[0].slice(0, 100);
     setError("");
     try {
-      if (project)
-        await app.run({
-          type: "projects.create",
-          name: get("name"),
-          rootPath: get("root"),
-          githubRepo: get("githubRepo") || undefined,
-          pstackEnabled: data.has("pstackEnabled"),
-          objective: objective.trim() || undefined,
-        });
-      else if (app.project) {
+      if (project) {
+        if (editingProject)
+          await app.run({
+            type: "projects.update",
+            projectId: editingProject.id,
+            name: get("name"),
+            rootPath: get("root"),
+            githubRepo: get("githubRepo"),
+            pstackEnabled: data.has("pstackEnabled"),
+            objective: projectObjective.trim(),
+          });
+        else
+          await app.run({
+            type: "projects.create",
+            name: get("name"),
+            rootPath: get("root"),
+            githubRepo: get("githubRepo") || undefined,
+            pstackEnabled: data.has("pstackEnabled"),
+            objective: projectObjective.trim() || undefined,
+          });
+      } else if (app.project) {
         if (!name) {
           setError("Describe the work or enter a thread name.");
           return;
@@ -113,7 +152,9 @@ export function Creation({
       id={project ? "project-dialog" : "task-dialog"}
       open
       onClose={close}
-      title={project ? "Create a project" : planning ? "Planning" : "New thread"}
+      title={
+        project ? (editing ? "Configure project" : "Create a project") : planning ? "Planning" : "New thread"
+      }
       className={project ? "" : "w-[556px]"}
     >
       <form
@@ -129,24 +170,65 @@ export function Creation({
             <>
               <label className="grid gap-1">
                 Project name
-                <Input id="project-name-input" name="name" required maxLength={256} />
+                <Input
+                  id="project-name-input"
+                  name="name"
+                  required
+                  maxLength={256}
+                  defaultValue={editingProject?.name}
+                />
               </label>
               <label className="grid gap-1">
                 Local folder
-                <Input
-                  id="project-root-input"
-                  name="root"
-                  required
-                  placeholder="Absolute project path"
-                />
+                <div className="flex gap-1">
+                  <Input
+                    id="project-root-input"
+                    name="root"
+                    required
+                    placeholder="Absolute project path"
+                    value={rootPath}
+                    onChange={(e) => setRootPath(e.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      void window.commander
+                        .chooseFolder(rootPath || undefined)
+                        .then((folder) => {
+                          if (folder) setRootPath(folder);
+                        })
+                        .catch((e) => setError(String(e)));
+                    }}
+                  >
+                    Browse…
+                  </Button>
+                </div>
               </label>
               <label className="grid gap-1">
                 GitHub repository (optional)
                 <Input
                   name="githubRepo"
+                  list="project-github-repositories"
                   placeholder="owner/repository or GitHub URL"
                   maxLength={180}
+                  defaultValue={editingProject?.githubRepo}
                 />
+                <datalist id="project-github-repositories">
+                  {repositories.map((repository) => (
+                    <option key={repository} value={repository} />
+                  ))}
+                </datalist>
+                {repositoryLookup === "loading" && (
+                  <span className="text-xs text-muted-foreground">
+                    Checking GitHub CLI repositories…
+                  </span>
+                )}
+                {repositoryLookup === "unavailable" && (
+                  <span className="text-xs text-muted-foreground">
+                    Enter a repository manually, or sign in with gh auth login to see suggestions.
+                  </span>
+                )}
               </label>
             </>
           ) : (
@@ -187,8 +269,8 @@ export function Creation({
               id={project ? "project-objective-input" : "task-objective-input"}
               rows={3}
               maxLength={20000}
-              value={objective}
-              onChange={(e) => setObjective(e.target.value)}
+              value={project ? projectObjective : objective}
+              onChange={(e) => project ? setProjectObjective(e.target.value) : setObjective(e.target.value)}
               placeholder={
                 kind === "bug"
                   ? "What happened, and what did you expect?"
@@ -198,7 +280,11 @@ export function Creation({
           </label>
           {project && (
             <label className="flex items-center gap-2">
-              <Checkbox name="pstackEnabled" aria-label="Set up pstack" />
+              <Checkbox
+                name="pstackEnabled"
+                aria-label="Set up pstack"
+                defaultChecked={editingProject?.pstackEnabled}
+              />
               Set up pstack for feature and bug threads
             </label>
           )}
@@ -339,7 +425,7 @@ export function Creation({
               variant="default"
               disabled={app.busy}
             >
-              {project ? "Create project" : kind === "chat" ? "Create thread" : "Start planning"}
+              {project ? editing ? "Save project" : "Create project" : kind === "chat" ? "Create thread" : "Start planning"}
             </Button>
           )}
         </footer>

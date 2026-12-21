@@ -11,6 +11,7 @@
     "./windowsProcess": "./src/windowsProcess.ts",
     "./commanderProcessTree": "./src/commanderProcessTree.ts",
     "./providerCredentials": "./src/providerCredentials.ts",
-    "./usageDisplay": "./src/usageDisplay.ts"
+    "./usageDisplay": "./src/usageDisplay.ts",
+    "./providerModelDisplay": "./src/providerModelDisplay.ts"
   }
 }
