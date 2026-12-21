@@ -203,7 +203,9 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
   if (hold) {
     setInterval(() => {}, 1000);
   } else {
-    await delay(600);
+    if (normalizedPrompt.includes("first codex turn")) {
+      while (!existsSync(new URL("./finish-first", import.meta.url))) await delay(25);
+    } else await delay(600);
     emit({ type: "item.updated", item: { type: "agent_message", id: "smoke-agent-message", text: responseStart + "response." } });
     await delay(100);
     emit({ type: "turn.completed", usage: { input_tokens: 3, output_tokens: 5, total_tokens: 8 } });
@@ -223,6 +225,7 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
     emit({type:"result",subtype:"error_during_execution"});
     process.exitCode=1;
   } else if (follow) {
+    if (!resume) process.exit(2);
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Follow start " } } });
     for (let index = 0; index < 16; index += 1) {
       await delay(120);
@@ -234,10 +237,14 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
     emit({ type: "result", subtype: "success", usage: { input_tokens: 4, output_tokens: 80, total_tokens: 84 } });
   } else if (hold) {
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Cancellation target " } } });
+    while (!existsSync(new URL("./continue-offscreen", import.meta.url))) await delay(25);
+    emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "still running" } } });
     setInterval(() => {}, 1000);
   } else {
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: resume && normalizedPrompt.includes("approved multiphase") ? "Fake Claude resumed " : "Fake Claude " } } });
-    await delay(250);
+    if (resume && normalizedPrompt.includes("approved multiphase")) {
+      while (!existsSync(new URL("./finish-plan", import.meta.url))) await delay(25);
+    } else await delay(250);
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "response." } } });
     await delay(100);
     emit({ type: "result", subtype: "success", usage: { input_tokens: 4, output_tokens: 6, total_tokens: 10 } });
@@ -381,6 +388,19 @@ try {
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
   await page.locator("#welcome-new-project").getByText("New thread").waitFor();
   await capture(page, "project-home");
+  const secondRoot = join(tempRoot, "second-project");
+  await mkdir(secondRoot);
+  await page.locator("#new-project").click();
+  await page.locator("#project-name-input").fill("Second project");
+  await page.locator("#project-root-input").fill(secondRoot);
+  await page.locator("#project-form button[type=submit]").click();
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  const project = page.locator("#projects button").filter({ hasText: "Commander smoke project" });
+  await project.click();
+  await page
+    .locator("#projects [aria-expanded=true]")
+    .filter({ hasText: "Commander smoke project" })
+    .waitFor();
 
   await configureProvider(page, "antigravity", wrapperPaths.agy);
   const agyRow = page.locator("#usage-overview button").filter({ hasText: "Antigravity" });
@@ -415,13 +435,21 @@ try {
   await capture(page, "provider-usage");
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await page.locator("#new-task").click();
+  await page.locator("#task-title-input").fill("Other thread");
+  await page.locator("#task-form button[type=submit]").click();
+  await page.locator("#task-title").getByText("Other thread").waitFor();
+  const other = () => page.locator("#tasks button").filter({ hasText: "Other thread" });
+  const origin = page
+    .locator("#projects button")
+    .filter({ hasText: "Streaming and recovery smoke" });
+  await page.locator("#new-task").click();
   await page.locator("#task-dialog").waitFor({ state: "visible" });
   await page.locator("#task-title-input").fill("Streaming and recovery smoke");
   await capture(page, "new-thread");
   await page.locator("#task-form button[type=submit]").click();
   await page.locator("#task-title").getByText("Streaming and recovery smoke").waitFor();
 
-  await page.locator("#chat-tokens").getByText("0 tokens", { exact: true }).waitFor();
+  await page.locator("#chat-tokens").getByText("0 tok", { exact: true }).waitFor();
   if ((await page.locator("#toggle-summary").getAttribute("aria-expanded")) !== "true")
     await page.locator("#toggle-summary").click();
   await page.getByText("Send a message to start this thread.").waitFor();
@@ -459,6 +487,17 @@ try {
     ),
   );
   assert.equal(await page.locator(".message-content").last().textContent(), "Fake Codex first ");
+  await other().click();
+  await page.locator("#task-title").getByText("Other thread").waitFor();
+  await origin.locator(".activity-mark").waitFor();
+  assert.equal(await other().locator(".activity-mark").count(), 0);
+  assert.equal(await page.locator("#stop-turn, #messages .message-content").count(), 0);
+  assert.ok(await page.locator("#send-turn").isDisabled());
+  await writeFile(join(fakeBin, "finish-first"), "");
+  await origin.locator(".activity-mark").waitFor({ state: "hidden" });
+  assert.ok(await page.locator("#task-title").getByText("Other thread").isVisible());
+  assert.equal(await page.locator("#messages .message-content").count(), 0);
+  await origin.click();
   await page
     .locator(".message-content")
     .filter({ hasText: "Fake Codex first response." })
@@ -466,8 +505,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
   );
-  assert.equal(await page.locator("#turn-mode").inputValue(), "resume");
-  assert.equal(await page.locator("#chat-tokens").textContent(), "8 tokens");
+  assert.equal(await page.locator("#chat-tokens").textContent(), "8 tok");
   const agentThread = (provider) =>
     page.locator("#summary-agents button").filter({ hasText: provider });
   const childChat = page.locator("#task-summary #summary-chat");
@@ -489,16 +527,15 @@ try {
 
   assert.ok(await childChat.isVisible());
   await configureProvider(page, "claude", wrapperPaths.claude);
-  assert.equal(await page.locator("#turn-mode").inputValue(), "handoff");
   await page.locator("#prompt").fill("Hand off to Claude");
   await page.locator("#send-turn").click();
+  await page.getByRole("button", { name: "Send with Claude" }).click();
   await page.locator(".message-content").filter({ hasText: "Fake Claude response." }).waitFor();
   await page.waitForFunction(
     () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
   );
-  assert.equal(await page.locator("#turn-mode").inputValue(), "resume");
 
-  assert.equal(await page.locator("#chat-tokens").textContent(), "26 tokens");
+  assert.equal(await page.locator("#chat-tokens").textContent(), "26 tok");
   await agentThread("Claude").click();
   await childChat.filter({ hasText: "The changes look good." }).waitFor();
   assert.match(await childChat.innerText(), /Review the changes/);
@@ -582,6 +619,27 @@ try {
   await page.emulateMedia({ reducedMotion: null });
   await page.locator("#stop-turn").waitFor();
   await capture(page, "generating");
+  await page.locator("#projects button").filter({ hasText: "Second project" }).click();
+  await page.locator("#welcome").waitFor();
+  await origin.locator(".activity-mark").waitFor();
+  await writeFile(join(fakeBin, "continue-offscreen"), "");
+  await page.waitForFunction(() =>
+    window.__commanderSmokeEvents.some(
+      (event) => event.type === "turn.text.delta" && event.text.includes("still running"),
+    ),
+  );
+  await origin.click();
+  await page
+    .locator("#messages .message-content")
+    .filter({ hasText: "Cancellation target still running" })
+    .waitFor();
+  assert.equal(
+    await page
+      .locator("#messages .message-content")
+      .filter({ hasText: "Hold generation for cancellation" })
+      .count(),
+    1,
+  );
   await page.locator("#stop-turn").click();
   await page.locator("#send-turn").waitFor({ state: "visible" });
   await page.waitForFunction(
@@ -615,7 +673,7 @@ try {
   await page.locator("#configure-provider").click();
   await page.locator("#show-usage").click();
   await page.locator("#usage-result").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#chat-tokens").textContent(), "110 tokens · 4/5 turns");
+  assert.equal(await page.locator("#chat-tokens").textContent(), "110 tok");
   assert.match(await page.locator("#usage-result").textContent(), /82% left/);
   assert.match(await page.locator("#usage-result").textContent(), /94 total/);
   const meters = page.locator("#usage-result").getByRole("meter");
@@ -673,7 +731,7 @@ try {
     .getByText(/82% left.*stale/)
     .waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "claude");
-  assert.equal(await page.locator("#chat-tokens").textContent(), "110 tokens · 4/5 turns");
+  assert.equal(await page.locator("#chat-tokens").textContent(), "110 tok");
   if ((await page.locator("#toggle-summary").getAttribute("aria-expanded")) !== "true")
     await page.locator("#toggle-summary").click();
   await agentThread("Claude").click();
@@ -736,6 +794,14 @@ try {
   await page.getByRole("checkbox", { name: "Allow workspace writes", exact: true }).check();
   assert.match(await page.locator("#workflow-reuse-note").textContent(), /reus|resum/i);
   await page.locator("#workflow-implement-button").click();
+  await page.locator("#messages").getByText("Fake Claude resumed", { exact: true }).waitFor();
+  await other().click();
+  await page.locator("#task-title").getByText("Other thread").waitFor();
+  const implementation = page.locator("#tasks button").filter({ hasText: "Compare audit designs" });
+  await implementation.locator(".activity-mark").waitFor();
+  await implementation.click();
+  await page.locator("#stop-turn").waitFor();
+  await writeFile(join(fakeBin, "finish-plan"), "");
   await page.locator("#workflow-phase").getByText("implemented", { exact: true }).waitFor();
   if ((await page.locator("#workflow-toggle").getAttribute("aria-expanded")) === "false")
     await page.locator("#workflow-toggle").click();
@@ -744,15 +810,15 @@ try {
     .locator(".message-content")
     .filter({ hasText: "Fake Claude resumed response." })
     .waitFor({ state: "attached" });
-  assert.equal(await page.locator("#chat-tokens").textContent(), "28 tokens");
+  assert.equal(await page.locator("#chat-tokens").textContent(), "28 tok");
   await page.locator("#workflow-verify-provider").selectOption("codex");
   await page.locator("#workflow-verify-button").click();
-  await page.locator("#chat-tokens").getByText("36 tokens", { exact: true }).waitFor();
+  await page.locator("#chat-tokens").getByText("36 tok", { exact: true }).waitFor();
   await gracefulQuit();
   await launch();
   page = await electronApp.firstWindow();
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.locator("#chat-tokens").getByText("36 tokens", { exact: true }).waitFor();
+  await page.locator("#chat-tokens").getByText("36 tok", { exact: true }).waitFor();
   await page.locator("#workflow-panel").waitFor();
   await page.locator("#expand-plans").click();
   await page.locator("#plan-reader-content").waitFor();

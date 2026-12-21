@@ -110,15 +110,7 @@ function TokenUsageHint({ summary, usage }: { summary: string; usage: CommanderT
   );
 }
 
-function Thread({
-  app,
-  requestId,
-  showNavigation,
-}: {
-  app: Workspace;
-  requestId: string | null;
-  showNavigation: () => void;
-}) {
+function Thread({ app, showNavigation }: { app: Workspace; showNavigation: () => void }) {
   const current = app.current!;
   const phase = current.workflow?.phase;
   const [expanded, setExpanded] = useState(phase === "compare" || phase === "paused");
@@ -126,15 +118,12 @@ function Thread({
   useEffect(() => {
     setExpanded(phase === "compare" || phase === "paused");
   }, [phase]);
-  const showing = !!phase && expanded && (!app.busy || app.active?.type === "workflows.synthesize");
+  const showing =
+    !!phase && expanded && (!app.active || app.active.type === "workflows.synthesize");
   const target = recoveryTarget(current);
-  const streaming =
-    app.active?.type.startsWith("turns.") ||
-    app.active?.type === "workflows.implement" ||
-    app.active?.type === "workflows.verify";
   return (
     <section id="chat" className="relative isolate flex min-h-0 flex-1 flex-col">
-      {!showing && !current.messages.length && !streaming && <AsciiWaveBackground />}
+      {!showing && !current.messages.length && !app.stream && <AsciiWaveBackground />}
       <Recovery key={target?.id} app={app} />
       {phase && (
         <Workflow
@@ -152,7 +141,7 @@ function Thread({
           }}
         />
       )}
-      <Transcript app={app} requestId={requestId} hidden={showing} />
+      <Transcript app={app} hidden={showing} />
       {current.task.archivedAt ? (
         <div className="mx-auto w-full max-w-[820px] px-6 pb-5 pt-2">
           <div
@@ -200,7 +189,7 @@ function Thread({
 }
 
 function App() {
-  const { app, requestId, loading } = useWorkspace();
+  const { app, loading } = useWorkspace();
   const [dark, setDark] = useState(() => localStorage.getItem("commander.theme") === "dark");
   const [nav, setNav] = useState(true);
   const [summary, setSummary] = useState(() => {
@@ -343,12 +332,7 @@ function App() {
             </div>
           )}
           {current ? (
-            <Thread
-              showNavigation={() => setNav(true)}
-              app={app}
-              requestId={requestId}
-              key={current.task.id}
-            />
+            <Thread showNavigation={() => setNav(true)} app={app} key={current.task.id} />
           ) : (
             <section
               id="welcome"
@@ -375,7 +359,7 @@ function App() {
               <Button
                 id="welcome-new-project"
                 variant="default"
-                disabled={loading}
+                disabled={loading || app.busy}
                 onClick={() => setCreation(app.project ? "thread" : "project")}
               >
                 {app.project ? (

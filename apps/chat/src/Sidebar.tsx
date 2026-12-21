@@ -33,6 +33,7 @@ export function Sidebar({
   onConfigureProject: (project: NonNullable<Workspace["project"]>) => void;
 }) {
   const [query, setQuery] = useState("");
+  const navigationLocked = app.busy && !app.runningTask;
   const [projectMenu, setProjectMenu] = useState<{ id: string; name: string; x: number; y: number } | null>(null);
   const [threadMenu, setThreadMenu] = useState<{ id: string; name: string; x: number; y: number } | null>(null);
   const [deleteThread, setDeleteThread] = useState<{ id: string; name: string } | null>(null);
@@ -130,6 +131,8 @@ export function Sidebar({
       <nav id="projects" aria-label="Projects" className="min-h-24 flex-1 space-y-1 overflow-y-auto">
         {app.projects.map((project) => {
           const active = project.id === app.project?.id;
+          const runningHere = app.runningTask?.projectId === project.id ? app.runningTask : null;
+          const threads = active ? app.tasks : runningHere ? [runningHere] : [];
           const Folder = active ? IconFolderOpen : IconFolder;
           return (
             <div key={project.id} className="group/project relative">
@@ -137,7 +140,7 @@ export function Sidebar({
                 className="item-button min-h-5 w-full justify-start gap-1 rounded-md px-1 pr-7"
                 variant="ghost"
                 aria-expanded={active}
-                disabled={app.busy}
+                disabled={navigationLocked}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -151,18 +154,17 @@ export function Sidebar({
                 <Folder />
                 <span className="truncate">{project.name}</span>
               </Button>
-              {active && !app.archivedOnly && (
-                <div id="tasks" className="ml-3.5 mt-1 space-y-1 border-l border-border/70 py-0.5 pl-2">
-                {app.tasks
-                    .filter((t) => t.title.toLowerCase().includes(query.trim().toLowerCase()))
+              {(active || runningHere) && !app.archivedOnly && (
+                <div id={active ? "tasks" : undefined} className="ml-3.5 mt-1 space-y-1 border-l border-border/70 py-0.5 pl-2">
+                  {threads
+                    .filter(
+                      (t) =>
+                        t.id === runningHere?.id ||
+                        t.title.toLowerCase().includes(query.trim().toLowerCase()),
+                    )
                     .map((t) => {
                       const selected = app.current?.task.id === t.id;
-                      const running =
-                        selected &&
-                        !!app.active &&
-                        (app.active.type.startsWith("turns.") ||
-                          app.active.type === "workflows.implement" ||
-                          app.active.type === "workflows.verify");
+                      const running = runningHere?.id === t.id;
                       const Icon =
                         t.status === "completed"
                           ? IconCircleCheck
@@ -179,7 +181,7 @@ export function Sidebar({
                           )}
                           variant="ghost"
                           aria-current={selected}
-                          disabled={app.busy}
+                          disabled={navigationLocked}
                           onClick={() => void app.selectTask(t.id)}
                           onContextMenu={(event) => {
                             event.preventDefault();
@@ -206,15 +208,15 @@ export function Sidebar({
                         </Button>
                       );
                     })}
-                  {!app.tasks.length && (
+                  {!threads.length && (
                     <p className="p-2 text-xs text-muted-foreground">{app.archivedOnly ? "No archived threads" : "No threads yet"}</p>
                   )}
-                  {matches.map((m) => (
+                  {active && matches.map((m) => (
                     <button
                       type="button"
                       className="block w-full truncate rounded-sm p-2 text-left text-xs hover:bg-accent"
                       key={m.id}
-                      disabled={app.busy}
+                      disabled={navigationLocked}
                       onClick={() => {
                         void app.selectTask(m.taskId);
                         setQuery("");

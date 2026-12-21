@@ -333,18 +333,18 @@ export function Composer({
                 </Menu.Positioner>
               </Menu.Portal>
             </Menu.Root>
-            <Hint label={app.busy ? "Stop generation" : "Send · Enter"}>
+            <Hint label={app.stream ? "Stop generation" : "Send · Enter"}>
               <Button
-                id={app.busy ? "stop-turn" : "send-turn"}
-                type={app.busy ? "button" : "submit"}
-                variant={app.busy ? "destructive" : "default"}
+                id={app.stream ? "stop-turn" : "send-turn"}
+                type={app.stream ? "button" : "submit"}
+                variant={app.stream ? "destructive" : "default"}
                 size="icon"
                 className="rounded-full"
-                aria-label={app.busy ? "Stop" : "Send"}
-                disabled={!app.busy && disabled}
-                onClick={app.busy ? app.stop : undefined}
+                aria-label={app.stream ? "Stop" : "Send"}
+                disabled={!app.stream && disabled}
+                onClick={app.stream ? app.stop : undefined}
               >
-                {app.busy ? <IconPlayerStopFilled /> : <IconArrowUp />}
+                {app.stream ? <IconPlayerStopFilled /> : <IconArrowUp />}
               </Button>
             </Hint>
           </div>

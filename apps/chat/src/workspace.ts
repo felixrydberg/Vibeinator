@@ -1,3 +1,4 @@
+import { createStream } from "./liveStream.ts";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type {
   CommanderCommand,
@@ -16,7 +17,11 @@ function saved(key: string) {
   return localStorage.getItem("commander." + key) ?? "";
 }
 async function snapshot(id: string): Promise<Snapshot> {
-  const result = await dispatch({ type: "tasks.get", taskId: id });
+  let result = await dispatch({ type: "tasks.get", taskId: id });
+  if ("workflow" in result && result.workflow && result.workflow.activeTaskId !== id) {
+    id = result.workflow.activeTaskId;
+    result = await dispatch({ type: "tasks.get", taskId: id });
+  }
   if (!("task" in result)) throw Error("Thread unavailable");
   const messages: CommanderMessage[] = [];
   let afterOrdinal = 0;
@@ -38,6 +43,25 @@ async function snapshot(id: string): Promise<Snapshot> {
   };
 }
 
+type Operation = {
+  id: string;
+  command: CommanderCommand;
+  origin: Snapshot | null;
+  stream: ReturnType<typeof createStream> | null;
+};
+function streamsResponse(command: CommanderCommand) {
+  switch (command.type) {
+    case "turns.start":
+    case "turns.resume":
+    case "turns.handoff":
+    case "turns.continue":
+    case "workflows.implement":
+    case "workflows.verify":
+      return true;
+    default:
+      return false;
+  }
+}
 type Selection = Pick<Workspace, "project" | "projects" | "tasks" | "current">;
 const empty: Selection = { projects: [], project: null, tasks: [], current: null };
 export function useWorkspace() {
@@ -54,10 +78,9 @@ export function useWorkspace() {
   const [providers, setProviders] = useState(new Map<CommanderProvider, CommanderProviderStatus>());
   const [usage, setUsage] = useState(new Map<CommanderProvider, CommanderProviderUsage>());
   const requests = useRef(new Map<CommanderProvider, Promise<CommanderProviderUsage>>());
-  const [active, setActive] = useState<CommanderCommand | null>(null);
+  const [operation, setOperation] = useState<Operation | null>(null);
   const [events, setEvents] = useState<CommanderEvent[]>([]);
-  const request = useRef<string | null>(null);
-  const [requestId, setRequestId] = useState<string | null>(null);
+  const request = useRef<Operation | null>(null);
   const setProvider = useCallback((id: CommanderProvider) => {
     choose(id);
     setModel("");
@@ -203,8 +226,19 @@ export function useWorkspace() {
           if (!("tasks" in result)) throw Error("Could not load threads");
           tasks = result.tasks;
         }
-        const current = tasks.some((t) => t.id === taskId) ? await snapshot(taskId) : null;
+        const origin = request.current?.origin;
+        const current =
+          origin?.task.id === taskId
+            ? origin
+            : tasks.some((t) => t.id === taskId)
+              ? await snapshot(taskId)
+              : null;
         if (ticket !== version.current) return;
+        // Implementation can promote a different planner's task while this chat is streaming.
+        if (origin?.workflow && request.current?.origin === origin) {
+          const plans = origin.workflow.plans;
+          tasks = tasks.map((t) => (plans.some((p) => p.taskId === t.id) ? origin.task : t));
+        }
         setSelection({ projects, project, tasks, current });
         localStorage.setItem("commander.projectId", project?.id ?? "");
         localStorage.setItem("commander.taskId", current?.task.id ?? "");
@@ -221,12 +255,12 @@ export function useWorkspace() {
     void load(saved("projectId"), saved("taskId"));
     void refreshProviders().catch((e) => notify(String(e)));
     return window.commander.onEvent((event) => {
-      if (
-        event.requestId !== request.current ||
-        event.type === "turn.text.delta" ||
-        event.type === "turn.text.part"
-      )
+      const pending = request.current;
+      if (event.requestId !== pending?.id) return;
+      if (event.type === "turn.text.delta" || event.type === "turn.text.part") {
+        pending.stream?.append(event);
         return;
+      }
       if (event.type === "turn.finished") refreshUsage();
       setEvents((old) => [...old.slice(-99), event]);
     });
@@ -252,13 +286,16 @@ export function useWorkspace() {
   async function run(command: CommanderCommand): Promise<CommanderValue> {
     if (request.current) throw Error("Wait for the current operation to finish.");
     const id = crypto.randomUUID();
-    request.current = id;
-    setRequestId(id);
-    setActive(command);
+    const stream = streamsResponse(command) ? createStream() : null;
+    const origin = stream || command.type === "workflows.synthesize" ? selection.current : null;
+    const pending = { id, command, origin, stream };
+    request.current = pending;
+    setOperation(pending);
     setEvents([]);
     notify("");
     try {
       const value = await dispatch(command, id);
+      if (origin) return value;
       if (command.type.startsWith("providers.")) {
         if ("provider" in value) {
           requests.current.delete(value.provider.provider);
@@ -275,18 +312,7 @@ export function useWorkspace() {
           archivedOnlyRef.current = false;
           setArchivedOnlyState(false);
         }
-        const thread = await load(
-          value.task.projectId,
-          value.task.id,
-          archiveCommand ? false : undefined,
-        );
-        if (command.type === "workflows.implement" || command.type === "workflows.verify") {
-          const last = thread?.turns.at(-1);
-          if (last && last.provider !== "unknown") {
-            setProvider(last.provider);
-            setModel(last.model ?? "");
-          }
-        }
+        await load(value.task.projectId, value.task.id, archiveCommand ? false : undefined);
       } else if (command.type === "projects.update" || command.type === "projects.delete")
         await refresh();
       else if ("project" in value) await load(value.project.id, "");
@@ -294,31 +320,60 @@ export function useWorkspace() {
       return value;
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e));
-      await refresh();
+      if (!origin) await refresh();
       throw e;
     } finally {
+      if (origin) {
+        try {
+          const thread = await snapshot(origin.task.id);
+          const originId = origin.task.id;
+          if (originId !== thread.task.id && saved("taskId") === originId) {
+            localStorage.setItem("commander.taskId", thread.task.id);
+          }
+          setSelection((selected) => ({
+            ...selected,
+            tasks: selected.tasks.map((task) => (task.id === originId ? thread.task : task)),
+            current: selected.current?.task.id === originId ? thread : selected.current,
+          }));
+          if (
+            (command.type === "workflows.implement" || command.type === "workflows.verify") &&
+            saved("taskId") === thread.task.id
+          ) {
+            const last = thread.turns.at(-1);
+            if (last && last.provider !== "unknown") {
+              setProvider(last.provider);
+              setModel(last.model ?? "");
+            }
+          }
+        } catch (error) {
+          notify(String(error));
+        }
+      }
       request.current = null;
-      setRequestId(null);
-      setActive(null);
+      setOperation(null);
       setEvents([]);
     }
   }
   function stop() {
-    const id = request.current;
-    if (!id) return;
+    const id = operation?.id;
+    if (!visible || !id || id !== request.current?.id) return;
     void window.commander
       .cancel(id)
       .then((accepted) => {
-        if (!accepted && request.current === id) notify("The operation has already finished.");
+        if (!accepted && request.current?.id === id) notify("The operation has already finished.");
       })
       .catch((e) => notify(String(e)));
   }
+  const runningTask = operation?.origin?.task ?? null;
+  const visible = !runningTask || runningTask.id === selection.current?.task.id;
   const app: Workspace = {
     ...selection,
     archivedOnly,
-    active,
-    busy: !!active,
-    events,
+    active: visible ? (operation?.command ?? null) : null,
+    stream: visible ? (operation?.stream ?? null) : null,
+    runningTask,
+    busy: !!operation,
+    events: visible ? events : [],
     error,
     notify,
     provider,
@@ -333,7 +388,7 @@ export function useWorkspace() {
     stop,
     refresh,
     selectProject: async (id) => {
-      if (!request.current) {
+      if (!request.current || request.current.origin) {
         notify("");
         archivedOnlyRef.current = false;
         setArchivedOnlyState(false);
@@ -341,13 +396,14 @@ export function useWorkspace() {
       }
     },
     selectTask: async (id) => {
-      if (!request.current) {
+      if (!request.current || request.current.origin) {
         notify("");
-        const task = selection.tasks.find((item) => item.id === id);
+        const task =
+          runningTask?.id === id ? runningTask : selection.tasks.find((item) => item.id === id);
         await load(task?.projectId ?? selection.project?.id ?? "", id, archivedOnlyRef.current);
       }
     },
     openArchivedTask,
   };
-  return { app, requestId, loading };
+  return { app, loading };
 }

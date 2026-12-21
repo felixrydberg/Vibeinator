@@ -19,16 +19,15 @@ export function ActivityMark() {
   );
 }
 
-export function ElapsedTime() {
-  const [seconds, setSeconds] = useState(0);
+export function ElapsedTime({ start }: { start: number }) {
+  const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - start) / 1000));
   useEffect(() => {
-    const start = performance.now();
     const timer = window.setInterval(
       () => setSeconds(Math.floor((performance.now() - start) / 1000)),
       1000,
     );
     return () => window.clearInterval(timer);
-  }, []);
+  }, [start]);
   if (!seconds) return null;
   return (
     <span role="timer" className="tabular-nums">

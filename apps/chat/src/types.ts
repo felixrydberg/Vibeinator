@@ -1,3 +1,4 @@
+import type { createStream } from "./liveStream.ts";
 import type {
   CommanderResult,
   CommanderCommand,
@@ -42,6 +43,8 @@ export type Workspace = {
   run: (command: CommanderCommand) => Promise<CommanderValue>;
   stop: () => void;
   busy: boolean;
+  runningTask: CommanderTask | null;
+  stream: ReturnType<typeof createStream> | null;
   active: CommanderCommand | null;
   events: readonly CommanderEvent[];
   error: string;
