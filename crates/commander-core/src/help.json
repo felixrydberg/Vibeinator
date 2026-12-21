@@ -36,7 +36,7 @@
     {
       "name": "task create",
       "summary": "Create a task with its objective, finish condition, permission profile, kind, and optional pinned mode.",
-      "usage": "commander task create <project-id> <title...> [--objective <text>] [--finish-condition <text>] [--permission-profile <read-only|workspace-write>] [--kind <standard|seat>|--seat] [--pin <instruction>] [--pin-path <abs-path>]"
+      "usage": "commander task create <project-id> <title...> [--objective <text>] [--finish-condition <text>] [--permission-profile <read-only|workspace-write>] [--kind <standard|seat>|--seat] [--pin <instruction>] [--pin-path <abs-path>] [--sandbox [--template <reference>] [--port <ports>]]"
     },
     {
       "name": "task show",
@@ -62,6 +62,41 @@
       "name": "task update",
       "summary": "Update a task title, objective, finish condition, status, permission profile, or pinned mode.",
       "usage": "commander task update <task-id> [--title <title>] [--objective <text>] [--finish-condition <text>] [--status <status>] [--permission-profile <read-only|workspace-write>] [--pin <instruction>] [--pin-path <abs-path>|--clear-pin-path]"
+    },
+    {
+      "name": "task sandbox create",
+      "summary": "Provision a task worktree and local Docker sandbox with sbx and optional .commander-sandbox.json defaults.",
+      "usage": "commander task sandbox create <task-id> [--base <branch>] [--template <reference>] [--port <ports>]"
+    },
+    {
+      "name": "task sandbox exec",
+      "summary": "Run a command in the sandbox. Use --detach for a service.",
+      "usage": "commander task sandbox exec <task-id> [--detach] -- <command> [arguments...]"
+    },
+    {
+      "name": "task sandbox status",
+      "summary": "Inspect the task sandbox and published ports.",
+      "usage": "commander task sandbox status <task-id>"
+    },
+    {
+      "name": "task sandbox stop",
+      "summary": "Stop the task sandbox.",
+      "usage": "commander task sandbox stop <task-id>"
+    },
+    {
+      "name": "task sandbox restart",
+      "summary": "Restart the task sandbox.",
+      "usage": "commander task sandbox restart <task-id>"
+    },
+    {
+      "name": "task sandbox rebuild",
+      "summary": "Replace the task sandbox and retain its worktree.",
+      "usage": "commander task sandbox rebuild <task-id>"
+    },
+    {
+      "name": "task sandbox remove",
+      "summary": "Remove the task sandbox and retain its worktree.",
+      "usage": "commander task sandbox remove <task-id>"
     },
     {
       "name": "task worktree create",

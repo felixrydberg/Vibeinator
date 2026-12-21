@@ -107,6 +107,99 @@ async fn use_last_route(
     Ok(())
 }
 
+async fn sandbox_task(
+    client: &mut Client,
+    command: CommanderCommand,
+) -> Result<Box<commander_protocol::CommanderTask>, ServerProtocolError> {
+    match client
+        .dispatch(command, |_| {}, std::future::pending())
+        .await?
+    {
+        CommanderResult::Ok {
+            value: CommanderValue::Task { task, .. } | CommanderValue::Worktree { task, .. },
+            ..
+        } => Ok(task),
+        CommanderResult::Err { error, .. } => {
+            Err(ServerProtocolError::new("SANDBOX_FAILED", error.message))
+        }
+        _ => Err(ServerProtocolError::new(
+            "INVALID_RESPONSE",
+            "Expected a task",
+        )),
+    }
+}
+
+async fn execute_sandbox(
+    home: &Path,
+    command: CommanderCommand,
+    action: commander_core::sandbox::Action,
+    config: Option<commander_core::sandbox::Config>,
+    json: bool,
+) -> Result<u8, ServerProtocolError> {
+    use commander_core::sandbox;
+    use CommanderCommand::{TasksCreate, TasksGet, TasksWorktreeCreate};
+    let (lookup, base_branch) = match command {
+        TasksWorktreeCreate {
+            task_id,
+            base_branch,
+        } => (TasksGet { task_id }, base_branch),
+        TasksCreate { ref project_id, .. } if !project_id.starts_with("commander:project:") => {
+            return Err(ServerProtocolError::new(
+                "INVALID_INPUT",
+                "Sandbox creation requires a local project",
+            ))
+        }
+        other => (other, None),
+    };
+    let mut client = connect_or_start(home, Lifecycle::OnDemand, 0).await?;
+    let mut task = sandbox_task(&mut client, lookup).await?;
+    let task_id = task.id.clone();
+    let failure = |reason: String| {
+        ServerProtocolError::new("SANDBOX_FAILED", format!("Task {task_id}: {reason}"))
+    };
+    if matches!(action, sandbox::Action::Create) {
+        if task.archived_at.is_some()
+            || !task.project_id.starts_with("commander:project:")
+            || !task.id.starts_with("commander:task:")
+        {
+            return Err(failure(
+                "Sandbox creation requires an active task in a local project".into(),
+            ));
+        }
+        task = sandbox_task(
+            &mut client,
+            TasksWorktreeCreate {
+                task_id: task_id.clone(),
+                base_branch,
+            },
+        )
+        .await
+        .map_err(|e| failure(e.message))?;
+    }
+    let _ = client.shutdown(true).await;
+    let report = sandbox::run(home, &task, action, config)
+        .await
+        .map_err(failure)?;
+    let code = report.exit_code.unwrap_or(0);
+    if json {
+        println!(
+            "{}",
+            json!({"ok":code==0,"taskId":task_id,"sandbox":report})
+        );
+    } else {
+        eprintln!("Task {task_id} · {} · {}", report.name, report.state);
+        for port in report.ports {
+            eprintln!("{port}");
+        }
+        print!("{}", report.stdout);
+        eprint!("{}", report.stderr);
+        if report.truncated {
+            eprintln!("Sandbox output truncated.");
+        }
+    }
+    Ok(u8::try_from(code).unwrap_or(1))
+}
+
 async fn execute(input: Input) -> Result<u8, ServerProtocolError> {
     let Input { action, json } = input;
     let home = resolve_commander_home(None);
@@ -158,6 +251,22 @@ async fn execute(input: Input) -> Result<u8, ServerProtocolError> {
                 return Ok(130);
             }
             return Ok(format::result(&response?, json));
+        }
+        Action::Sandbox {
+            command,
+            action,
+            config,
+        } => {
+            let exec = matches!(action, commander_core::sandbox::Action::Exec { .. });
+            return tokio::select! {
+                _=tokio::signal::ctrl_c()=>{
+                    if exec {
+                        eprintln!("The command may still be running. Use commander task sandbox stop <task-id> to stop the container.");
+                    }
+                    Ok(130)
+                },
+                result=execute_sandbox(&home,command,action,config,json)=>result,
+            };
         }
         Action::Migrate(path) => {
             let _guard = offline_guard(&home).await?;
