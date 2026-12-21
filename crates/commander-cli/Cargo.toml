@@ -1,0 +1,21 @@
+[package]
+name = "commander-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "commander"
+path = "src/main.rs"
+
+[dependencies]
+commander-protocol = { path = "../commander-protocol" }
+commander-core = { path = "../commander-core" }
+commander-server = { path = "../commander-server" }
+chrono.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rusqlite.workspace = true

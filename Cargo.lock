@@ -101,6 +101,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "commander-cli"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "commander-core",
+ "commander-protocol",
+ "commander-server",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "commander-core"
 version = "0.1.0"
 dependencies = [
@@ -130,6 +144,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "commander-server"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "commander-core",
+ "commander-protocol",
+ "hex",
+ "rand",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -3,6 +3,8 @@ resolver = "2"
 members = [
   "crates/commander-protocol",
   "crates/commander-core",
+  "crates/commander-server",
+  "crates/commander-cli",
 ]
 
 [workspace.package]
