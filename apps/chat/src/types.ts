@@ -44,6 +44,7 @@ export type Workspace = {
   stop: () => void;
   busy: boolean;
   runningTasks: ReadonlyMap<string, CommanderTask>;
+  unreadTasks: ReadonlyMap<string, CommanderTask>;
   canSend: boolean;
   navigationLocked: boolean;
   drafts: Map<string, string>;

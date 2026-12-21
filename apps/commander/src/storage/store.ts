@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { redactProviderCredentials } from "../../../../packages/shared/src/providerCredentials.ts";
 
 const APPLICATION_ID = 0x434d4452;
-export const LATEST_SCHEMA_VERSION = 15;
+export const LATEST_SCHEMA_VERSION = 16;
 const MIN_SUPPORTED_LEGACY_VERSION = 141;
 const MAX_SUPPORTED_LEGACY_VERSION = 147;
 const SENSITIVE_KEY =
@@ -519,6 +519,16 @@ const migrations: readonly Migration[] = [
       addColumnIfMissing(db, "tasks", "archived_at", "TEXT");
       addColumnIfMissing(db, "tasks", "deleted_at", "TEXT");
     },
+  },
+  {
+    version: 16,
+    run: (db) =>
+      addColumnIfMissing(
+        db,
+        "tasks",
+        "unread",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (unread IN (0,1))",
+      ),
   },
 ];
 

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type {
   CommanderProvider,
   CommanderResult,
+  CommanderTask,
 } from "../../../packages/contracts/src/commander.ts";
 import type { ProviderProbe } from "../../../packages/contracts/src/providerCli.ts";
 import { spawnProcess } from "../../../packages/shared/src/processRuntime.ts";
@@ -156,6 +157,47 @@ function waitForOutput(child: ChildProcess, marker: string): Promise<string> {
 }
 
 describe("Commander session lifecycle", () => {
+  it("persists unread thread state across restart and clears it when read", async () => {
+    const home = newHome();
+    const commander = openCommander({ home });
+    const { taskId, projectId } = await createProjectTask(commander, "Unread thread");
+    try {
+      const before = expectSuccess<{ task: CommanderTask }>(
+        await commander.dispatch({ type: "tasks.get", taskId }),
+      );
+      expect(before.task.unread).toBe(false);
+
+      const marked = expectSuccess<{ task: CommanderTask }>(
+        await commander.dispatch({ type: "tasks.update", taskId, unread: true }),
+      );
+      expect(marked.task).toMatchObject({ unread: true, updatedAt: before.task.updatedAt });
+      expect(
+        expectSuccess<{ tasks: CommanderTask[] }>(
+          await commander.dispatch({ type: "tasks.list", projectId, unreadOnly: true }),
+        ).tasks.map((task) => task.id),
+      ).toEqual([taskId]);
+    } finally {
+      await commander.close();
+    }
+
+    const reopened = openCommander({ home });
+    try {
+      expect(
+        expectSuccess<{ task: CommanderTask }>(
+          await reopened.dispatch({ type: "tasks.get", taskId }),
+        ).task.unread,
+      ).toBe(true);
+      expectSuccess(await reopened.dispatch({ type: "tasks.update", taskId, unread: false }));
+      expect(
+        expectSuccess<{ tasks: CommanderTask[] }>(
+          await reopened.dispatch({ type: "tasks.list", projectId, unreadOnly: true }),
+        ).tasks,
+      ).toEqual([]);
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it("keeps recorded subagents separate from parent messages and other tasks after restart", async () => {
     const home = newHome();
     const commander = openCommander({

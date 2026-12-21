@@ -231,6 +231,7 @@ function taskFromRow(value: SqlRow | undefined): CommanderTask {
   const kind = value.kind === "seat" ? "seat" : "standard";
   return {
     archivedAt: typeof value.archived_at === "string" ? value.archived_at : null,
+    unread: Number(value.unread) === 1,
     id: String(value.id),
     projectId: String(value.project_id),
     title: String(value.title),
@@ -2025,6 +2026,7 @@ function updateTask(
   const status = command.status ?? existing.status;
   const permissionProfile = command.permissionProfile ?? existing.permissionProfile;
   const pinnedInstruction = command.pinnedInstruction ?? existing.pinnedInstruction;
+  const unread = command.unread ?? existing.unread;
   let pinnedPath = existing.pinnedPath;
   if (command.pinnedPath !== undefined) {
     try {
@@ -2044,12 +2046,14 @@ function updateTask(
     ...(permissionProfile !== existing.permissionProfile ? ["permissionProfile" as const] : []),
     ...(pinnedInstruction !== existing.pinnedInstruction ? ["pinnedInstruction" as const] : []),
     ...(pinnedPath !== existing.pinnedPath ? ["pinnedPath" as const] : []),
+    ...(unread !== existing.unread ? ["unread" as const] : []),
   ];
   if (changedFields.length === 0) return existing;
+  const updatedAt = changedFields.every((field) => field === "unread") ? existing.updatedAt : now();
   const completedAt = status === "completed" ? (existing.completedAt ?? now()) : null;
   transaction(db, () => {
     db.prepare(
-      "UPDATE tasks SET title=?,objective=?,finish_condition=?,status=?,permission_profile=?,pinned_instruction=?,pinned_path=?,updated_at=?,completed_at=? WHERE id=?",
+      "UPDATE tasks SET title=?,objective=?,finish_condition=?,status=?,permission_profile=?,pinned_instruction=?,pinned_path=?,unread=?,updated_at=?,completed_at=? WHERE id=?",
     ).run(
       title,
       objective,
@@ -2058,7 +2062,8 @@ function updateTask(
       permissionProfile,
       pinnedInstruction,
       pinnedPath,
-      now(),
+      unread ? 1 : 0,
+      updatedAt,
       completedAt,
       command.taskId,
     );
@@ -2248,7 +2253,7 @@ function requestedValue(
       );
       const tasks = rows(
         db,
-        `${visibleTasks} AND ${command.archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"} ${command.status ? "AND status=?" : ""} ORDER BY updated_at DESC,id`,
+        `${visibleTasks} AND ${command.archived ? "archived_at IS NOT NULL" : "archived_at IS NULL"} ${command.status ? "AND status=?" : ""} ${command.unreadOnly ? "AND unread=1" : ""} ORDER BY updated_at DESC,id`,
         ...(command.status ? [project.id, command.status] : [project.id]),
       ).map((item) => taskFromRow(item));
       return { tasks };

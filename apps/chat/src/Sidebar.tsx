@@ -9,6 +9,7 @@ import {
   IconMessage,
   IconCircleCheck,
   IconAlertCircle,
+  IconStarFilled,
   IconSettings,
   IconPin,
   IconArchive,
@@ -153,7 +154,9 @@ export function Sidebar({
           const active = project.id === app.project?.id;
           const threads = active
             ? app.tasks
-            : [...runningTasks.values()].filter((t) => t.projectId === project.id);
+            : [...new Map([...app.unreadTasks, ...runningTasks]).values()].filter(
+                (t) => t.projectId === project.id,
+              );
           const Folder = active ? IconFolderOpen : IconFolder;
           return (
             <div key={project.id} className="group/project relative">
@@ -225,21 +228,27 @@ export function Sidebar({
                               });
                           }}
                         >
-                          {running ? (
-                            <>
-                              <ActivityMark />
-                              <span className="sr-only">Running</span>
-                            </>
-                          ) : (
-                            <Icon
-                              aria-label={t.status}
-                              className={cn(
-                                "text-muted-foreground",
-
-                                Icon === IconAlertCircle && "text-destructive",
-                              )}
-                            />
-                          )}
+                          <span className="grid size-[18px] shrink-0 place-items-center">
+                            {running ? (
+                              <>
+                                <ActivityMark />
+                                <span className="sr-only">Running</span>
+                              </>
+                            ) : app.unreadTasks.has(t.id) ? (
+                              <>
+                                <IconStarFilled className="size-3.5 text-blue-500 dark:text-blue-400" />
+                                <span className="sr-only">Unread</span>
+                              </>
+                            ) : (
+                              <Icon
+                                aria-label={t.status}
+                                className={cn(
+                                  "size-3.5 text-muted-foreground",
+                                  Icon === IconAlertCircle && "text-destructive",
+                                )}
+                              />
+                            )}
+                          </span>
                           <span className="truncate">{t.title}</span>
                         </Button>
                       );

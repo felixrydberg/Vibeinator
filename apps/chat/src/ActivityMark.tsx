@@ -10,7 +10,7 @@ export function ActivityMark() {
     >
       <span className="block">
         {frames.map((glyph) => (
-          <span className="block h-[18px]" key={glyph}>
+          <span className="grid h-[18px] place-items-center leading-none" key={glyph}>
             {glyph}
           </span>
         ))}

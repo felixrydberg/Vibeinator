@@ -119,7 +119,13 @@ export type CommanderCommand =
     }
   | { type: "projects.issues"; projectId: string }
   | { type: "projects.repositories" }
-  | { type: "tasks.list"; projectId: string; status?: CommanderTaskStatus; archived?: boolean }
+  | {
+      type: "tasks.list";
+      projectId: string;
+      status?: CommanderTaskStatus;
+      archived?: boolean;
+      unreadOnly?: boolean;
+    }
   | {
       type: "tasks.create";
       projectId: string;
@@ -147,6 +153,7 @@ export type CommanderCommand =
       permissionProfile?: CommanderPermissionProfile;
       pinnedInstruction?: string;
       pinnedPath?: string | null;
+      unread?: boolean;
     }
   | { type: "tasks.worktree.create"; taskId: string; baseBranch?: string }
   | { type: "tasks.worktree.status"; taskId: string }
@@ -431,6 +438,7 @@ export type CommanderEvent =
         | "permissionProfile"
         | "pinnedInstruction"
         | "pinnedPath"
+        | "unread"
         | "archivedAt"
       )[];
     }
@@ -567,6 +575,7 @@ export type CommanderWorktreeStatus = {
 
 export type CommanderTask = {
   archivedAt: string | null;
+  unread: boolean;
   id: string;
   projectId: string;
   title: string;
@@ -958,6 +967,10 @@ function requiredBoolean(record: Record<string, unknown>, key: string): boolean 
   return record[key] as boolean;
 }
 
+function optionalBoolean(record: Record<string, unknown>, key: string): boolean | undefined {
+  return record[key] === undefined ? undefined : requiredBoolean(record, key);
+}
+
 function workflowKind(record: Record<string, unknown>): CommanderWorkflowKind {
   const value = requiredString(record, "kind", 32);
   if (!workflowKindSet.has(value)) return inputError("kind", "must be feature or bug");
@@ -1142,12 +1155,15 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
       };
     }
     case "tasks.list":
-      exactKeys(record, ["type", "projectId", "status", "archived"]);
+      exactKeys(record, ["type", "projectId", "status", "archived", "unreadOnly"]);
       return {
         type,
         projectId: requiredString(record, "projectId", 256),
         status: status(record),
         ...(record.archived === undefined ? {} : { archived: requiredBoolean(record, "archived") }),
+        ...(record.unreadOnly === undefined
+          ? {}
+          : { unreadOnly: requiredBoolean(record, "unreadOnly") }),
       };
     case "tasks.create":
       exactKeys(record, [
@@ -1210,6 +1226,7 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         "permissionProfile",
         "pinnedInstruction",
         "pinnedPath",
+        "unread",
       ]);
       const title = optionalString(record, "title", 1000);
       const objective = optionalText(record, "objective", 20_000);
@@ -1218,6 +1235,7 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
       const permissionProfile = optionalPermissionProfile(record);
       const pinnedInstruction = optionalText(record, "pinnedInstruction", 8000);
       const pinnedPath = optionalNullableString(record, "pinnedPath", 4096);
+      const unread = optionalBoolean(record, "unread");
       if (
         title === undefined &&
         objective === undefined &&
@@ -1225,7 +1243,8 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         taskStatus === undefined &&
         permissionProfile === undefined &&
         pinnedInstruction === undefined &&
-        pinnedPath === undefined
+        pinnedPath === undefined &&
+        unread === undefined
       ) {
         return inputError(
           "update",
@@ -1242,6 +1261,7 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         permissionProfile,
         pinnedInstruction,
         pinnedPath,
+        unread,
       };
     }
     case "tasks.worktree.create":
