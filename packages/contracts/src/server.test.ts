@@ -1,0 +1,122 @@
+import { describe, it, expect } from "vitest";
+import {
+  parseServerMetadata,
+  parseServerLockRecord,
+  parseServerTokenRecord,
+  parseServerReply,
+  parseServerRequest,
+  parseServerStatus,
+} from "./server.ts";
+
+const homeId = "b".repeat(32);
+const token = "a".repeat(64);
+const at = "2026-01-05T00:00:00Z";
+const lock = {
+  protocolVersion: 1,
+  instanceId: "instance",
+  homeId,
+  pid: 1,
+  startedAt: at,
+  lifecycle: "daemon",
+  transport: { kind: "unix-socket", path: "/tmp/commander.sock" },
+};
+const metadata = { ...lock, binaryVersion: "test", homeDir: "/home/test" };
+const status = {
+  ...metadata,
+  activeConnections: 1,
+  activeSubscriptions: 0,
+  activeRequests: 0,
+  uptimeMs: 123,
+};
+const hello = { type: "hello", homeId, protocolVersion: 1, token, clientKind: "desktop" };
+const requestId = "req";
+const event = { type: "project.created", requestId, eventSeq: 1, projectId: "p", at };
+const result = { ok: true, requestId, command: "projects.list", value: { projects: [] } };
+describe("per-home server boundary", () => {
+  it("keeps the token out of public state", () => {
+    expect(parseServerLockRecord(lock)).toEqual(lock);
+    expect(parseServerMetadata(metadata)).toEqual(metadata);
+    expect(parseServerStatus(status)).toEqual(status);
+    expect(
+      parseServerTokenRecord({ token, instanceId: "i", protocolVersion: 1, createdAt: at }).token,
+    ).toBe(token);
+    expect(() => parseServerMetadata({ ...metadata, token })).toThrow();
+    expect(() => parseServerStatus({ ...status, token })).toThrow();
+    expect(() => parseServerLockRecord({ ...lock, startedAt: "2026-02-31" })).toThrow();
+    expect(() =>
+      parseServerMetadata({ ...metadata, transport: { kind: "tcp", path: "test" } }),
+    ).toThrow();
+  });
+  it("validates discovery, requests and control responses", () => {
+    for (const frame of [
+      hello,
+      { type: "ping", requestId },
+      { type: "status", requestId },
+      { type: "cancel", requestId },
+      { type: "dispatch", requestId, command: { type: "projects.list" } },
+      { type: "subscribe", requestId, afterSequence: 0 },
+      { type: "unsubscribe", requestId, subscriptionId: "s" },
+      { type: "shutdown", requestId, ifIdle: true },
+    ]) {
+      expect(parseServerRequest(frame)).toEqual(frame);
+      expect(() => parseServerRequest({ ...frame, extra: true })).toThrow();
+    }
+    for (const frame of [
+      {
+        type: "hello.ok",
+        homeId,
+        homeDir: "/home/test",
+        instanceId: "i",
+        lifecycle: "daemon",
+        protocolVersion: 1,
+        serverVersion: "1",
+        maxFrameBytes: 1234,
+        maxQueuedEvents: 512,
+      },
+      { type: "pong", requestId, at },
+      { type: "status.ok", requestId, status },
+      { type: "cancel.ok", requestId, accepted: false },
+      { type: "event", subscriptionId: "s", event },
+      { type: "result", requestId, result },
+      { type: "events.dropped", requestId, droppedCount: 2, reason: "overflow" },
+      { type: "subscribe.ok", requestId, subscriptionId: "s" },
+      { type: "unsubscribe.ok", requestId, subscriptionId: "s", removed: true },
+      { type: "shutdown.ok", requestId, accepted: true },
+      { type: "error", code: "BAD_REQUEST", message: "error" },
+    ]) {
+      expect(parseServerReply(frame)).toEqual(frame);
+      expect(() => parseServerReply({ ...frame, token })).toThrow();
+    }
+  });
+  it("rejects malformed or mismatched payloads", () => {
+    for (const fields of [
+      { protocolVersion: 2 },
+      { homeId: "a" },
+      { homeId: homeId.toUpperCase() },
+      { token: "bad" },
+      { maxQueuedEvents: 65537 },
+      { clientPid: -1 },
+    ]) {
+      expect(() => parseServerRequest({ ...hello, ...fields })).toThrow();
+    }
+    for (const frame of [
+      { type: "dispatch", requestId, command: { type: "turns.start" } },
+      {
+        type: "cancel",
+        requestId: "req\n",
+      },
+      { type: "shutdown", requestId, ifIdle: "true" },
+    ])
+      expect(() => parseServerRequest(frame)).toThrow();
+    for (const frame of [
+      { type: "event", event },
+      { type: "event", requestId: "other", event },
+      { type: "event", requestId, event: { ...event, projectId: null } },
+      { type: "events.dropped", droppedCount: 0, reason: "x" },
+      { type: "result", requestId: "other", result },
+      { type: "result", requestId, result: { ...result, value: { projects: [{}] } } },
+    ]) {
+      expect(() => parseServerReply(frame)).toThrow();
+    }
+  });
+});
