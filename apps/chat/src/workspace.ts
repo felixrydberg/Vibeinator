@@ -45,10 +45,22 @@ async function snapshot(id: string): Promise<Snapshot> {
 
 type Operation = {
   id: string;
+  events: CommanderEvent[];
   command: CommanderCommand;
   origin: Snapshot | null;
   stream: ReturnType<typeof createStream> | null;
 };
+function canRunTogether(active: Operation[], task: CommanderTask) {
+  return active.every(({ origin, command }) => {
+    if (!origin || origin.task.id === task.id) return false;
+    if (origin.task.projectId !== task.projectId || origin.task.worktreePath !== task.worktreePath)
+      return true;
+    return (
+      command.type.startsWith("turns.") &&
+      (task.permissionProfile === "read-only" || origin.task.permissionProfile === "read-only")
+    );
+  });
+}
 function streamsResponse(command: CommanderCommand) {
   switch (command.type) {
     case "turns.start":
@@ -78,9 +90,9 @@ export function useWorkspace() {
   const [providers, setProviders] = useState(new Map<CommanderProvider, CommanderProviderStatus>());
   const [usage, setUsage] = useState(new Map<CommanderProvider, CommanderProviderUsage>());
   const requests = useRef(new Map<CommanderProvider, Promise<CommanderProviderUsage>>());
-  const [operation, setOperation] = useState<Operation | null>(null);
-  const [events, setEvents] = useState<CommanderEvent[]>([]);
-  const request = useRef<Operation | null>(null);
+  const [drafts] = useState(() => new Map<string, string>());
+  const pending = useRef(new Map<string, Operation>());
+  const [operations, setOperations] = useState<Operation[]>([]);
   const setProvider = useCallback((id: CommanderProvider) => {
     choose(id);
     setModel("");
@@ -226,7 +238,9 @@ export function useWorkspace() {
           if (!("tasks" in result)) throw Error("Could not load threads");
           tasks = result.tasks;
         }
-        const origin = request.current?.origin;
+        const origin = [...pending.current.values()].find(
+          (op) => op.origin?.task.id === taskId,
+        )?.origin;
         const current =
           origin?.task.id === taskId
             ? origin
@@ -235,9 +249,10 @@ export function useWorkspace() {
               : null;
         if (ticket !== version.current) return;
         // Implementation can promote a different planner's task while this chat is streaming.
-        if (origin?.workflow && request.current?.origin === origin) {
-          const plans = origin.workflow.plans;
-          tasks = tasks.map((t) => (plans.some((p) => p.taskId === t.id) ? origin.task : t));
+        for (const { origin: running } of pending.current.values()) {
+          if (!running?.workflow) continue;
+          const plans = running.workflow.plans;
+          tasks = tasks.map((t) => (plans.some((p) => p.taskId === t.id) ? running.task : t));
         }
         setSelection({ projects, project, tasks, current });
         localStorage.setItem("commander.projectId", project?.id ?? "");
@@ -255,21 +270,25 @@ export function useWorkspace() {
     void load(saved("projectId"), saved("taskId"));
     void refreshProviders().catch((e) => notify(String(e)));
     return window.commander.onEvent((event) => {
-      const pending = request.current;
-      if (event.requestId !== pending?.id) return;
+      const request = pending.current.get(event.requestId);
+      if (!request) return;
       if (event.type === "turn.text.delta" || event.type === "turn.text.part") {
-        pending.stream?.append(event);
+        request.stream?.append(event);
         return;
       }
       if (event.type === "turn.finished") refreshUsage();
-      setEvents((old) => [...old.slice(-99), event]);
+      pending.current.set(request.id, {
+        ...request,
+        events: [...request.events.slice(-99), event],
+      });
+      setOperations([...pending.current.values()]);
     });
   }, [load, refreshProviders]);
   const refresh = async () => {
     await load(selection.project?.id ?? "", selection.current?.task.id ?? "");
   };
   const openArchivedTask = async (id: string) => {
-    if (request.current) return false;
+    if (pending.current.size) return false;
     const previous = selection;
     notify("");
     archivedOnlyRef.current = true;
@@ -284,14 +303,21 @@ export function useWorkspace() {
     return false;
   };
   async function run(command: CommanderCommand): Promise<CommanderValue> {
-    if (request.current) throw Error("Wait for the current operation to finish.");
+    const active = [...pending.current.values()];
+    const creating = command.type === "tasks.create" || command.type === "tasks.worktree.create";
+    const canJoin = creating
+      ? active.every((op) => op.origin)
+      : command.type.startsWith("turns.") &&
+        streamsResponse(command) &&
+        selection.current &&
+        canRunTogether(active, selection.current.task);
+    if (active.length && !canJoin)
+      throw Error("Wait for the current operation to finish.", { cause: "PROJECT_BUSY" });
     const id = crypto.randomUUID();
     const stream = streamsResponse(command) ? createStream() : null;
     const origin = stream || command.type === "workflows.synthesize" ? selection.current : null;
-    const pending = { id, command, origin, stream };
-    request.current = pending;
-    setOperation(pending);
-    setEvents([]);
+    pending.current.set(id, { id, command, origin, stream, events: [] });
+    setOperations([...pending.current.values()]);
     notify("");
     try {
       const value = await dispatch(command, id);
@@ -349,31 +375,38 @@ export function useWorkspace() {
           notify(String(error));
         }
       }
-      request.current = null;
-      setOperation(null);
-      setEvents([]);
+      pending.current.delete(id);
+      setOperations([...pending.current.values()]);
     }
   }
   function stop() {
     const id = operation?.id;
-    if (!visible || !id || id !== request.current?.id) return;
+    if (!id || !pending.current.has(id)) return;
     void window.commander
       .cancel(id)
       .then((accepted) => {
-        if (!accepted && request.current?.id === id) notify("The operation has already finished.");
+        if (!accepted && pending.current.has(id)) notify("The operation has already finished.");
       })
       .catch((e) => notify(String(e)));
   }
-  const runningTask = operation?.origin?.task ?? null;
-  const visible = !runningTask || runningTask.id === selection.current?.task.id;
+  const operation =
+    operations.find((op) => op.origin && op.origin.task.id === selection.current?.task.id) ??
+    operations.find((op) => !op.origin);
+  const runningTasks = new Map<string, CommanderTask>();
+  for (const { origin } of operations) {
+    if (origin) runningTasks.set(origin.task.id, origin.task);
+  }
   const app: Workspace = {
     ...selection,
     archivedOnly,
-    active: visible ? (operation?.command ?? null) : null,
-    stream: visible ? (operation?.stream ?? null) : null,
-    runningTask,
-    busy: !!operation,
-    events: visible ? events : [],
+    active: operation?.command ?? null,
+    stream: operation?.stream ?? null,
+    runningTasks,
+    drafts,
+    canSend: !!selection.current && canRunTogether(operations, selection.current.task),
+    navigationLocked: operations.some((op) => !op.origin),
+    busy: operations.length > 0,
+    events: operation?.events ?? [],
     error,
     notify,
     provider,
@@ -388,7 +421,7 @@ export function useWorkspace() {
     stop,
     refresh,
     selectProject: async (id) => {
-      if (!request.current || request.current.origin) {
+      if (!app.navigationLocked) {
         notify("");
         archivedOnlyRef.current = false;
         setArchivedOnlyState(false);
@@ -396,10 +429,9 @@ export function useWorkspace() {
       }
     },
     selectTask: async (id) => {
-      if (!request.current || request.current.origin) {
+      if (!app.navigationLocked) {
         notify("");
-        const task =
-          runningTask?.id === id ? runningTask : selection.tasks.find((item) => item.id === id);
+        const task = runningTasks.get(id) ?? selection.tasks.find((item) => item.id === id);
         await load(task?.projectId ?? selection.project?.id ?? "", id, archivedOnlyRef.current);
       }
     },

@@ -978,6 +978,69 @@ describe("Commander session lifecycle", () => {
     }
   });
 
+  it("shares one root across chats and stops only the requested turn until the last chat exits", async () => {
+    const home = newHome();
+    const signals = new Map<string, AbortSignal>();
+    const api = providers(async ({ prompt, signal, provider }) => {
+      signals.set(prompt, signal);
+      if (!signal.aborted)
+        await new Promise<void>((done) =>
+          signal.addEventListener("abort", () => done(), { once: true }),
+        );
+      return { provider, outcome: "cancelled", evidence: "signal" };
+    });
+    const primary = openCommander({ home, providers: api });
+    const peer = openCommander({ home, providers: api });
+    try {
+      const { projectId, taskId: reader } = await createProjectTask(primary);
+      const createWriter = async (title: string) =>
+        expectSuccess<{ task: { id: string } }>(
+          await primary.dispatch({
+            type: "tasks.create",
+            projectId,
+            title,
+            permissionProfile: "workspace-write",
+          }),
+        ).task.id;
+      const first = await createWriter("First");
+      const second = await createWriter("Second");
+      const start = (taskId: string, client = primary) =>
+        client.dispatch(
+          { type: "turns.start", taskId, prompt: taskId, provider: "codex" },
+          {
+            signal: taskId === reader ? cancel.signal : undefined,
+            onEvent: (event) => {
+              if (event.type === "turn.prepared" && event.taskId === first)
+                firstTurn = event.turnId;
+            },
+          },
+        );
+      let firstTurn = "";
+      const cancel = new AbortController();
+      const writing = start(first);
+      const reading = start(reader);
+      await waitFor(() => signals.size === 2);
+      expectError(await start(reader), "PROJECT_BUSY");
+      expectError(await start(second), "PROJECT_BUSY");
+      expectError(await start(second, peer), "PROJECT_BUSY");
+      expect(await peer.dispatch({ type: "turns.stop", turnId: firstTurn })).toMatchObject({
+        ok: true,
+        value: { stopRequested: true },
+      });
+      expect(await writing).toMatchObject({ ok: true, value: { turn: { outcome: "cancelled" } } });
+      expect(signals.get(reader)?.aborted).toBe(false);
+      expectError(await start(second, peer), "PROJECT_BUSY");
+      const rename = { type: "projects.update", projectId, name: "Renamed" } as const;
+      expectError(await primary.dispatch(rename), "PROJECT_BUSY");
+      cancel.abort();
+      expect(await reading).toMatchObject({ ok: true, value: { turn: { outcome: "cancelled" } } });
+      expectSuccess(await peer.dispatch(rename));
+    } finally {
+      await peer.close();
+      await primary.close();
+    }
+  });
+
   it("targets cross-client Stop and caller cancellation to only the selected turn", async () => {
     const home = newHome();
     const providerSignals = new Map<string, AbortSignal>();

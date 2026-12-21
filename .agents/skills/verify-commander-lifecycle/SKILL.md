@@ -18,20 +18,18 @@ Read every TLC result with the pstack `/statechart` skill (pass the spec, config
 
 ## Sync Record and Coverage
 
-- **Sync commit:** `b652c3a74522bb0154f1b0b8817c4e001ce969f1` (covered Commander code is committed at `cce75c4f3`; the spec and code first landed together there. No later committed changes through this sync commit alter the modeled lifecycle paths.)
-- The old sync anchor, `38a6e2bb12562feda662b274b9731705b0e3c7a6`, predates the Commander rewrite. `cce75c4f3 feat: rework to commander` added the covered source and this verification together; the model was checked against that implementation, rather than against code present at the old anchor.
-- The model follows a single execution root. Independent worktrees have separate leases.
-- `apps/commander/src/dispatcher.ts` (HEAD SHA-256 `32669851e31ba6fbc589e1eac950aaaaaa492d13bdb5ecb70b025c324fe8cd12`)
-  - `isDeadOwner` (339), `isUnresolved` (491), `ensureNoUnresolvedTurn` (499)
-  - `insertTurnStart` (714), `requestStopForTurn` (992)
-  - `recoverAbandonedRoot` (1075), `recoverDeadOwnersOnOpen` (1128)
-  - `acquireRootOwner` (1161), `releaseRootOwner` (1276), `withRootOwner` (1291)
-  - `checkReconciledSource` (1403), `startTurn` (1418), `reconcileTurn` (1895)
-- `apps/commander/src/storage/store.ts` (HEAD SHA-256 `0bff5438e872cbcbc909a34d79d10452f76e60ba12d3827aff53391a49574166`)
-  - Project ownership (63–80), turns (95–114), events (134–155), reconciliation (157–165), root leases (370–382), transactions (753 onward).
-- `packages/shared/src/commanderProcessTree.ts` (HEAD SHA-256 `ce7a0949fa02918ca8540925735ee9d8c86f37dc930ec0f6d8e01f42a8d2fd59`), `inspectProcess` (20–31).
-
-The current working tree has uncommitted changes in `dispatcher.ts` and `store.ts`. They add archive/delete/repository behavior and schema fields; the lifecycle functions above remain unchanged. The new `projects.delete` branch reads `projects.owner_pid` to block deletion during project-root work. That read-only project deletion policy is outside this turn-lifecycle model and is not proved here.
+- **Sync baseline:** `0b59d093c` plus the parallel chat change identified by the file hashes below.
+- `CommanderTurnLifecycle.tla` follows one task on one execution root. Independent worktrees have separate leases.
+- `ParallelChats.tla`, `ParallelChats.cfg`, and `ParallelChats.view.mjs` check how one Commander instance shares the lease across two chat tasks. An exclusive command runs alone. A second chat can join only under the same owner, with a different task and at most one workspace writer. The final departure releases the root. A durable Stop event applies only to its matching turn.
+- `apps/commander/src/dispatcher.ts` (SHA-256 `0f46d0bc34833c0ee02a3440979decda4e4c225c437f00e1538f13b540ed4751`)
+  - `isDeadOwner` (407), `isUnresolved` (559), `ensureNoUnresolvedTurn` (567)
+  - `insertTurnStart` (845), `requestStopForTurn` (1138)
+  - `recoverAbandonedRoot` (1222), `recoverDeadOwnersOnOpen` (1275)
+  - `acquireRootOwner` (1308), `releaseRootOwner` (1419), `withRootOwner` (1434)
+  - `checkReconciledSource` (1583), `startTurn` (1598), `reconcileTurn` (2077), `openCommander` (3138)
+- `apps/commander/src/storage/store.ts` (SHA-256 `08ba946336301a781475f107b1315df48e36f05df7d670be665c1e7c0481cea2`)
+  - Project ownership (63–80), turns (95–114), events (134–155), reconciliation (157–165), root leases (370–382), transactions (756 onward).
+- `packages/shared/src/commanderProcessTree.ts` (SHA-256 `ce7a0949fa02918ca8540925735ee9d8c86f37dc930ec0f6d8e01f42a8d2fd59`), `inspectProcess` (20–31).
 
 ### Does your change touch covered code?
 
@@ -60,9 +58,10 @@ Check whether your diff modifies any of the files above or adds a new code path 
 
 ```sh
 node .agents/skills/verify-commander-lifecycle/spec/run-tlc.mjs
+node .agents/skills/verify-commander-lifecycle/spec/run-tlc.mjs --spec .agents/skills/verify-commander-lifecycle/spec/ParallelChats.tla --config .agents/skills/verify-commander-lifecycle/spec/ParallelChats.cfg
 ```
 
-3. Use the pstack `/statechart` skill on `.agents/skills/verify-commander-lifecycle/spec/CommanderTurnLifecycle.tla` with config `.agents/skills/verify-commander-lifecycle/spec/CommanderTurnLifecycle.cfg` and view `.agents/skills/verify-commander-lifecycle/spec/CommanderTurnLifecycle.view.mjs` to inspect every broken rule's shortest path in plain words (or the full statechart when every rule holds). Always send `/statechart` output to a scratch directory outside the repo.
+3. Repeat the chart check for each spec with its matching config and view. Use the pstack `/statechart` skill on `.agents/skills/verify-commander-lifecycle/spec/CommanderTurnLifecycle.tla` with config `.agents/skills/verify-commander-lifecycle/spec/CommanderTurnLifecycle.cfg` and view `.agents/skills/verify-commander-lifecycle/spec/CommanderTurnLifecycle.view.mjs` to inspect every broken rule's shortest path in plain words (or the full statechart when every rule holds). Always send `/statechart` output to a scratch directory outside the repo.
 
 ## Interpreting Results: Real Bug vs. Modeling Error
 
@@ -78,6 +77,8 @@ TLC checks the TLA+ model, not TypeScript directly. When an invariant fails:
 
 TLC and statechart explored 30,500 distinct states. All eight invariants and the deadlock check passed. A scratch model disabling the later-completion exception violated `CompletedContinuationUnblocksFreshStart` after 12 steps.
 
+The parallel model explored 145 states. All five invariants and the deadlock check passed. A scratch model that released ownership on every departure failed after two chats joined and one left.
+
 Recovery excludes reconciled rows. A delivered resolution still requires Resume or Handoff. Once a later continuation completes, fresh requests are allowed again. Keep the regression in `apps/commander/src/lifecycle.test.ts` and preserve all invariants.
 
 ## Updating the Verification After an Intended Code Change
@@ -90,7 +91,8 @@ Recovery excludes reconciled rows. A delivered resolution still requires Resume 
 
 ## Scope, Bounds, and Assumptions
 
-- **Bounds:** 2 concurrent clients (`Clients = {"c1", "c2"}`), 1 project, 1 task, up to 2 turns (`MaxTurns = 2`).
+- **Parallel model bounds:** Two instances, two tasks and one root. The model tracks reservations, turn preparation, durable Stop events, cancellation from those events and release. It forgets finished calls. Crash recovery and delivery are checked separately in the single-task model.
+- **Single-task bounds:** 2 concurrent clients (`Clients = {"c1", "c2"}`), 1 project, 1 task, up to 2 turns (`MaxTurns = 2`).
 - **What is verified:** Every interleaving within those bounds of lease acquisition/release, `inspectProcess` returning `"alive" | "unknown" | "dead"`, client crashes at any point while holding a lease, `recoverDeadOwnersOnOpen`, `recoverAbandonedRoot`, `insertTurnStart`, durable cross-client `requestStopForTurn`, `stopBeforeSubmission`, provider dispatch and terminal classification (`completed`, `spawn_error`, `uncertain`), `reconcileTurn` (`not-delivered`, `delivered`, `resolved`), and `turns.start` vs `turns.resume`/`turns.handoff` guards.
 - **What is assumed / left out:**
   - SQLite `BEGIN IMMEDIATE` transactions are assumed atomic and serializable.

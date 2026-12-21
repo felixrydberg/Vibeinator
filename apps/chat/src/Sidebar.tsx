@@ -33,7 +33,7 @@ export function Sidebar({
   onConfigureProject: (project: NonNullable<Workspace["project"]>) => void;
 }) {
   const [query, setQuery] = useState("");
-  const navigationLocked = app.busy && !app.runningTask;
+  const { navigationLocked, runningTasks } = app;
   const [projectMenu, setProjectMenu] = useState<{
     id: string;
     name: string;
@@ -108,7 +108,7 @@ export function Sidebar({
         id="new-task"
         variant="ghost"
         className="justify-start gap-2 px-2 text-ui"
-        disabled={app.busy}
+        disabled={navigationLocked}
         onClick={() => setCreation(app.project ? "thread" : "project")}
       >
         <IconPencilPlus className="size-4" />
@@ -151,8 +151,9 @@ export function Sidebar({
       >
         {app.projects.map((project) => {
           const active = project.id === app.project?.id;
-          const runningHere = app.runningTask?.projectId === project.id ? app.runningTask : null;
-          const threads = active ? app.tasks : runningHere ? [runningHere] : [];
+          const threads = active
+            ? app.tasks
+            : [...runningTasks.values()].filter((t) => t.projectId === project.id);
           const Folder = active ? IconFolderOpen : IconFolder;
           return (
             <div key={project.id} className="group/project relative">
@@ -180,7 +181,7 @@ export function Sidebar({
                 <Folder />
                 <span className="truncate">{project.name}</span>
               </Button>
-              {(active || runningHere) && !app.archivedOnly && (
+              {(active || threads.length > 0) && !app.archivedOnly && (
                 <div
                   id={active ? "tasks" : undefined}
                   className="ml-3.5 mt-1 space-y-1 border-l border-border/70 py-0.5 pl-2"
@@ -188,12 +189,12 @@ export function Sidebar({
                   {threads
                     .filter(
                       (t) =>
-                        t.id === runningHere?.id ||
+                        runningTasks.has(t.id) ||
                         t.title.toLowerCase().includes(query.trim().toLowerCase()),
                     )
                     .map((t) => {
                       const selected = app.current?.task.id === t.id;
-                      const running = runningHere?.id === t.id;
+                      const running = runningTasks.has(t.id);
                       const Icon =
                         t.status === "completed"
                           ? IconCircleCheck

@@ -217,14 +217,14 @@ function App() {
         e.preventDefault();
         setNav((v) => !v);
       }
-      if (e.key.toLowerCase() === "n" && !app.busy) {
+      if (e.key.toLowerCase() === "n" && !app.navigationLocked) {
         e.preventDefault();
         setCreation(app.project ? "thread" : "project");
       }
     }
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [app.project, app.busy]);
+  }, [app.project, app.navigationLocked]);
   const current = app.current;
   return (
     <Tooltip.Provider delay={380}>
@@ -359,7 +359,7 @@ function App() {
               <Button
                 id="welcome-new-project"
                 variant="default"
-                disabled={loading || app.busy}
+                disabled={loading || app.navigationLocked}
                 onClick={() => setCreation(app.project ? "thread" : "project")}
               >
                 {app.project ? (

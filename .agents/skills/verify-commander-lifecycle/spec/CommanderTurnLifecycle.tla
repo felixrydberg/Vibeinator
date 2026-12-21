@@ -32,9 +32,9 @@ VARIABLES
   finishedEvent,          \* [1..MaxTurns -> BOOLEAN] (turn.finished)
 
   \* Per-client in-memory execution state — apps/commander/src/dispatcher.ts:114-124, withRootOwner (1291), startTurn (1418)
-  \* One top-level command per withRootOwner lease: idle -> leased -> ... -> releasing -> idle
+  \* Single-task projection of one reservation under withRootOwner: idle -> leased -> ... -> releasing -> idle
   pc,              \* [Clients -> {"idle", "leased", "prepared", "submitting", "provider_running", "releasing"}]
-  clientTurn       \* [Clients -> 0..MaxTurns] (lease.currentTurnId)
+  clientTurn       \* [Clients -> 0..MaxTurns] (slot.currentTurnId)
 
 vars == <<
   ownerPid, stopRequested, procState,
@@ -82,7 +82,7 @@ RecoveredOutcome(t) ==
     IF turnDelivery[t] = "not-started" THEN "cancelled" ELSE "uncertain"
   ELSE turnOutcome[t]
 
-\* apps/commander/src/dispatcher.ts:requestStopForTurn (992; active-turn lookup)
+\* apps/commander/src/dispatcher.ts:requestStopForTurn (active-turn lookup within the target task)
 IsStoppableActiveTurn(t) ==
   /\ t \in 1..turnCount
   /\ turnOutcome[t] = "none"

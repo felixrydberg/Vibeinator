@@ -24,8 +24,11 @@ The three design reviews agreed on a single owner for active work, durable recei
 offline import. A persistent per-home daemon would require socket authentication, discovery,
 and lifecycle management. Instead use SQLite transactions (`owner_leases`) to admit one owner
 per `(project_id, execution_root)` — either the project root or a task's isolated worktree under
-`VIBEINATOR_HOME/worktrees/<project-id>/<task-id>`. Parallel worktree tasks execute concurrently
-while tasks sharing a root stay serialized. Persist stop requests for that owner to observe
+`VIBEINATOR_HOME/worktrees/<project-id>/<task-id>`. Within one Commander instance, regular
+chats on distinct tasks can share that lease. Only one chat per root can use workspace write
+access. Use separate worktrees for simultaneous writers. Workflow runs retain exclusive
+access to their execution root. Hold the lease until the last chat exits.
+Persist stop requests by turn ID for that owner to observe
 across clients. Never signal a PID from storage. Detect abandoned owners conservatively. Do not
 equate an unreadable process with a dead one. Block uncertain work until the user reconciles it.
 Never replay a saved prompt or tool call.

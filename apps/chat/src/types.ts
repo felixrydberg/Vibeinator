@@ -43,7 +43,10 @@ export type Workspace = {
   run: (command: CommanderCommand) => Promise<CommanderValue>;
   stop: () => void;
   busy: boolean;
-  runningTask: CommanderTask | null;
+  runningTasks: ReadonlyMap<string, CommanderTask>;
+  canSend: boolean;
+  navigationLocked: boolean;
+  drafts: Map<string, string>;
   stream: ReturnType<typeof createStream> | null;
   active: CommanderCommand | null;
   events: readonly CommanderEvent[];
@@ -61,7 +64,7 @@ export async function dispatch(
   requestId: string = crypto.randomUUID(),
 ): Promise<CommanderValue> {
   const result = await window.commander.dispatch(requestId, command);
-  if (!result.ok) throw new Error(result.error.message);
+  if (!result.ok) throw new Error(result.error.message, { cause: result.error.code });
   return result.value;
 }
 

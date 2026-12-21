@@ -190,7 +190,7 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
  emit({event:"step_update",step_update:{state:"ACTIVE",step_type:"agent_response",text_delta:plan}});
  emit({event:"result",result:{status:"SUCCESS",usage:{input_tokens:8,output_tokens:2}}});
 }else if (provider === "codex") {
-  emit({ type: "thread.started", thread_id: "smoke-codex-session" });
+  emit({ type: "thread.started", thread_id: hold ? "parallel-codex-session" : "smoke-codex-session" });
   if (!hold && !resume) {
     const item = { id:"call-1", type:"collab_tool_call", tool:"spawn_agent", sender_thread_id:"smoke-codex-session",
       receiver_thread_ids:["smoke-child"], prompt:"Check the fixture", status:"completed" };
@@ -492,11 +492,33 @@ try {
   await origin.locator(".activity-mark").waitFor();
   assert.equal(await other().locator(".activity-mark").count(), 0);
   assert.equal(await page.locator("#stop-turn, #messages .message-content").count(), 0);
-  assert.ok(await page.locator("#send-turn").isDisabled());
+  await page.locator("#prompt").fill("Draft in the other thread");
+  await page.locator("#new-task").click();
+  await page.locator("#task-title-input").fill("Parallel thread");
+  await page.locator("#task-form button[type=submit]").click();
+  await page.locator("#task-title").getByText("Parallel thread").waitFor();
+  assert.equal(await page.locator("#prompt").inputValue(), "");
+  await page.locator("#prompt").fill("Hold generation in parallel");
+  await page.locator("#send-turn").click();
+  const parallel = page.locator("#tasks button").filter({ hasText: "Parallel thread" });
+  await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
+  assert.equal(await page.locator("#tasks .activity-mark").count(), 2);
+  await origin.click();
+  await page.locator("#messages").getByText("Fake Codex first", { exact: true }).waitFor();
+  assert.doesNotMatch(await page.locator("#messages").innerText(), /Cancellation target/);
+  await parallel.click();
+  await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
+  await page.locator("#stop-turn").click();
+  await parallel.locator(".activity-mark").waitFor({ state: "hidden" });
+  assert.ok(await origin.locator(".activity-mark").isVisible());
+  await other().click();
+  await page.locator("#task-title").getByText("Other thread").waitFor();
+  assert.equal(await page.locator("#prompt").inputValue(), "Draft in the other thread");
   await writeFile(join(fakeBin, "finish-first"), "");
   await origin.locator(".activity-mark").waitFor({ state: "hidden" });
   assert.ok(await page.locator("#task-title").getByText("Other thread").isVisible());
   assert.equal(await page.locator("#messages .message-content").count(), 0);
+  assert.equal(await page.locator("#prompt").inputValue(), "Draft in the other thread");
   await origin.click();
   await page
     .locator(".message-content")
