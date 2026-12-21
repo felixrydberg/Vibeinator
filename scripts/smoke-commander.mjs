@@ -980,6 +980,11 @@ try {
   await page.locator("#new-task").click();
   await page.locator('#task-dialog [data-value="feature"]').click();
   await page.locator("#task-tier-input").fill("0");
+  const taskModelTrigger = page.locator("#task-model-menu-trigger");
+  await taskModelTrigger.waitFor();
+  await taskModelTrigger.click();
+  await page.getByText("Effort", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
   await page.locator("#task-objective-input").fill("Direct scope fixture");
   await page.locator("#task-submit").click();
   await page.locator("#task-title").getByText("Direct scope fixture").waitFor();

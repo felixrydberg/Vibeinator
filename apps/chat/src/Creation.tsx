@@ -1,13 +1,11 @@
-import type {
-  CommanderProvider,
-  GitHubIssueRef,
-} from "../../../packages/contracts/src/commander.ts";
+import type { GitHubIssueRef } from "../../../packages/contracts/src/commander.ts";
 import { GitHubIssues } from "./GitHubIssues.tsx";
 import { ActivityMark } from "./ActivityMark.tsx";
 import { useEffect, useRef, useState } from "react";
 import { IconBug, IconCircleCheck, IconGitBranch, IconMessage } from "@tabler/icons-react";
 import { dispatch, providerIds, providerNames, type Workspace } from "./types.ts";
 import { Button, Checkbox, Input, Modal, Select, Textarea } from "./components/ui/controls.tsx";
+import { ModelSelector, resolveModelChoice, type ModelChoice } from "./ModelSelector.tsx";
 
 function suggest(text: string) {
   if (
@@ -68,6 +66,11 @@ export function Creation({
   const [kind, setKind] = useState<"feature" | "bug" | "chat">("chat");
   // null follows the suggested tier until the slider moves. 0 is Direct, 1-4 are T1-T4.
   const [picked, setPicked] = useState<number | null>(null);
+  const [modelChoice, setModelChoice] = useState<ModelChoice>(() => ({
+    provider: app.provider,
+    model: app.model,
+    reasoningEffort: "",
+  }));
   const [githubIssue, setGithubIssue] = useState<GitHubIssueRef>();
   const [objective, setObjective] = useState("");
   const [projectObjective, setProjectObjective] = useState(editingProject?.objective ?? "");
@@ -219,8 +222,9 @@ export function Creation({
         } else if (direct) {
           const text = common.objective || name;
           const route = {
-            provider: get("provider") as CommanderProvider,
-            model: get("model") || undefined,
+            provider: modelChoice.provider,
+            model: modelChoice.model || undefined,
+            reasoningEffort: resolveModelChoice(app, modelChoice).activeEffort || undefined,
           };
           setCreation(null);
           // The turn streams in its own thread; failures show in the workspace.
@@ -461,26 +465,14 @@ export function Creation({
                   </div>
                   {direct && (
                     <>
-                      <label htmlFor="task-provider-input">Agent</label>
-                      <div className="grid grid-cols-[110px_1fr] items-center gap-1">
-                        <Select
-                          id="task-provider-input"
-                          name="provider"
-                          defaultValue={app.provider}
-                        >
-                          {providerIds.map((id) => (
-                            <option key={id} value={id}>
-                              {providerNames[id]}
-                            </option>
-                          ))}
-                        </Select>
-                        <Input
-                          aria-label="Agent model"
-                          name="model"
-                          placeholder="Default model"
-                          maxLength={256}
-                        />
-                      </div>
+                      <label htmlFor="task-model-menu-trigger">Agent</label>
+                      <ModelSelector
+                        app={app}
+                        value={modelChoice}
+                        onModelChange={setModelChoice}
+                        onEffortChange={setModelChoice}
+                        id="task-model-menu-trigger"
+                      />
                     </>
                   )}
                   <span className="self-start pt-1.5" hidden={direct}>

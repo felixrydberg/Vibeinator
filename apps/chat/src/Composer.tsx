@@ -6,34 +6,16 @@ import {
   IconPaperclip,
   IconDots,
   IconX,
-  IconCheck,
-  IconChevronDown,
 } from "@tabler/icons-react";
-import { dispatch, providerIds, providerNames, type Workspace } from "./types.ts";
+import { dispatch, providerNames, type Workspace } from "./types.ts";
 import { recoveryTarget } from "./Recovery.tsx";
 import { Button, Hint, Modal, Select, Textarea } from "./components/ui/controls.tsx";
+import { ModelSelector, resolveModelChoice, type ModelChoice } from "./ModelSelector.tsx";
 import type {
   CommanderCommand,
   CommanderPermissionProfile,
 } from "../../../packages/contracts/src/commander.ts";
-import type {
-  ProviderModelAlias,
-  ProviderReasoningEffort,
-} from "../../../packages/contracts/src/providerCli.ts";
-import {
-  providerEffortLabel,
-  providerModelLabel,
-} from "../../../packages/shared/src/providerModelDisplay.ts";
-
-type ModelChoice = {
-  provider: Workspace["provider"];
-  model: string;
-  reasoningEffort: ProviderReasoningEffort | "";
-};
-
-function modelChoiceKey(provider: Workspace["provider"], model: string) {
-  return JSON.stringify([provider, model]);
-}
+import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 
 export function Composer({
   app,
@@ -53,39 +35,13 @@ export function Composer({
   const [pendingModel, setPendingModel] = useState<ModelChoice | null>(null);
   const [pendingSend, setPendingSend] = useState(false);
   const [confirmedHandoffKey, setConfirmedHandoffKey] = useState("");
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const prompt = useRef<HTMLTextAreaElement>(null);
   const provider = app.providers.get(app.provider);
-  const modelGroups = providerIds.map((id) => {
-    const status = app.providers.get(id);
-    const options: ProviderModelAlias[] = status
-      ? [
-          ...(status.capabilities.modelAliases ??
-            status.models.map((model) => ({ id: model, label: model }))),
-        ]
-      : [];
-    if (
-      id === app.provider &&
-      app.model &&
-      !options.some(
-        (option) =>
-          option.id === app.model || Object.values(option.effortModels ?? {}).includes(app.model),
-      )
-    )
-      options.push({ id: app.model, label: app.model });
-    return { provider: id, options };
+  const { selectedModelOption, selectedModelEffort } = resolveModelChoice(app, {
+    provider: app.provider,
+    model: app.model,
+    reasoningEffort,
   });
-  const selectedModelOption = modelGroups
-    .find(({ provider: providerId }) => providerId === app.provider)
-    ?.options.find(
-      (option) =>
-        option.id === app.model || Object.values(option.effortModels ?? {}).includes(app.model),
-    );
-  const selectedModelEffort = selectedModelOption?.effortModels
-    ? (Object.entries(selectedModelOption.effortModels).find(
-        ([, model]) => model === app.model,
-      )?.[0] as ProviderReasoningEffort | undefined)
-    : undefined;
   // A thread with no turns starts from the last route sent to this provider.
   const lastRoute = last ? undefined : provider?.lastRoute;
   const rememberedModel =
@@ -111,40 +67,6 @@ export function Composer({
         ? (last.reasoningEffort ?? "")
         : rememberedEffort;
   const activeEffort = reasoningEffort || selectedModelEffort || "";
-  const modelChoiceByValue = new Map<string, ModelChoice>(
-    modelGroups.flatMap(({ provider: providerId, options }) =>
-      options.map((option) => {
-        const modelEffort = option.effortModels;
-        const effort = modelEffort
-          ? providerId === app.provider && activeEffort && modelEffort[activeEffort]
-            ? activeEffort
-            : (option.defaultEffort ?? "")
-          : providerId === app.provider
-            ? activeEffort
-            : "";
-        const choice = {
-          provider: providerId,
-          model: effort && modelEffort ? (modelEffort[effort] ?? option.id) : option.id,
-          reasoningEffort: effort as ProviderReasoningEffort | "",
-        };
-        return [modelChoiceKey(providerId, option.id), choice] as const;
-      }),
-    ),
-  );
-  const selectedModelLabel =
-    selectedModelOption?.label ??
-    (app.model ? providerModelLabel(app.model, activeEffort) : "Auto");
-  const modelEfforts = selectedModelOption?.effortModels;
-  const hasAutoEffort =
-    modelEfforts === undefined ||
-    selectedModelOption?.defaultEffort === undefined ||
-    selectedModelOption.id === app.model;
-  const effortOptions =
-    modelEfforts !== undefined
-      ? (Object.keys(modelEfforts) as ProviderReasoningEffort[])
-      : app.provider === "antigravity"
-        ? []
-        : (provider?.capabilities.reasoningEfforts ?? []);
   const confirmationTitle =
     pendingModel && pendingModel.provider !== app.provider
       ? `Switch to ${providerNames[pendingModel.provider]}?`
@@ -156,7 +78,6 @@ export function Composer({
       : pendingModel.provider !== app.provider
         ? `Use ${providerNames[pendingModel.provider]}`
         : "Continue with handoff";
-  const effortLabel = activeEffort ? providerEffortLabel(activeEffort) : "Auto";
   const resumable =
     !!last?.sessionRef && last.provider === app.provider && provider?.capabilities.resume;
   const mode =
@@ -177,7 +98,6 @@ export function Composer({
     setPendingModel(null);
   }
   function chooseModel(choice: ModelChoice) {
-    setModelMenuOpen(false);
     const handoffKey = `${current.task.id}:${last?.id ?? ""}:${choice.provider}`;
     const requiresHandoff =
       !!last && (last.provider !== choice.provider || last.reconciledAsDelivered);
@@ -198,6 +118,10 @@ export function Composer({
   function dismissModelChoice() {
     setPendingModel(null);
     setPendingSend(false);
+  }
+  function chooseEffort(choice: ModelChoice) {
+    app.setModel(choice.model);
+    setReasoningEffort(choice.reasoningEffort);
   }
   useEffect(() => {
     if (!app.model && rememberedModel) app.setModel(rememberedModel);
@@ -382,113 +306,13 @@ export function Composer({
           </div>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1 px-1 pt-1">
-          <Menu.Root open={modelMenuOpen} onOpenChange={setModelMenuOpen} modal={false}>
-            <Menu.Trigger
-              id="model-menu-trigger"
-              aria-label="Model, provider, and effort settings"
-              disabled={disabled}
-              className="flex h-7 min-w-0 max-w-60 items-center gap-1 rounded-md px-2 text-ui-sm text-muted-foreground hover:bg-muted disabled:opacity-50"
-            >
-              <span className="shrink-0">{providerNames[app.provider]}</span>
-              <span aria-hidden="true">·</span>
-              <span className="min-w-0 truncate">{selectedModelLabel}</span>
-              {effortOptions.length > 0 && <span className="shrink-0">· {effortLabel}</span>}
-              <IconChevronDown size={13} />
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Positioner side="top" align="start" sideOffset={8} className="z-50">
-                <Menu.Popup className="flex max-h-[min(28rem,70vh)] min-w-72 flex-col overflow-hidden rounded-lg border bg-card text-ui-sm shadow-lg">
-                  <div className="min-h-0 flex-1 overflow-y-auto p-1">
-                    <Menu.RadioGroup
-                      value={
-                        selectedModelOption
-                          ? modelChoiceKey(app.provider, selectedModelOption.id)
-                          : ""
-                      }
-                      onValueChange={(value) => {
-                        const choice = modelChoiceByValue.get(value);
-                        if (choice) chooseModel(choice);
-                      }}
-                    >
-                      {modelGroups.map((group, index) => (
-                        <Menu.Group key={group.provider}>
-                          {index > 0 && <Menu.Separator className="my-1 border-t" />}
-                          <Menu.GroupLabel className="px-2 py-1 text-ui-xs font-medium text-muted-foreground">
-                            {providerNames[group.provider]}
-                          </Menu.GroupLabel>
-                          {group.options.map((option) => (
-                            <Menu.RadioItem
-                              key={modelChoiceKey(group.provider, option.id)}
-                              value={modelChoiceKey(group.provider, option.id)}
-                              className="flex items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-muted"
-                            >
-                              <span className="flex-1">{option.label}</span>
-                              <Menu.RadioItemIndicator>
-                                <IconCheck size={14} />
-                              </Menu.RadioItemIndicator>
-                            </Menu.RadioItem>
-                          ))}
-                        </Menu.Group>
-                      ))}
-                    </Menu.RadioGroup>
-                  </div>
-                  <section aria-label="Reasoning effort" className="shrink-0 border-t p-2">
-                    <Menu.Group>
-                      <Menu.GroupLabel className="px-2 py-1 text-ui-xs font-medium text-muted-foreground">
-                        Effort
-                      </Menu.GroupLabel>
-                      {effortOptions.length > 0 ? (
-                        <Menu.RadioGroup
-                          value={activeEffort}
-                          onValueChange={(value) => {
-                            const effort = value as ProviderReasoningEffort | "";
-                            const modelForEffort = effort
-                              ? modelEfforts?.[effort]
-                              : modelEfforts !== undefined
-                                ? selectedModelOption?.id
-                                : undefined;
-                            if (modelForEffort) app.setModel(modelForEffort);
-                            setReasoningEffort(effort);
-                            setModelMenuOpen(false);
-                          }}
-                        >
-                          <div className="flex flex-wrap gap-1">
-                            {hasAutoEffort && (
-                              <Menu.RadioItem
-                                value=""
-                                className="flex items-center gap-1 rounded-md px-2 py-1 capitalize outline-none hover:bg-muted data-checked:bg-muted data-highlighted:bg-muted"
-                              >
-                                <span>Auto</span>
-                                <Menu.RadioItemIndicator>
-                                  <IconCheck size={12} />
-                                </Menu.RadioItemIndicator>
-                              </Menu.RadioItem>
-                            )}
-                            {effortOptions.map((effort) => (
-                              <Menu.RadioItem
-                                key={effort}
-                                value={effort}
-                                className="flex items-center gap-1 rounded-md px-2 py-1 capitalize outline-none hover:bg-muted data-checked:bg-muted data-highlighted:bg-muted"
-                              >
-                                <span>{providerEffortLabel(effort)}</span>
-                                <Menu.RadioItemIndicator>
-                                  <IconCheck size={12} />
-                                </Menu.RadioItemIndicator>
-                              </Menu.RadioItem>
-                            ))}
-                          </div>
-                        </Menu.RadioGroup>
-                      ) : (
-                        <p className="px-2 py-1 text-ui-xs text-muted-foreground">
-                          Choose a model to see its supported effort levels.
-                        </p>
-                      )}
-                    </Menu.Group>
-                  </section>
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
+          <ModelSelector
+            app={app}
+            value={{ provider: app.provider, model: app.model, reasoningEffort }}
+            onModelChange={chooseModel}
+            onEffortChange={chooseEffort}
+            disabled={disabled}
+          />
           <Hint label="Read-only can inspect the project. Workspace write also allows edits.">
             <Select
               id="permission-profile-select"

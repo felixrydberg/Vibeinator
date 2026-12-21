@@ -11,6 +11,7 @@ import type {
   CommanderTask,
   CommanderValue,
 } from "../../../packages/contracts/src/commander.ts";
+import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import { chatTokenSummary } from "../../../packages/shared/src/usageDisplay.ts";
 import { dispatch, providerIds, type Snapshot, type Workspace } from "./types.ts";
 
@@ -491,7 +492,7 @@ export function useWorkspace() {
   /** Creates a workspace-write thread and sends its first turn without planning. */
   async function startThread(
     task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type" | "permissionProfile">,
-    route: CommanderRoute,
+    route: CommanderRoute & { reasoningEffort?: ProviderReasoningEffort },
     prompt: string,
     worktree = false,
   ) {
@@ -509,7 +510,14 @@ export function useWorkspace() {
     setProvider(route.provider);
     setModel(route.model ?? "");
     await run(
-      { type: "turns.start", taskId, provider: route.provider, model: route.model, prompt },
+      {
+        type: "turns.start",
+        taskId,
+        provider: route.provider,
+        ...(route.model ? { model: route.model } : {}),
+        ...(route.reasoningEffort ? { reasoningEffort: route.reasoningEffort } : {}),
+        prompt,
+      },
       await snapshot(taskId),
     );
   }

@@ -15,6 +15,7 @@ import type {
   CommanderProject,
   CommanderEvent,
 } from "../../../packages/contracts/src/commander.ts";
+import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 export type Snapshot = {
   task: CommanderTask;
   turns: readonly CommanderTurn[];
@@ -44,7 +45,7 @@ export type Workspace = {
   setupPstack: (projectId: string) => Promise<void>;
   startThread: (
     task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type" | "permissionProfile">,
-    route: CommanderRoute,
+    route: CommanderRoute & { reasoningEffort?: ProviderReasoningEffort },
     prompt: string,
     worktree?: boolean,
   ) => Promise<void>;
