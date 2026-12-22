@@ -1,4 +1,4 @@
-//! Task sandbox identity, locking and lifecycle. Runtime commands stay local to the CLI.
+//! Task sandbox identity, locking, dispatch and lifecycle.
 mod runtime;
 mod sbx;
 
@@ -41,6 +41,7 @@ pub struct Report {
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub agent: Option<String>,
     pub template: Option<String>,
     #[serde(default)]
     pub ports: Vec<u16>,
@@ -48,6 +49,13 @@ pub struct Config {
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(agent) = &self.agent {
+            if !matches!(agent.as_str(), "codex" | "claude") || self.template.is_some() {
+                return Err(
+                    "Choose --agent codex or --agent claude without a custom template.".into(),
+                );
+            }
+        }
         if let Some(template) = &self.template {
             if template.len() > 255
                 || !template.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -88,7 +96,11 @@ impl Config {
         File::open(path)
             .and_then(|f| f.take(8193).read_to_end(&mut bytes))
             .map_err(|_| err)?;
-        serde_json::from_slice(&bytes).map_err(|_| err.into())
+        let config: Self = serde_json::from_slice(&bytes).map_err(|_| err)?;
+        if config.agent.is_some() {
+            return Err("Select the sandbox agent explicitly with --agent.".into());
+        }
+        Ok(config)
     }
 }
 
@@ -162,6 +174,83 @@ impl Slot {
     }
 }
 
+impl Slot {
+    fn validate(&self, home: &Path, task: &CommanderTask, action: &Action) -> Result<(), String> {
+        if !task.project_id.starts_with("commander:project:")
+            || !task.id.starts_with("commander:task:")
+        {
+            return Err("Sandboxes require a local Commander task and project.".into());
+        }
+        if !matches!(action, Action::Remove | Action::Status | Action::Stop) {
+            let expected = fs::canonicalize(home)
+                .map_err(|e| e.to_string())?
+                .join("worktrees")
+                .join(relative_root(task));
+            if task.archived_at.is_some()
+                || task.worktree_path.as_deref().map(Path::new) != Some(&self.root)
+                || self.root.canonicalize().ok().as_ref() != Some(&expected)
+                || !self
+                    .root
+                    .join(".git")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+            {
+                return Err("A dedicated Commander Git worktree is required.".into());
+            }
+        }
+        Ok(())
+    }
+}
+fn parse_record(bytes: &[u8], task: &CommanderTask, runtime: &str) -> Result<Record, String> {
+    let record: Record = serde_json::from_slice(bytes).map_err(|_| "Invalid sandbox record.")?;
+    if record.task_id != task.id || Uuid::parse_str(&record.token).is_err() {
+        return Err("Invalid sandbox identity.".into());
+    }
+    if record.runtime != runtime {
+        return Err("The configured sandbox runtime is unavailable.".into());
+    }
+    record.config.validate()?;
+    Ok(record)
+}
+
+pub fn configured(home: &Path, task: &CommanderTask) -> Result<bool, String> {
+    record_path(home, task)
+        .try_exists()
+        .map_err(|e| e.to_string())
+}
+
+pub(crate) use sbx::Guest;
+/// Hold the shared lease until terminal evidence is committed, even for
+/// a local worktree that another client might try to sandbox.
+pub(crate) fn turn_target(
+    home: &Path,
+    task: &CommanderTask,
+    project: &Path,
+) -> Result<(File, Option<Guest>), String> {
+    let slot = Slot::acquire(home, task, &Action::Status)?;
+    let bytes = match fs::read(&slot.record) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((slot.lock, None)),
+        Err(e) => return Err(e.to_string()),
+    };
+    let record = parse_record(&bytes, task, sbx::SbxRuntime::ID)?;
+    slot.validate(
+        home,
+        task,
+        &Action::Exec {
+            argv: vec![],
+            detach: false,
+        },
+    )?;
+    let guest = Guest::open(
+        &slot.root,
+        project,
+        &format!("commander-{}", record.token),
+        record.config.agent,
+    )?;
+    Ok((slot.lock, Some(guest)))
+}
+
 pub(crate) fn guard_removal(home: &Path, task: &CommanderTask) -> Result<File, String> {
     let slot = Slot::acquire(home, task, &Action::Remove)?;
     if slot.record.try_exists().map_err(|e| e.to_string())? {
@@ -189,38 +278,10 @@ async fn run_with<R: SandboxRuntime>(
     config: Option<Config>,
 ) -> Result<Report, String> {
     let slot = Slot::acquire(home, task, &action)?;
-    if !task.project_id.starts_with("commander:project:") || !task.id.starts_with("commander:task:")
-    {
-        return Err("Sandboxes require a local Commander task and project.".into());
-    }
-    if !matches!(action, Action::Remove | Action::Status | Action::Stop) {
-        let expected = fs::canonicalize(home)
-            .map_err(|e| e.to_string())?
-            .join("worktrees")
-            .join(relative_root(task));
-        if task.archived_at.is_some()
-            || task.worktree_path.as_deref().map(Path::new) != Some(&slot.root)
-            || slot.root.canonicalize().ok().as_ref() != Some(&expected)
-            || !slot
-                .root
-                .join(".git")
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file())
-        {
-            return Err("A dedicated Commander Git worktree is required.".into());
-        }
-    }
+    slot.validate(home, task, &action)?;
     let (record, fresh) = match fs::read(&slot.record) {
         Ok(bytes) => {
-            let record: Record =
-                serde_json::from_slice(&bytes).map_err(|_| "Invalid sandbox record.")?;
-            if record.task_id != task.id || Uuid::parse_str(&record.token).is_err() {
-                return Err("Invalid sandbox identity.".into());
-            }
-            if record.runtime != R::ID {
-                return Err("The configured sandbox runtime is unavailable.".into());
-            }
-            record.config.validate()?;
+            let record = parse_record(&bytes, task, R::ID)?;
             if config.is_some_and(|c| c != record.config) {
                 return Err(
                     "Remove the existing sandbox before changing its configuration.".into(),
@@ -250,14 +311,15 @@ async fn run_with<R: SandboxRuntime>(
         Err(e) => return Err(e.to_string()),
     };
     let name = format!("commander-{}", record.token);
+    // A missing client or a failed inspection must not turn a sandbox
+    // request into permission to launch providers locally.
+    if fresh {
+        slot.save(&record)?;
+    }
     let mut runtime = R::new(&slot.root, &name)?;
     let state = runtime.inspect().await?;
-    if fresh {
-        if state != State::Missing {
-            return Err("Sandbox name already in use.".into());
-        }
-        // Save after preflight but before launch so interrupted creation can resume.
-        slot.save(&record)?;
+    if fresh && state != State::Missing {
+        return Err("Sandbox name already in use.".into());
     }
     let report = runtime::apply(&mut runtime, name, state, &record.config, &action).await?;
     if matches!(action, Action::Remove) {

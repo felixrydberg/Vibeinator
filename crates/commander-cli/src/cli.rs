@@ -44,6 +44,7 @@ fn count(value: &str) -> Result<u64, String> {
 fn option(name: &str, value: &str, command: &str) -> Result<(&'static str, Value), String> {
     let pair = match name {
         "sandbox" => ("sandbox", json!(true)),
+        "agent" => ("agent", json!(value)),
         "template" => ("template", json!(value)),
         "port" => ("port", json!(value)),
         "detach" => ("detach", json!(true)),
@@ -155,7 +156,7 @@ pub fn parse(
                 "tasks.create",
                 "projectId",
                 "title",
-                "objective finish-condition permission-profile pin pin-path kind template port",
+                "objective finish-condition permission-profile pin pin-path kind template port agent",
                 "seat sandbox",
             ),
             "get" | "show" => ("tasks.get", "taskId", "", "", ""),
@@ -188,7 +189,7 @@ pub fn parse(
                         "tasks.worktree.create",
                         "taskId",
                         "",
-                        "base template port",
+                        "base template port agent",
                         "",
                     ),
                     SandboxAction::Exec { .. } => ("tasks.get", "taskId", "", "", "detach"),
@@ -386,9 +387,9 @@ pub fn parse(
         raw.as_object_mut().unwrap().remove("sandbox");
         sandbox = Some(SandboxAction::Create);
     }
-    if supplied.contains("template") || supplied.contains("port") {
+    if supplied.contains("agent") || supplied.contains("template") || supplied.contains("port") {
         if !matches!(sandbox, Some(SandboxAction::Create)) {
-            return Err("--template and --port require a sandbox".into());
+            return Err("--agent, --template and --port require a sandbox".into());
         }
         let fields = raw.as_object_mut().unwrap();
         let template = fields.remove("template");
@@ -402,6 +403,9 @@ pub fn parse(
             })
             .collect::<Result<Vec<_>, _>>()?;
         let explicit = Config {
+            agent: fields
+                .remove("agent")
+                .map(|v| v.as_str().unwrap().to_owned()),
             template: template.map(|t| t.as_str().unwrap().to_owned()),
             ports,
         };
@@ -520,6 +524,9 @@ mod tests {
             "task sandbox exec t npm test",
             "task sandbox exec t --",
             "task create p title --template node",
+            "task create p title --agent codex",
+            "task sandbox create t --agent unknown",
+            "task sandbox create t --agent claude --template node",
             "task sandbox create t --port 0",
             "task sandbox stop t --template node",
             "task sandbox create t --template node --port 65536",

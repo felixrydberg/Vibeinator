@@ -505,7 +505,7 @@ fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
 }
 
 #[test]
-fn sandbox_guidance_keeps_the_selected_provider_and_permissions() {
+fn invalid_sandbox_never_falls_back_to_host() {
     let case = setup("success", 3, true);
     let (planner, _) = case
         .c
@@ -514,11 +514,8 @@ fn sandbox_guidance_keeps_the_selected_provider_and_permissions() {
     let record = crate::sandbox::record_path(case.home.path(), &planner);
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(record, "{}").unwrap();
-    ok(case.send(case.implement.clone()));
-    let call = &case.calls()[2];
-    assert_eq!(call.provider, ProviderId::Claude);
-    assert_eq!(call.permission, Permission::WorkspaceWrite);
-    assert!(call
-        .prompt
-        .contains(&format!("commander task sandbox exec {} --", planner.id)));
+    let before = case.calls().len();
+    let result = serde_json::to_string(&case.send(case.implement.clone())).unwrap();
+    assert!(result.contains("SANDBOX_UNAVAILABLE"), "{result}");
+    assert_eq!(case.calls().len(), before);
 }

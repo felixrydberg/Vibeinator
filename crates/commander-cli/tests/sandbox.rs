@@ -67,7 +67,11 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
         assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
         let reply: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
-        assert_eq!(reply["ok"], code == 0, "{args:?} {reply}");
+        assert_eq!(
+            reply["ok"],
+            code == 0 || reply["value"]["turn"]["outcome"] == "failed",
+            "{args:?} {reply}"
+        );
         reply
     };
     let project_reply = cli(&["project", "create", "."], 0);
@@ -200,6 +204,35 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
     assert!(!marker.exists());
     assert_eq!(sandbox("status", b)["state"], "running");
     assert_eq!(sandbox("restart", a)["state"], "running");
+    let no_auth = bin.join("no-auth");
+    fs::write(&no_auth, "").unwrap();
+    assert_eq!(
+        cli(&["chat", a, "codex", "blocked"], 1)["error"]["code"],
+        "PROVIDER_UNAUTHENTICATED"
+    );
+    fs::remove_file(no_auth).unwrap();
+    let turn = cli(&["chat", a, "codex", "smoke"], 0);
+    assert_eq!(turn["value"]["assistantText"], "guest smoke passed");
+    let resumed = cli(
+        &[
+            "resume",
+            a,
+            turn["value"]["turn"]["id"].as_str().unwrap(),
+            "codex",
+            "again",
+        ],
+        0,
+    );
+    assert_eq!(resumed["value"]["turn"]["outcome"], "completed");
+    let resume = [
+        "resume",
+        a,
+        resumed["value"]["turn"]["id"].as_str().unwrap(),
+        "codex",
+        "again",
+    ];
+    let approval = cli(&["chat", b, "codex", "approval"], 1);
+    assert_eq!(approval["value"]["turn"]["outcome"], "failed");
     let signed_out = bin.join("signed-out");
     fs::write(&signed_out, "").unwrap();
     cli(&["task", "sandbox", "remove", a], 1);
@@ -211,10 +244,23 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
     let rebuilt = sandbox("rebuild", a);
     assert_eq!(rebuilt["state"], "running");
     assert_ne!(initial["ports"], rebuilt["ports"]);
+    assert_eq!(cli(&resume, 1)["error"]["code"], "SESSION_NOT_RESUMABLE");
     sandbox("remove", a);
+    assert_eq!(cli(&resume, 1)["error"]["code"], "SESSION_NOT_RESUMABLE");
     assert_eq!(fs::read_to_string(source).unwrap(), "keep");
     assert_eq!(sandbox("status", b)["name"], other["name"]);
     sandbox("remove", b);
+    cli(&["task", "sandbox", "create", a, "--agent", "codex"], 0);
+    assert_eq!(
+        cli(&["chat", a, "codex", "kit"], 1)["error"]["code"],
+        "PROVIDER_UNAUTHENTICATED"
+    );
+    fs::write(bin.join("secret"), "").unwrap();
+    assert_eq!(
+        cli(&["chat", a, "codex", "kit"], 0)["value"]["turn"]["outcome"],
+        "completed"
+    );
+    sandbox("remove", a);
     cli(&["task", "worktree", "remove", b], 0);
     assert!(!fs::read_dir(bin)
         .unwrap()

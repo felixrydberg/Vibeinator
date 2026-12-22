@@ -36,7 +36,7 @@
     {
       "name": "task create",
       "summary": "Create a task with its objective, finish condition, permission profile, kind, and optional pinned mode.",
-      "usage": "commander task create <project-id> <title...> [--objective <text>] [--finish-condition <text>] [--permission-profile <read-only|workspace-write>] [--kind <standard|seat>|--seat] [--pin <instruction>] [--pin-path <abs-path>] [--sandbox [--template <reference>] [--port <ports>]]"
+      "usage": "commander task create <project-id> <title...> [--objective <text>] [--finish-condition <text>] [--permission-profile <read-only|workspace-write>] [--kind <standard|seat>|--seat] [--pin <instruction>] [--pin-path <abs-path>] [--sandbox [--agent <codex|claude> | --template <reference>] [--port <ports>]]"
     },
     {
       "name": "task show",
@@ -66,7 +66,7 @@
     {
       "name": "task sandbox create",
       "summary": "Provision a task worktree and local Docker sandbox with sbx and optional .commander-sandbox.json defaults.",
-      "usage": "commander task sandbox create <task-id> [--base <branch>] [--template <reference>] [--port <ports>]"
+      "usage": "commander task sandbox create <task-id> [--base <branch>] [--agent <codex|claude> | --template <reference>] [--port <ports>]"
     },
     {
       "name": "task sandbox exec",

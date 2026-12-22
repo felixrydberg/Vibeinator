@@ -20,6 +20,7 @@ pub(super) struct SbxRuntime {
 
 #[derive(Deserialize)]
 struct Inspection {
+    id: String,
     name: String,
     workspace: PathBuf,
     state: String,
@@ -33,6 +34,20 @@ struct Port {
 }
 
 impl SbxRuntime {
+    async fn inspection(&self) -> Result<Inspection, String> {
+        let json = self.checked(&["inspect", &self.name, "--json"]).await?;
+        let info: Inspection =
+            serde_json::from_str(&json).map_err(|_| "Invalid sbx inspect response.")?;
+        if uuid::Uuid::parse_str(&info.id).is_err()
+            || info.name != self.name
+            || info.workspace != self.root
+            || !info.state.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            return Err("Unexpected sandbox identity or state.".into());
+        }
+        Ok(info)
+    }
+
     async fn call(&self, args: &[&str]) -> Result<AsyncCommandResult, String> {
         let argv = std::iter::once("--no-input")
             .chain(args.iter().copied())
@@ -131,15 +146,7 @@ impl SandboxRuntime for SbxRuntime {
         {
             return Ok(State::Missing);
         }
-        let json = self.checked(&["inspect", name, "--json"]).await?;
-        let info: Inspection =
-            serde_json::from_str(&json).map_err(|_| "Invalid sbx inspect response.")?;
-        if info.name != self.name
-            || info.workspace != self.root
-            || !info.state.bytes().all(|b| b.is_ascii_alphabetic())
-        {
-            return Err("Unexpected sandbox identity or state.".into());
-        }
+        let info = self.inspection().await?;
         Ok(match info.state.to_ascii_lowercase().as_str() {
             "running" => State::Running,
             "stopped" => State::Stopped,
@@ -177,7 +184,7 @@ impl SandboxRuntime for SbxRuntime {
         for port in &ports {
             args.extend(["--publish", port]);
         }
-        args.extend(["shell", path]);
+        args.extend([config.agent.as_deref().unwrap_or("shell"), path]);
         self.checked(&args).await?;
         Ok(())
     }
@@ -215,5 +222,125 @@ nohup "$@" </dev/null >/dev/null 2>&1 &"#;
             stdout: result.stdout,
             stderr: result.stderr,
         })
+    }
+}
+
+use crate::process_runtime::{
+    resolve_provider_executable, AsyncSpawnOptions, ExecutableLookupOptions,
+};
+pub(crate) struct Guest {
+    runtime: SbxRuntime,
+    pub id: String,
+    pub agent: Option<String>,
+    exe: String,
+}
+
+impl Guest {
+    pub fn open(
+        root: &Path,
+        project: &Path,
+        name: &str,
+        agent: Option<String>,
+    ) -> Result<Self, String> {
+        let mut runtime = SbxRuntime::new(root, name)?;
+        runtime
+            .options
+            .excluded_directories
+            .push(project.to_owned());
+        let opts = &runtime.options;
+        let exe = resolve_provider_executable(
+            if cfg!(windows) { "sbx.exe" } else { "sbx" },
+            &ExecutableLookupOptions {
+                cwd: Some(opts.cwd.clone()),
+                env: opts.env.clone(),
+                excluded_directories: opts.excluded_directories.clone(),
+                allow_relative_path_entries: Some(false),
+                ..Default::default()
+            },
+        )
+        .ok_or("Install sbx on PATH to use this task.")?;
+        let info = crate::providers::block_on(runtime.inspection())?;
+        if info.state != "running" {
+            return Err("Restart the task sandbox before sending a turn.".into());
+        }
+        Ok(Self {
+            runtime,
+            id: info.id,
+            agent,
+            exe,
+        })
+    }
+    pub fn name(&self) -> &str {
+        &self.runtime.name
+    }
+    // Docker kits use proxy placeholders. A placeholder alone is not
+    // authentication evidence, and login status may only check local files.
+    pub async fn proxy_configured(&self, service: &str) -> bool {
+        for scope in [vec!["--sandbox", self.name()], vec!["--global"]] {
+            let mut args = vec!["secret", "ls", "--quiet", "--service", service];
+            args.extend(scope);
+            if self
+                .runtime
+                .checked(&args)
+                .await
+                .is_ok_and(|s| !s.trim().is_empty())
+            {
+                return true;
+            }
+        }
+        false
+    }
+    pub async fn probe(&self, cli: &str, args: &[&str], limit: usize) -> AsyncCommandResult {
+        let mut opts = self.runtime.options.clone();
+        opts.timeout = Duration::from_secs(20);
+        opts.max_stdout_bytes = limit;
+        opts.fail_on_overflow = true;
+        let argv = ["--no-input", "exec", "--no-progress", self.name(), cli]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect::<Vec<_>>();
+        run_async_command(&self.exe, &argv, &opts, None).await
+    }
+    pub async fn launch(
+        &self,
+        cli: &str,
+        args: Vec<String>,
+    ) -> Result<(String, Vec<String>, AsyncSpawnOptions), String> {
+        let info = self.runtime.inspection().await?;
+        if info.id != self.id || info.state != "running" {
+            return Err("Sandbox changed before dispatch.".into());
+        }
+        let mut argv = vec!["--no-input", "exec", "-i", "--no-progress"];
+        if cli == "claude" {
+            argv.extend(["-e", "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1"])
+        }
+        argv.extend([self.name(), cli]);
+        let opts = &self.runtime.options;
+        Ok((
+            self.exe.clone(),
+            argv.into_iter().map(String::from).chain(args).collect(),
+            AsyncSpawnOptions {
+                cwd: Some(opts.cwd.clone()),
+                env: opts.env.clone(),
+                pipe_stdin: true,
+                ..Default::default()
+            },
+        ))
+    }
+    // Killing the local transport does not establish that the guest process exited.
+    pub async fn stop(&self) -> Result<(), String> {
+        let info = self.runtime.inspection().await?;
+        if info.id != self.id {
+            return Err("Sandbox changed.".into());
+        }
+        if info.state != "stopped" {
+            self.runtime.checked(&["stop", self.name()]).await?;
+        }
+        let info = self.runtime.inspection().await?;
+        if info.id != self.id || info.state != "stopped" {
+            return Err("Sandbox stop unconfirmed.".into());
+        }
+        Ok(())
     }
 }

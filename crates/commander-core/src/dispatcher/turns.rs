@@ -340,10 +340,46 @@ impl Commander {
             "Task workspace changed. Review the plan before continuing.",
         )?;
         let provider = request.provider;
-        let executable = self.executable(provider)?;
-        let probe = self
-            .providers
-            .probe_provider(provider, executable.as_deref());
+        let (_lease, guest) =
+            crate::sandbox::turn_target(&self.home, &task_info, std::path::Path::new(&p.root_path))
+                .map_err(|e| fault("SANDBOX_UNAVAILABLE", e))?;
+        let sandbox_id = guest.as_ref().map(|vm| vm.id.to_string());
+        if request.resume {
+            let original: Option<String> = self.db().query_row(
+                "SELECT json_extract(metadata_json,'$.sandboxId') FROM turns WHERE id=?",
+                [&request.source],
+                |r| r.get(0),
+            )?;
+            ensure(
+                original == sandbox_id,
+                "SESSION_NOT_RESUMABLE",
+                "The execution environment changed. Use a fresh handoff.",
+            )?;
+        }
+        let (providers, executable): (&dyn crate::providers::ProviderApi, Option<String>) =
+            match &guest {
+                Some(vm) => (vm, None),
+                None => (self.providers.as_ref(), self.executable(provider)?),
+            };
+        let probe = providers.probe_provider(provider, executable.as_deref());
+        if let Some(vm) = &guest {
+            ensure(
+                probe.installed,
+                "PROVIDER_NOT_INSTALLED",
+                format!(
+                    "Install {provider} inside sandbox {} or select a suitable sandbox kit.",
+                    vm.name()
+                ),
+            )?;
+            ensure(
+                probe.authentication == ProviderAuthenticationStatus::Authenticated,
+                "PROVIDER_UNAUTHENTICATED",
+                format!(
+                    "Verify {provider} authentication through the sbx secret proxy for {}.",
+                    vm.name()
+                ),
+            )?;
+        }
         request.validate_probe(&probe)?;
         let tid = id();
         let message = id();
@@ -380,24 +416,6 @@ impl Commander {
                 redact(&packet)
             );
         }
-        if task_info.worktree_path.is_some()
-            && crate::sandbox::record_path(&self.home, &task_info)
-                .try_exists()
-                .map_err(|_| fault("SANDBOX_UNAVAILABLE", "Cannot check the task sandbox."))?
-        {
-            ensure(
-                task_info
-                    .id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b)),
-                "INVALID_INPUT",
-                "Invalid sandbox task ID.",
-            )?;
-            dispatch = format!(
-                "[Commander local sandbox]\nFor permitted development commands, builds, tests and services use `commander task sandbox exec {} -- <command> [args...]`. Keep all permission and approval requirements. If the sandbox is unavailable, report it and do not run the command on the host.\n\n{dispatch}",
-                task_info.id
-            );
-        }
         let condition = task_info.finish_condition.trim();
         let finish = request.continuing || !condition.is_empty();
         if finish {
@@ -428,7 +446,7 @@ impl Commander {
  let project=project(db,&current.project_id)?;
  ensure(root(&current,&project)==cwd&&current.permission_profile==task_info.permission_profile&&current.status!=CommanderTaskStatus::Completed,"WORKSPACE_CHANGED","Task workspace changed. Review the plan before continuing.")?;
  request.validate_source(db)?;
- let meta=json!({"requestFingerprint":fingerprint,"reasoningEffort":request.effort,"workflow":hook.is_some()});
+ let meta=json!({"requestFingerprint":fingerprint,"reasoningEffort":request.effort,"workflow":hook.is_some(),"sandboxId":sandbox_id});
  db.execute("INSERT INTO turns(id,task_id,ordinal,request_id,provider,model,permission_profile,pinned_instruction,pinned_path,execution_root,dispatch_text,delivery_state,metadata_json)
  SELECT ?,?,COALESCE(MAX(ordinal),0)+1,?,?,?,?,?,?,?,?,'not-started',? FROM turns WHERE task_id=?",params![tid,request.task,req,provider.as_str(),request.model,permit.as_str(),pinned.preamble,pinned.resolved_path,cwd,pinned.dispatch_text,meta.to_string(),request.task])?;
  let at=now();
@@ -487,7 +505,7 @@ impl Commander {
                 full_access: false,
             };
             let run = slot.monitor(&tid, req, cancel, |signal| {
-                self.providers.run_provider(input, signal, &mut |event| {
+                providers.run_provider(input, signal, &mut |event| {
                     // Provider output proves delivery even when the local commit below fails.
                     match &event {
                         ProviderEvent::TextDelta { .. } => text_seen = true,

@@ -330,7 +330,10 @@ impl Commander {
                 p.turn_id.is_some() && p.outcome == "completed" && !p.text.trim().is_empty()
             })
             .collect();
+        let active_sandbox = crate::sandbox::configured(&self.home, &active)
+            .map_err(|e| fault("SANDBOX_UNAVAILABLE", e))?;
         if let C::WorkflowsSynthesize { judge, .. } = cmd {
+            ensure(!active_sandbox,"SANDBOX_UNAVAILABLE","Synthesis requires a separate planner task without a sandbox. Select an existing plan instead.")?;
             ensure(
                 w.phase == Phase::Compare && usable.len() >= 2 && w.plans.len() < 4,
                 "PLAN_REQUIRED",
@@ -430,6 +433,13 @@ impl Commander {
             "STALE_SOURCE_TURN",
             "The planner session or worktree changed. Review the latest turn.",
         )?;
+        let sandboxed = crate::sandbox::configured(&self.home, &task)
+            .map_err(|e| fault("SANDBOX_UNAVAILABLE", e))?;
+        ensure(
+            !active_sandbox || sandboxed,
+            "SANDBOX_UNAVAILABLE",
+            "Create a sandbox for the selected planner before continuing.",
+        )?;
         let mut source = latest.id;
         let mut progress = w.checkpoint.clone();
         let mut history = Vec::new();
@@ -439,6 +449,10 @@ impl Commander {
             }
             let first = i == 0;
             if !first {
+                // Host quota cannot authorize fallback in a guest.
+                if sandboxed {
+                    continue;
+                }
                 let report = self.usage(route.provider, true, false)?;
                 if report.source != CommanderProviderUsageSource::Live
                     || report.windows.is_empty()
@@ -459,7 +473,7 @@ impl Commander {
                 && selected.can_resume
                 && selected.provider == route.provider
                 && selected.model == route.model
-                && self.status(route.provider)?.capabilities.resume;
+                && (sandboxed || self.status(route.provider)?.capabilities.resume);
             let mut lines = Vec::new();
             if w.pstack {
                 lines.push(format!(

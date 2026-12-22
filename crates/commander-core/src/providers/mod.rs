@@ -4,6 +4,7 @@ pub mod usage;
 
 use crate::credentials::redact_provider_credentials as redact;
 use crate::process_runtime::*;
+use crate::sandbox::Guest;
 use commander_protocol::provider::*;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -18,6 +19,35 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 use ProviderId::*;
+fn guest_cli(provider: ProviderId) -> &'static str {
+    match provider {
+        Codex => "codex",
+        Claude => "claude",
+        Antigravity => "agy",
+    }
+}
+impl ProviderApi for Guest {
+    fn get_provider_usage(&self, provider: ProviderId, _: Option<&str>) -> ProviderUsage {
+        ProviderUsage {
+            provider,
+            supported: false,
+            observed_at: chrono::Utc::now().to_rfc3339(),
+            windows: vec![],
+            message: Some("Guest quota unavailable.".into()),
+        }
+    }
+    fn probe_provider(&self, provider: ProviderId, _: Option<&str>) -> ProviderProbe {
+        probe_in(provider, None, Some(self))
+    }
+    fn run_provider(
+        &self,
+        input: RunProviderInput,
+        cancel: &AtomicBool,
+        emit: &mut Emit<'_>,
+    ) -> Result<ProviderRunResult, String> {
+        run_in(input, cancel, emit, Some(self))
+    }
+}
 
 pub struct RunProviderInput {
     pub provider: ProviderId,
@@ -53,7 +83,7 @@ pub trait ProviderApi: Send + Sync {
 pub struct NativeProviders;
 impl ProviderApi for NativeProviders {}
 
-fn block_on<F: Future>(f: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
     match tokio::runtime::Handle::try_current() {
         Ok(h) => h.block_on(f),
         Err(_) => tokio::runtime::Builder::new_current_thread()
@@ -110,7 +140,16 @@ pub fn validate_provider_model(provider: ProviderId, model: &str, models: &[Stri
         && (provider == Codex || models.is_empty() || models.iter().any(|m| m == model))
 }
 
-async fn command(cli: &str, args: &[&str], cwd: &Path, limit: usize) -> AsyncCommandResult {
+async fn command(
+    guest: Option<&Guest>,
+    cli: &str,
+    args: &[&str],
+    cwd: &Path,
+    limit: usize,
+) -> AsyncCommandResult {
+    if let Some(vm) = guest {
+        return vm.probe(cli, args, limit).await;
+    }
     run_async_command(
         cli,
         &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
@@ -151,17 +190,30 @@ fn supports_usage(provider: ProviderId, v: Option<&str>) -> bool {
 }
 
 async fn authentication(
+    guest: Option<&Guest>,
     provider: ProviderId,
     cli: &str,
     cwd: &Path,
 ) -> ProviderAuthenticationStatus {
     use ProviderAuthenticationStatus::*;
+    if let Some(vm) = guest.filter(|vm| vm.agent.as_deref() == Some(cli)) {
+        let service = match provider {
+            Codex => "openai",
+            Claude => "anthropic",
+            Antigravity => return Unknown,
+        };
+        return if vm.proxy_configured(service).await {
+            Authenticated
+        } else {
+            Unauthenticated
+        };
+    }
     let args: &[&str] = match provider {
         Codex => &["login", "status"],
         Claude => &["auth", "status", "--json"],
         Antigravity => &["login", "--status"],
     };
-    let out = command(cli, args, cwd, 65536).await;
+    let out = command(guest, cli, args, cwd, 65536).await;
     if out.error.is_some() {
         return Unknown;
     }
@@ -195,11 +247,25 @@ async fn authentication(
     }
 }
 
-async fn discover_models(provider: ProviderId, cli: &str, cwd: &Path) -> Vec<String> {
+async fn discover_models(
+    guest: Option<&Guest>,
+    provider: ProviderId,
+    cli: &str,
+    cwd: &Path,
+) -> Vec<String> {
     let out = match provider {
         Claude => return vec![],
-        Codex => command(cli, &["debug", "models", "--bundled"], cwd, 2 * 1048576).await,
-        Antigravity => command(cli, &["models"], cwd, 65536).await,
+        Codex => {
+            command(
+                guest,
+                cli,
+                &["debug", "models", "--bundled"],
+                cwd,
+                2 * 1048576,
+            )
+            .await
+        }
+        Antigravity => command(guest, cli, &["models"], cwd, 65536).await,
     };
     let mut models = vec![];
     if out.status != Some(0) || out.error.is_some() {
@@ -345,8 +411,20 @@ fn aliases(
 }
 
 pub fn probe_provider(provider: ProviderId, executable: Option<&str>) -> ProviderProbe {
+    probe_in(provider, executable, None)
+}
+fn probe_in(
+    provider: ProviderId,
+    executable: Option<&str>,
+    guest: Option<&Guest>,
+) -> ProviderProbe {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let (name, cli) = executable_for(provider, executable, &cwd);
+    let (name, cli) = if guest.is_some() {
+        let name = guest_cli(provider).to_string();
+        (name.clone(), Some(name))
+    } else {
+        executable_for(provider, executable, &cwd)
+    };
     let mut probe = ProviderProbe {
         provider,
         executable: Some(cli.clone().unwrap_or(name)),
@@ -363,19 +441,22 @@ pub fn probe_provider(provider: ProviderId, executable: Option<&str>) -> Provide
             model_aliases: None,
             reasoning_efforts: None,
         },
-        pstack: Some(crate::pstack::detect_pstack_for_provider(provider, None)),
+        pstack: guest
+            .is_none()
+            .then(|| crate::pstack::detect_pstack_for_provider(provider, None)),
     };
     if let Some(cli) = cli {
         block_on(async {
-            let out = command(&cli, &["--version"], &cwd, 65536).await;
+            let out = command(guest, &cli, &["--version"], &cwd, 65536).await;
             probe.version = version(&out);
             probe.installed = out.error.is_none() && out.status == Some(0);
             if probe.installed {
                 (probe.authentication, probe.models) = tokio::join!(
-                    authentication(provider, &cli, &cwd),
-                    discover_models(provider, &cli, &cwd)
+                    authentication(guest, provider, &cli, &cwd),
+                    discover_models(guest, provider, &cli, &cwd)
                 );
-                probe.capabilities.usage = supports_usage(provider, probe.version.as_deref());
+                probe.capabilities.usage =
+                    guest.is_none() && supports_usage(provider, probe.version.as_deref());
             }
         })
     }
@@ -470,6 +551,14 @@ pub fn run_provider(
     cancel: &AtomicBool,
     emit: &mut Emit<'_>,
 ) -> Result<ProviderRunResult, String> {
+    run_in(input, cancel, emit, None)
+}
+fn run_in(
+    input: RunProviderInput,
+    cancel: &AtomicBool,
+    emit: &mut Emit<'_>,
+    guest: Option<&Guest>,
+) -> Result<ProviderRunResult, String> {
     let provider = input.provider;
     if input.prompt.is_empty() || input.prompt.encode_utf16().count() > 200000 {
         return Err(
@@ -531,7 +620,7 @@ pub fn run_provider(
             "Turn state could not be recorded.",
         ));
     }
-    let r = block_on(execute(&input, cancel, emit));
+    let r = block_on(execute(&input, cancel, emit, guest));
     let status = match r.outcome {
         Failed => TurnStatus::Failed,
         Uncertain => TurnStatus::Uncertain,
@@ -617,6 +706,7 @@ async fn execute(
     input: &RunProviderInput,
     cancel: &AtomicBool,
     emit: &mut Emit<'_>,
+    guest: Option<&Guest>,
 ) -> ProviderRunResult {
     let p = input.provider;
     let spawn_error = || {
@@ -627,22 +717,30 @@ async fn execute(
             "Provider executable was not available.",
         )
     };
-    let (_, Some(cli)) = executable_for(p, input.executable.as_deref(), Path::new(&input.cwd))
-    else {
-        return spawn_error();
-    };
     let (args, stdin) = invocation(input);
-    let env = (p == Claude).then(|| {
-        let mut env = current_env_map();
-        env.entry("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT".into())
-            .or_insert_with(|| "1".into());
-        env
-    });
-    let options = AsyncSpawnOptions {
-        cwd: Some(input.cwd.clone().into()),
-        env,
-        pipe_stdin: true,
-        ..Default::default()
+    let (cli, args, options) = if let Some(vm) = guest {
+        let Ok(cmd) = vm.launch(guest_cli(p), args).await else {
+            return spawn_error();
+        };
+        cmd
+    } else {
+        let (_, Some(cli)) = executable_for(p, input.executable.as_deref(), Path::new(&input.cwd))
+        else {
+            return spawn_error();
+        };
+        let env = (p == Claude).then(|| {
+            let mut env = current_env_map();
+            env.entry("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT".into())
+                .or_insert_with(|| "1".into());
+            env
+        });
+        let options = AsyncSpawnOptions {
+            cwd: Some(input.cwd.clone().into()),
+            env,
+            pipe_stdin: true,
+            ..Default::default()
+        };
+        (cli, args, options)
     };
     if cancel.load(Ordering::Acquire) {
         return result(p, Cancelled, Signal, "Provider run cancelled before start.");
@@ -680,6 +778,16 @@ async fn execute(
         Ok((_, _, stderr, status)) => (status.code().map(i64::from), stderr, None),
         Err(e) => {
             let termination = terminate_owned_process_tree(&mut child, Default::default()).await;
+            if let Some(vm) = guest {
+                if vm.stop().await.is_err() {
+                    return result(
+                        p,
+                        Uncertain,
+                        Signal,
+                        "Could not verify sandbox shutdown. Check the VM and reconcile this turn.",
+                    );
+                }
+            }
             match e {
                 Failure::Input => return result(p, Uncertain, ProcessExit, "The provider input stream closed before prompt delivery was confirmed. Reconcile this turn before retrying."),
                 Failure::Output => return failed(),

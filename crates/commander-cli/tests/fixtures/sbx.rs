@@ -42,9 +42,14 @@ fn main() {
                 fs::write(path, data.replace("stopped", "running")).unwrap();
             } else {
                 assert_eq!(flag("--skills"), "off");
-                assert_eq!(flag("--publish"), "8080");
-                assert_eq!(flag("--template"), "alpine");
-                let root = flag("shell");
+                let root = if args.iter().any(|a| a == "codex") {
+                    assert!(!args.iter().any(|a| a == "--template"));
+                    flag("codex")
+                } else {
+                    assert_eq!(flag("--publish"), "8080");
+                    assert_eq!(flag("--template"), "alpine");
+                    flag("shell")
+                };
                 fs::write(path.with_extension("workspace"), root).unwrap();
                 assert!(std::path::Path::new(root).join(".git").is_file());
                 let count = dir.join("runs");
@@ -65,7 +70,10 @@ fn main() {
             let state = info.split_whitespace().next().unwrap();
             let workspace = fs::read_to_string(record(name).with_extension("workspace")).unwrap();
             let workspace = workspace.replace('\\', "\\\\").replace('"', "\\\"");
-            println!(r#"{{"name":"{name}","state":"{state}","workspace":"{workspace}"}}"#);
+            let n = info.split_whitespace().nth(1).unwrap();
+            println!(
+                r#"{{"id":"00000000-0000-4000-8000-0000000{n}","name":"{name}","state":"{state}","workspace":"{workspace}"}}"#
+            );
         }
         "port" => {
             assert_eq!(args[1], "ls");
@@ -82,6 +90,54 @@ fn main() {
         "rm" => {
             assert_eq!(args[1], "--force");
             fs::remove_file(record(&args[2])).unwrap();
+        }
+        "secret" => {
+            assert_eq!(args[1..5], ["ls", "--quiet", "--service", "openai"]);
+            if args[5] == "--sandbox" && record(&args[6]).exists() && dir.join("secret").exists() {
+                println!("openai")
+            }
+        }
+        "exec" if args[1] == "--no-progress" => {
+            assert!(fs::read_to_string(record(&args[2]))
+                .unwrap()
+                .starts_with("running"));
+            assert_eq!(args[3], "codex");
+            match args[4].as_str() {
+                "--version" => println!("codex-cli 0.135.0"),
+                "login" if dir.join("no-auth").exists() => std::process::exit(1),
+                "login" => assert_eq!(args[5], "status"),
+                "debug" => println!("[]"),
+                _ => panic!("unexpected probe"),
+            }
+        }
+        "exec" if args[1] == "-i" => {
+            assert_eq!(args[2], "--no-progress");
+            assert!(fs::read_to_string(record(&args[3]))
+                .unwrap()
+                .starts_with("running"));
+            assert_eq!(args[4..8], ["codex", "exec", "--sandbox", "read-only"]);
+            let text = std::io::read_to_string(std::io::stdin()).unwrap();
+            assert!(!args.iter().any(|a| a.contains(text.trim())));
+            if text.trim() == "again" {
+                assert!(args.contains(&"resume".to_string()));
+                assert!(args.contains(&"guest-session".to_string()));
+            }
+            let session = if text.trim() == "kit" {
+                "kit-session"
+            } else if text.trim() == "approval" {
+                "other-session"
+            } else {
+                "guest-session"
+            };
+            println!(r#"{{"type":"thread.started","thread_id":"{session}"}}"#);
+            if text.trim() == "approval" {
+                eprintln!("approval required");
+                std::process::exit(1)
+            }
+            println!(
+                r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"guest smoke passed"}}}}"#
+            );
+            println!(r#"{{"type":"turn.completed"}}"#);
         }
         "exec" => {
             assert!(fs::read_to_string(record(&args[1]))

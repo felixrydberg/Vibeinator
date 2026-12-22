@@ -79,7 +79,7 @@ Add `--json` to emit committed stream events as JSON lines and the final command
 
 Install the [standalone Docker Sandboxes CLI](https://docs.docker.com/get-docker/sandboxes/), run `sbx login`, and check `sbx diagnose`. If the global network policy is uninitialized, use `sbx policy init --help` to choose a policy for all local sandboxes. Local sandboxes require hardware virtualization. Docker Desktop and Docker Engine are optional. Ordinary tasks need none of these.
 
-Use a local Git project with a commit. Commander creates a worktree and starts a detached `shell` sandbox with that worktree as its working directory. To use an existing task, run `bun run commander task sandbox create <task-id>`. If setup fails, retry with the task ID in the error.
+Use a local Git project with a commit. Commander creates a worktree and starts a detached sandbox with that worktree as its working directory. To use an existing task, run `bun run commander task sandbox create <task-id>`. If setup fails, retry with the task ID in the error.
 
     bun run commander task create <project-id> "Test the API" --sandbox --port 8080
     bun run commander task sandbox exec <task-id> -- python3 -m unittest
@@ -92,13 +92,28 @@ Use a template with the tools your project needs. For shared defaults, commit a 
 { "template": "my-org/dev-shell:v1", "ports": [8080, 5432] }
 ```
 
-Review the template before you create the sandbox. It can write to the worktree. Supplying `--template` or `--port 8080,5432` replaces the file's defaults for that sandbox. The default is the built-in shell template with no published ports. Each published TCP port gets an available loopback port. Check `status` after each restart.
+Review the template before you create the sandbox. It can write to the worktree. Supplying `--agent`, `--template` or `--port 8080,5432` replaces the file's defaults for that sandbox. The default is the built-in shell template with no published ports. Each published TCP port gets an available loopback port. Check `status` after each restart.
 
 - `task sandbox stop <task-id>` stops processes. `restart` retains the filesystem. Start services again after a restart.
 - `task sandbox rebuild <task-id>` replaces the sandbox using the saved settings. `remove` deletes it. Both discard VM-only data and preserve the worktree, including uncommitted changes. Remove and create again to change settings.
 - Remove the sandbox before archiving the thread or removing its worktree. Stopping a turn or closing Commander leaves the sandbox in place.
 
-Only `task sandbox exec` routes commands directly into the VM. Commander instructs providers to use it for development commands. Provider CLIs run on the host with their existing permissions and approvals. They must be able to invoke `commander` on PATH. Commander cannot intercept a provider's own shell tools. Interrupting `exec` may leave a process running. Use `task sandbox stop` to stop it.
+### Run the provider and smoke tests in the VM
+
+Choose a Docker kit explicitly when creating the sandbox. Configure a service secret with Docker using the sandbox name from the creation report. Keep credentials out of the project, chat and command arguments.
+
+    bun run commander task create <project-id> "Test the API" --sandbox --agent codex --permission-profile workspace-write
+    sbx secret set --sandbox <sandbox-name> openai
+    bun run commander chat <task-id> codex "Run the project's smoke tests"
+    bun run commander task sandbox exec <task-id> -- python3 -m unittest
+
+For Claude use `--agent claude` and the `anthropic` service. Existing global service secrets also apply. Commander checks secret availability by name. Docker handles credentials through its host proxy. A configured secret can still expire or lack permission.
+
+The default shell VM needs a preinstalled guest CLI and a working guest authentication check before chat. Use a trusted template with the required tools and proxy support. Never mount host login stores or bake keys into images. To switch kits, remove and recreate the sandbox. Only the worktree survives removal.
+
+Provider probes, sessions, tools and smoke tests run in the VM. Host executable overrides do not apply. If the VM, CLI or authentication is unavailable, the turn is blocked. Use Linux-compatible tests and install their dependencies inside the VM. A Windows desktop check requires a separate Windows environment.
+
+Stop shuts down the entire task VM, including services. Use `task sandbox restart` before continuing. Restart preserves native sessions. After rebuild, removal or a move between host and VM, use a fresh handoff. Interrupting a standalone `exec` may leave its process running. Use `task sandbox stop` to stop it.
 
 ## Thread summary
 

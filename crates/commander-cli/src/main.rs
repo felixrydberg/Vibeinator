@@ -60,10 +60,12 @@ fn migrate(source: &Path, json: bool) -> Result<(), Box<dyn std::error::Error>> 
 
 /// `chat` without `--model` repeats the last model and effort sent to that provider.
 async fn use_last_route(
+    home: &std::path::Path,
     client: &mut Client,
     command: &mut CommanderCommand,
 ) -> Result<(), ServerProtocolError> {
     let CommanderCommand::TurnsStart {
+        task_id,
         provider,
         model: model @ None,
         reasoning_effort: effort @ None,
@@ -72,6 +74,18 @@ async fn use_last_route(
     else {
         return Ok(());
     };
+    let task = sandbox_task(
+        client,
+        CommanderCommand::TasksGet {
+            task_id: task_id.clone(),
+        },
+    )
+    .await?;
+    if commander_core::sandbox::configured(home, &task)
+        .map_err(|e| ServerProtocolError::new("SANDBOX_FAILED", e))?
+    {
+        return Ok(());
+    }
     let probe = CommanderCommand::ProvidersProbe {
         provider: *provider,
     };
@@ -233,7 +247,7 @@ async fn execute(input: Input) -> Result<u8, ServerProtocolError> {
             tokio::select! {
                 biased;
                 _=&mut signal=>return Ok(130),
-                result=use_last_route(&mut client, &mut command)=>result?,
+                result=use_last_route(&home,&mut client, &mut command)=>result?,
             }
             let response = client
                 .dispatch(command, |e| format::event(e, json), async {
