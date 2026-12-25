@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { cn } from "./lib/utils.ts";
 import { Menu } from "@base-ui/react/menu";
 import { IconCheck, IconChevronDown } from "@tabler/icons-react";
 import type { CommanderProvider } from "../../../packages/contracts/src/commander.ts";
@@ -39,6 +40,10 @@ export function resolveModelChoice(app: Workspace, value: ModelChoice) {
   };
 }
 
+export function isModelPlaceholder(model: string) {
+  return /^(auto|default)$/i.test(model.trim());
+}
+
 function modelChoiceKey(provider: CommanderProvider, model: string) {
   return JSON.stringify([provider, model]);
 }
@@ -50,6 +55,7 @@ export function ModelSelector({
   onEffortChange,
   disabled,
   id = "model-menu-trigger",
+  variant = "composer",
 }: {
   app: Workspace;
   value: ModelChoice;
@@ -57,7 +63,9 @@ export function ModelSelector({
   onEffortChange: (choice: ModelChoice) => void;
   disabled?: boolean;
   id?: string;
+  variant?: "composer" | "agent";
 }) {
+  const agent = variant === "agent";
   const [open, setOpen] = useState(false);
   const provider = app.providers.get(value.provider);
   const modelGroups = providerIds.map((id) => {
@@ -78,7 +86,10 @@ export function ModelSelector({
       )
     )
       options.push({ id: value.model, label: value.model });
-    return { provider: id, options };
+    return {
+      provider: id,
+      options: agent ? options.filter((option) => !isModelPlaceholder(option.id)) : options,
+    };
   });
   const selectedModelOption = modelGroups
     .find(({ provider: providerId }) => providerId === value.provider)
@@ -107,9 +118,10 @@ export function ModelSelector({
       }),
     ),
   );
+  const fallback = agent ? "" : "Auto";
   const selectedModelLabel =
     selectedModelOption?.label ??
-    (value.model ? providerModelLabel(value.model, activeEffort) : "Auto");
+    (value.model ? providerModelLabel(value.model, activeEffort) : fallback);
   const modelEfforts = selectedModelOption?.effortModels;
   const hasAutoEffort =
     modelEfforts === undefined ||
@@ -121,7 +133,7 @@ export function ModelSelector({
       : value.provider === "antigravity"
         ? []
         : (provider?.capabilities.reasoningEfforts ?? []);
-  const effortLabel = activeEffort ? providerEffortLabel(activeEffort) : "Auto";
+  const effortLabel = activeEffort ? providerEffortLabel(activeEffort) : fallback;
 
   return (
     <Menu.Root open={open} onOpenChange={setOpen} modal={false}>
@@ -129,17 +141,31 @@ export function ModelSelector({
         id={id}
         aria-label="Model, provider, and effort settings"
         disabled={disabled}
-        className="flex h-7 min-w-0 max-w-60 items-center gap-1 rounded-md px-2 text-ui-sm text-muted-foreground hover:bg-muted disabled:opacity-50"
+        className={cn(
+          "flex h-7 min-w-0 items-center gap-1 rounded-md px-2 text-ui-sm text-muted-foreground hover:bg-muted disabled:opacity-50",
+          agent ? "w-full bg-muted" : "max-w-60",
+        )}
       >
         <span className="shrink-0">{providerNames[value.provider]}</span>
-        <span aria-hidden="true">·</span>
-        <span className="min-w-0 truncate">{selectedModelLabel}</span>
-        {effortOptions.length > 0 && <span className="shrink-0">· {effortLabel}</span>}
-        <IconChevronDown size={13} />
+        {selectedModelLabel && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="min-w-0 truncate">{selectedModelLabel}</span>
+          </>
+        )}
+        {effortOptions.length > 0 && effortLabel && (
+          <span className="shrink-0">· {effortLabel}</span>
+        )}
+        <IconChevronDown size={13} className={agent ? "ml-auto shrink-0" : undefined} />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner side="top" align="start" sideOffset={8} className="z-50">
-          <Menu.Popup className="flex max-h-[min(28rem,70vh)] min-w-72 flex-col overflow-hidden rounded-lg border bg-card text-ui-sm shadow-lg">
+          <Menu.Popup
+            className={cn(
+              "flex max-h-[min(28rem,70vh)] flex-col overflow-hidden rounded-lg border bg-card text-ui-sm shadow-lg",
+              agent ? "w-(--anchor-width)" : "min-w-72",
+            )}
+          >
             <div className="min-h-0 flex-1 overflow-y-auto p-1">
               <Menu.RadioGroup
                 value={
@@ -199,7 +225,7 @@ export function ModelSelector({
                     }}
                   >
                     <div className="flex flex-wrap gap-1">
-                      {hasAutoEffort && (
+                      {!agent && hasAutoEffort && (
                         <Menu.RadioItem
                           value=""
                           className="flex items-center gap-1 rounded-md px-2 py-1 capitalize outline-none hover:bg-muted data-checked:bg-muted data-highlighted:bg-muted"

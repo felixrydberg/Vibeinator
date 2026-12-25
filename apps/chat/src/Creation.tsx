@@ -5,7 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import { IconBug, IconCircleCheck, IconGitBranch, IconMessage } from "@tabler/icons-react";
 import { dispatch, providerIds, providerNames, type Workspace } from "./types.ts";
 import { Button, Checkbox, Input, Modal, Select, Textarea } from "./components/ui/controls.tsx";
-import { ModelSelector, resolveModelChoice, type ModelChoice } from "./ModelSelector.tsx";
+import {
+  isModelPlaceholder,
+  ModelSelector,
+  resolveModelChoice,
+  type ModelChoice,
+} from "./ModelSelector.tsx";
 
 function suggest(text: string) {
   if (
@@ -68,7 +73,7 @@ export function Creation({
   const [picked, setPicked] = useState<number | null>(null);
   const [modelChoice, setModelChoice] = useState<ModelChoice>(() => ({
     provider: app.provider,
-    model: app.model,
+    model: isModelPlaceholder(app.model) ? "" : app.model,
     reasoningEffort: "",
   }));
   const [githubIssue, setGithubIssue] = useState<GitHubIssueRef>();
@@ -471,6 +476,7 @@ export function Creation({
                         value={modelChoice}
                         onModelChange={setModelChoice}
                         onEffortChange={setModelChoice}
+                        variant="agent"
                         id="task-model-menu-trigger"
                       />
                     </>

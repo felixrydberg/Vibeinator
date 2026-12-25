@@ -982,8 +982,14 @@ try {
   await page.locator("#task-tier-input").fill("0");
   const taskModelTrigger = page.locator("#task-model-menu-trigger");
   await taskModelTrigger.waitFor();
+  const tierWidth = await page.locator("#task-tier-input").evaluate((el) => el.clientWidth);
+  assert.equal(await taskModelTrigger.evaluate((el) => el.clientWidth), tierWidth);
+  assert.doesNotMatch(await taskModelTrigger.innerText(), /\b(auto|default)\b/i);
   await taskModelTrigger.click();
   await page.getByText("Effort", { exact: true }).waitFor();
+  const agentMenu = page.getByRole("menu");
+  assert.equal(await agentMenu.evaluate((el) => el.offsetWidth), tierWidth);
+  assert.equal(await agentMenu.getByText(/^(auto|default)$/i).count(), 0);
   await page.keyboard.press("Escape");
   await page.locator("#task-objective-input").fill("Direct scope fixture");
   await page.locator("#task-submit").click();
