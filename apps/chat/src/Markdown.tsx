@@ -2,19 +2,42 @@ import { memo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+/** Pairs each line with whether it belongs to a fenced code block, fence lines included. */
+export function fencedLines(text: string) {
+  let fence = "";
+  let column = 0;
+  let listed = false;
+  return text.split(/(?<=\n)/).map((line) => {
+    const indent = line.length - line.trimStart().length;
+    // A fence opened on a list marker ends with the item, closed or not.
+    if (listed && line.trim() && indent < column) [fence, listed] = ["", false];
+    if (fence) {
+      const end = line.trim();
+      if (indent <= column + 3 && end.startsWith(fence) && end === fence[0]!.repeat(end.length))
+        [fence, listed] = ["", false];
+      return { line, code: true };
+    }
+    const open = /^( {0,3}|\s*(?:[-*+]|\d{1,9}[.)])\s+)(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
+    if (open) {
+      column = open[1]!.length;
+      fence = open[2]!;
+      listed = /\S/.test(open[1]!);
+    }
+    return { line, code: !!open };
+  });
+}
+
 // Cuts at blank lines outside code fences. A list or indented line stays with what came before.
 // ponytail: one huge list or fence is still one block; an incremental parser if that ever stutters.
 function blocks(text: string) {
+  // Reference and footnote definitions apply to the whole document, so such a reply stays whole.
+  if (/^ {0,3}\[[^\]\n]+\]:/m.test(text)) return [text];
   const out = [""];
-  let fence = "";
   let blank = false;
-  for (const line of text.split(/(?<=\n)/)) {
+  for (const { line, code } of fencedLines(text)) {
     if (blank && /^(?!\s|[-*+]\s|\d+[.)]\s)/.test(line)) out.push("");
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker && !fence) fence = marker;
-    else if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
     out[out.length - 1] += line;
-    blank = !fence && !line.trim();
+    blank = !code && !line.trim();
   }
   return out;
 }

@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { Markdown } from "./Markdown.tsx";
+import { PlanText } from "./Plans.tsx";
 
 const html = (text: string, links?: boolean) =>
   renderToStaticMarkup(createElement(Markdown, links === undefined ? { text } : { text, links }));
@@ -41,6 +42,21 @@ it("keeps a linked image to one anchor", () => {
 it("shows an unfinished code fence as a code block", () => {
   expect(html("Text\n\n```ts\nconst a = 1;\n  indented")).toContain(
     '<pre><code class="language-ts">const a = 1;\n  indented\n</code></pre>',
+  );
+});
+
+const plan = (text: string) =>
+  renderToStaticMarkup(createElement(PlanText, { text, topic: "all", full: true }));
+
+it("leaves section names inside a code block as written", () => {
+  expect(plan("```\nSteps:\n```")).toContain("<code>Steps:\n</code>");
+  expect(plan("- ```yaml\n  a: 1\n\n  ```\n\nSteps:")).toContain("<strong>Steps</strong>");
+});
+
+it("resolves a reference link defined further down a streaming reply", () => {
+  const text = "See [docs][1].\n\nMore.\n\n[1]: https://example.com/docs";
+  expect(renderToStaticMarkup(createElement(Markdown, { text, streaming: true }))).toContain(
+    'href="https://example.com/docs"',
   );
 });
 
