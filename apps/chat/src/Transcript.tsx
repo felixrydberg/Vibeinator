@@ -1,5 +1,6 @@
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { findLinks } from "./links.ts";
 import type { StreamPart } from "./liveStream.ts";
 import type { Snapshot, Workspace } from "./types.ts";
 import { providerNames } from "./types.ts";
@@ -11,6 +12,26 @@ import {
 } from "../../../packages/shared/src/providerModelDisplay.ts";
 import type { CommanderEvent } from "../../../packages/contracts/src/commander.ts";
 
+function linked(text: string) {
+  const nodes: ReactNode[] = [];
+  let end = 0;
+  for (const { from, to, url, github } of findLinks(text)) {
+    nodes.push(
+      text.slice(end, from),
+      <a
+        key={from}
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        className={github ? "link github" : "link"}
+      >
+        {text.slice(from, to)}
+      </a>,
+    );
+    end = to;
+  }
+  return [...nodes, text.slice(end)];
+}
 function Message({
   role,
   author,
@@ -23,6 +44,7 @@ function Message({
   parts?: readonly StreamPart[];
 }) {
   const visibleParts = parts?.filter((part) => part.text.length > 0);
+  const content = (raw: string) => (role === "user" ? linked(raw) : raw);
   return (
     <article
       data-role={role}
@@ -42,11 +64,11 @@ function Message({
         {visibleParts?.length ? (
           <div className="space-y-2">
             {visibleParts.map((part) => (
-              <div key={part.id ?? "unsegmented"}>{part.text}</div>
+              <div key={part.id ?? "unsegmented"}>{content(part.text)}</div>
             ))}
           </div>
         ) : (
-          text
+          content(text)
         )}
       </div>
     </article>

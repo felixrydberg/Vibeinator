@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  externalUrl,
   parseDesktopDispatchRequest,
   parseDesktopRequestId,
 } from "../../packages/contracts/src/desktop.ts";
@@ -111,7 +112,11 @@ function createWindow(): void {
     },
   });
   windowRef = win;
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    const target = externalUrl(url);
+    if (target) shell.openExternal(target).catch(console.error);
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (event, url) => {
     if (url !== rendererUrl) event.preventDefault();
   });
