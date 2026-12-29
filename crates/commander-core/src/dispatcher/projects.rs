@@ -216,7 +216,21 @@ impl Commander {
                     C::TasksArchive { archived: true, .. } => self.thread_worktrees(&before.id)?,
                     _ => Vec::new(),
                 };
-                let _lease = if matches!(cmd, C::TasksUpdate { .. }) {
+                // Read state touches no workspace, so marking it must not block or wait for a turn.
+                let read_state = matches!(
+                    cmd,
+                    C::TasksUpdate {
+                        title: None,
+                        objective: None,
+                        finish_condition: None,
+                        status: None,
+                        permission_profile: None,
+                        pinned_instruction: None,
+                        pinned_path: None,
+                        ..
+                    }
+                );
+                let _lease = if matches!(cmd, C::TasksUpdate { .. }) && !read_state {
                     Some(self.reserve(&p, root(&before, &p), None)?)
                 } else {
                     None
