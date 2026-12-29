@@ -155,13 +155,13 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
     const node = view.current!;
     if (!hidden && attached.current) node.scrollTop = node.scrollHeight;
   }, [hidden, streams, current, app.events]);
-  // A turn from another client has no local stream and is not in this snapshot yet.
+  // A turn from another client has no local stream, and History shows it only once its messages load.
   const refused = (
     <Refused
       approvals={app.approvals.filter(
         (a) =>
           a.taskId === current.task.id &&
-          !current.turns.some((t) => t.id === a.turnId) &&
+          !current.messages.some((m) => m.turnId === a.turnId) &&
           // Another planner's own refusals are not part of this conversation.
           !current.workflow?.plans.some((plan) => plan.turnId === a.turnId),
       )}
