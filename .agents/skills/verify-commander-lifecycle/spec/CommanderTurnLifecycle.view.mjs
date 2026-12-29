@@ -16,7 +16,8 @@ const describeTurn = (v, idx) => {
   const prefix = kind === "continue" ? `T${idx} (resume/handoff)` : `T${idx} (start)`;
   const outcomeLabel = out === "none" ? "open" : out;
   const recLabel = rec === "none" ? "" : `, reconciled:${rec}`;
-  return `${prefix} ${del}/${outcomeLabel}${recLabel}`;
+  const ask = v.approval[idx] === "none" ? "" : `, permission:${v.approval[idx]}`;
+  return `${prefix} ${del}/${outcomeLabel}${recLabel}${ask}`;
 };
 
 export const state = (v) => {
@@ -94,6 +95,14 @@ export const step = (action, from, to) => {
         ? `${actor} finishes turn ${idx} as ${to.turnDelivery[idx]}/${to.turnOutcome[idx]}`
         : `${actor} finishes provider turn`;
     }
+    case "AskApproval":
+      return `${actor}'s provider asks for permission (${to.approval[from.clientTurn[actor]]})`;
+    case "AnswerApproval": {
+      const idx = Object.keys(to.approval).find((i) => from.approval[i] !== to.approval[i]);
+      return `client answers the permission request: ${to.approval[idx]}`;
+    }
+    case "ReplyToProvider":
+      return `${actor} sends the stored decision to the provider`;
     case "RequestStop":
       return "client writes durable stop request";
     case "ReconcileTurn": {

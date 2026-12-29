@@ -1,4 +1,5 @@
 mod frames;
+mod requests;
 mod subagents;
 pub mod usage;
 
@@ -6,8 +7,9 @@ use crate::credentials::redact_provider_credentials as redact;
 use crate::process_runtime::*;
 use commander_protocol::provider::*;
 use regex::Regex;
+pub use requests::{ApprovalRequest, Approvals};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::Path;
 use std::sync::{
@@ -16,6 +18,7 @@ use std::sync::{
 };
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 use ProviderId::*;
 
@@ -28,6 +31,8 @@ pub struct RunProviderInput {
     pub session_id: Option<String>,
     pub permission_profile: ProviderPermissionProfile,
     pub workflow_read_only: bool,
+    /// The user can answer this turn's permission requests.
+    pub interactive: bool,
     pub prompt: String,
     pub full_access: bool,
 }
@@ -46,8 +51,9 @@ pub trait ProviderApi: Send + Sync {
         input: RunProviderInput,
         cancel: &AtomicBool,
         on_event: &mut Emit<'_>,
+        approvals: &mut dyn Approvals,
     ) -> Result<ProviderRunResult, String> {
-        run_provider(input, cancel, on_event)
+        run_provider(input, cancel, on_event, approvals)
     }
 }
 pub struct NativeProviders;
@@ -387,62 +393,49 @@ pub fn probe_provider(provider: ProviderId, executable: Option<&str>) -> Provide
 
 pub use usage::get_provider_usage;
 
-fn invocation(input: &RunProviderInput) -> (Vec<String>, String) {
-    let write = !input.workflow_read_only
-        && input.permission_profile == ProviderPermissionProfile::WorkspaceWrite;
-    let (base, stdin) = match input.provider {
-        Codex => (vec!["exec", "--sandbox", if write { "workspace-write" } else { "read-only" }], input.prompt.clone()),
-        Claude => (
-            vec![
-                "--print",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--include-partial-messages",
-                "--permission-mode",
-                if write { "acceptEdits" } else { "plan" },
-            ],
-            json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":input.prompt}]}}).to_string(),
-        ),
-        Antigravity => (
-            vec!["--mode", if write { "accept-edits" } else { "plan" }, "--input-format", "stream-json", "--output-format", "stream-json"],
-            json!({"event":"user","message":{"content":input.prompt}}).to_string(),
-        ),
+fn write_access(input: &RunProviderInput) -> bool {
+    !input.workflow_read_only
+        && input.permission_profile == ProviderPermissionProfile::WorkspaceWrite
+}
+
+fn invocation(input: &RunProviderInput) -> Vec<String> {
+    let base = match input.provider {
+        Codex => vec!["app-server", "--listen", "stdio://"],
+        Antigravity => vec!["acp"],
+        Claude => vec![
+            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-mode",
+            if write_access(input) {
+                "acceptEdits"
+            } else {
+                "plan"
+            },
+        ],
     };
     let mut args = base.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    // Codex and Antigravity take the model, effort, and session over their protocol.
+    if input.provider != Claude {
+        return args;
+    }
+    if input.interactive {
+        args.extend(["--permission-prompt-tool".into(), "stdio".into()])
+    }
     if let Some(model) = &input.model {
         args.extend(["--model".into(), model.clone()])
     }
     if let Some(effort) = input.reasoning_effort {
-        match input.provider {
-            Codex => args.extend([
-                "--config".into(),
-                format!("model_reasoning_effort=\"{effort}\""),
-            ]),
-            Claude => args.extend(["--effort".into(), effort.to_string()]),
-            Antigravity => (),
-        }
-    }
-    if input.provider == Codex {
-        if input.session_id.is_some() {
-            args.push("resume".into())
-        }
-        args.extend(["--json".into(), "--skip-git-repo-check".into()]);
+        args.extend(["--effort".into(), effort.to_string()])
     }
     if let Some(session) = &input.session_id {
-        match input.provider {
-            Claude => args.push("--resume".into()),
-            Antigravity => args.push("--conversation".into()),
-            Codex => (),
-        }
-        args.push(session.clone())
+        args.extend(["--resume".into(), session.clone()])
     }
-    if input.provider == Codex {
-        args.push("-".into())
-    }
-    (args, stdin + "\n")
+    args
 }
 
 use ProviderRunEvidence::*;
@@ -469,6 +462,7 @@ pub fn run_provider(
     input: RunProviderInput,
     cancel: &AtomicBool,
     emit: &mut Emit<'_>,
+    approvals: &mut dyn Approvals,
 ) -> Result<ProviderRunResult, String> {
     let provider = input.provider;
     if input.prompt.is_empty() || input.prompt.encode_utf16().count() > 200000 {
@@ -531,7 +525,7 @@ pub fn run_provider(
             "Turn state could not be recorded.",
         ));
     }
-    let r = block_on(execute(&input, cancel, emit));
+    let r = block_on(execute(&input, cancel, emit, approvals));
     let status = match r.outcome {
         Failed => TurnStatus::Failed,
         Uncertain => TurnStatus::Uncertain,
@@ -564,40 +558,96 @@ enum Failure {
     Input,
     Output,
     Cancel,
+    Approval(String),
 }
 
-async fn read_frames(
+/// Reads provider frames and answers its requests until stdout closes.
+/// Waiting for an answer never stops reading, so parallel work keeps streaming.
+async fn converse(
     stdout: tokio::process::ChildStdout,
+    send: mpsc::UnboundedSender<String>,
     input: &RunProviderInput,
     stream: &mut frames::Stream,
     emit: &mut Emit<'_>,
+    approvals: &mut dyn Approvals,
 ) -> Result<(), Failure> {
-    const FRAME: usize = 1048576;
+    // Codex sends whole command outputs and diffs in one frame.
+    const FRAME: usize = 16 * 1048576;
+    const TOTAL: usize = 256 * 1048576;
+    let provider = input.provider;
+    let mut send = Some(send);
+    let mut waiting: Vec<(String, Value)> = vec![];
     let mut reader = BufReader::new(stdout);
-    let mut line = String::new();
+    let mut line = vec![];
     let mut total = 0;
+    stream.open(input);
     loop {
-        line.clear();
-        let mut bounded = (&mut reader).take((FRAME * 3 + 3) as u64);
-        let n = bounded
-            .read_line(&mut line)
-            .await
-            .map_err(|_| Failure::Output)?;
-        if n == 0 {
-            break;
+        if let Some(pipe) = &send {
+            for value in stream.out.drain(..) {
+                pipe.send(format!("{value}\n"))
+                    .map_err(|_| Failure::Input)?
+            }
         }
-        total += line.encode_utf16().count();
-        let line = line.strip_suffix('\n').unwrap_or(&line);
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if total > 8000000 || line.encode_utf16().count() > FRAME {
+        // A closed stdin tells the provider that the turn is over.
+        if stream.terminal.is_some() {
+            send = None;
+            waiting.clear();
+        }
+        let mut bounded = (&mut reader).take((FRAME + 1 - line.len()) as u64);
+        tokio::select! {
+            read = bounded.read_until(b'\n', &mut line) => {
+                read.map_err(|_| Failure::Output)?;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(50)), if !waiting.is_empty() => {
+                let mut open = vec![];
+                for (id, frame) in waiting {
+                    match approvals.answer(&id).map_err(Failure::Approval)? {
+                        Some(allow) => stream.out.push(requests::reply(provider, &frame, allow)),
+                        None => open.push((id, frame)),
+                    }
+                }
+                waiting = open;
+                continue;
+            }
+        }
+        if line.is_empty() {
+            return Ok(());
+        }
+        total += line.len();
+        if total > TOTAL || line.len() > FRAME {
             return Err(Failure::Output);
         }
-        if !line.is_empty() {
-            let v = serde_json::from_str(line).map_err(|_| Failure::Output)?;
-            stream.frame(input, &v, emit).map_err(|_| Failure::Output)?;
+        if !line.trim_ascii().is_empty() {
+            let v: Value = serde_json::from_slice(&line).map_err(|_| Failure::Output)?;
+            if requests::is_request(provider, &v) {
+                match requests::parse(input, &v, &stream.files) {
+                    Some(requests::Incoming::Ask(ask)) => {
+                        let (id, decision) = approvals.request(ask).map_err(Failure::Approval)?;
+                        match decision {
+                            Some(allow) => stream.out.push(requests::reply(provider, &v, allow)),
+                            None => waiting.push((id, v)),
+                        }
+                    }
+                    Some(requests::Incoming::Refuse) => {
+                        stream.out.push(requests::reply(provider, &v, false))
+                    }
+                    None => stream.out.push(requests::unsupported(provider, &v)),
+                }
+            } else {
+                stream.frame(input, &v, emit).map_err(|_| Failure::Output)?;
+                for key in stream.withdrawn.drain(..) {
+                    if let Some(i) = waiting
+                        .iter()
+                        .position(|(_, frame)| requests::key(provider, frame) == key)
+                    {
+                        let (id, _) = waiting.remove(i);
+                        approvals.withdraw(&id).map_err(Failure::Approval)?
+                    }
+                }
+            }
         }
+        line.clear();
     }
-    Ok(())
 }
 
 async fn read_stderr(mut pipe: tokio::process::ChildStderr) -> Result<String, Failure> {
@@ -617,6 +667,7 @@ async fn execute(
     input: &RunProviderInput,
     cancel: &AtomicBool,
     emit: &mut Emit<'_>,
+    approvals: &mut dyn Approvals,
 ) -> ProviderRunResult {
     let p = input.provider;
     let spawn_error = || {
@@ -631,7 +682,7 @@ async fn execute(
     else {
         return spawn_error();
     };
-    let (args, stdin) = invocation(input);
+    let args = invocation(input);
     let env = (p == Claude).then(|| {
         let mut env = current_env_map();
         env.entry("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT".into())
@@ -650,18 +701,26 @@ async fn execute(
     let Ok((mut child, _)) = spawn_async_command(&cli, &args, &options) else {
         return spawn_error();
     };
-    let mut pipe = child.stdin.take().unwrap();
+    // Held outside the exchange: a provider that sees stdin close exits by itself, and then
+    // stopping its process tree could no longer be verified.
+    let mut pipe = child.stdin.take();
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let mut stream = frames::Stream::default();
+    let (send, mut lines) = mpsc::unbounded_channel::<String>();
     let observed = tokio::select! {
         result=async{
             tokio::try_join!(
-                async move{
-                    pipe.write_all(stdin.as_bytes()).await.map_err(|_|Failure::Input)?;
-                    pipe.shutdown().await.map_err(|_|Failure::Input)
+                async{
+                    let stdin = pipe.as_mut().ok_or(Failure::Input)?;
+                    while let Some(line) = lines.recv().await {
+                        stdin.write_all(line.as_bytes()).await.map_err(|_|Failure::Input)?;
+                        stdin.flush().await.map_err(|_|Failure::Input)?;
+                    }
+                    pipe = None;
+                    Ok(())
                 },
-                read_frames(stdout,input,&mut stream,emit),
+                converse(stdout,send,input,&mut stream,emit,approvals),
                 read_stderr(stderr),
                 async{child.wait().await.map_err(|_|Failure::Output)}
             )
@@ -683,12 +742,18 @@ async fn execute(
             match e {
                 Failure::Input => return result(p, Uncertain, ProcessExit, "The provider input stream closed before prompt delivery was confirmed. Reconcile this turn before retrying."),
                 Failure::Output => return failed(),
+                Failure::Approval(message) => return result(p, Uncertain, MissingTerminalRecord, &message),
                 Failure::Cancel => (None, String::new(), Some(termination.tree_exited)),
             }
         }
     };
     if stream.finish(p, &stderr, emit).is_err() {
         return failed();
+    }
+    if cancelled.is_none() && (stream.rejected || !stream.prompted) {
+        let mut r = result(p, Failed, SpawnError, "The provider stopped or refused the session, model, or prompt before the turn started.");
+        r.exit_code = exit;
+        return r;
     }
     if input.session_id.is_some() && stream.session.is_none() {
         return result(p, Uncertain, MissingTerminalRecord, "The provider did not confirm the requested session. Reconcile this turn before retrying.");

@@ -2,6 +2,7 @@
 //! (apps/commander/src/lifecycle.test.ts and dispatcher.test.ts). Providers are in-process
 //! fixtures behind `ProviderApi`; every home and project root is a fresh temporary directory.
 use super::*;
+use crate::providers::{ApprovalRequest, Approvals};
 use std::{
     fs,
     sync::Weak,
@@ -10,6 +11,7 @@ use std::{
 };
 use tempfile::tempdir;
 
+mod approvals;
 mod workflows;
 
 type Emit<'a> = dyn FnMut(ProviderEvent) -> std::result::Result<(), String> + 'a;
@@ -34,6 +36,9 @@ struct Fixture {
     probed: Mutex<Vec<Option<String>>>,
     probe: Reply,
     usage: Reply,
+    /// Permission requests made one at a time before `run`, and the decisions they got.
+    asks: Vec<ApprovalRequest>,
+    answers: Mutex<Vec<Option<bool>>>,
     run: Box<Run>,
 }
 
@@ -54,8 +59,13 @@ impl Fixture {
             usage: Box::new(
                 |p| json!({"provider":p,"supported":false,"observedAt":now(),"windows":[]}),
             ),
+            asks: vec![],
+            answers: Mutex::default(),
             run: Box::new(run),
         }
+    }
+    fn answers(&self) -> Vec<Option<bool>> {
+        self.answers.lock().unwrap().clone()
     }
     fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
@@ -79,6 +89,7 @@ impl ProviderApi for Fixture {
         input: RunProviderInput,
         cancel: &AtomicBool,
         emit: &mut Emit<'_>,
+        approvals: &mut dyn Approvals,
     ) -> std::result::Result<ProviderRunResult, String> {
         let call = {
             let mut calls = self.calls.lock().unwrap();
@@ -95,6 +106,20 @@ impl ProviderApi for Fixture {
             calls.push(call.clone());
             call
         };
+        for ask in &self.asks {
+            let (id, mut decision) = approvals.request(ask.clone())?;
+            while decision.is_none() {
+                if cancel.load(Ordering::Acquire) {
+                    return Ok(until_cancelled(&call, cancel));
+                }
+                thread::sleep(Duration::from_millis(5));
+                decision = approvals.answer(&id)?;
+            }
+            self.answers.lock().unwrap().push(decision);
+        }
+        if !self.asks.is_empty() && cancel.load(Ordering::Acquire) {
+            return Ok(until_cancelled(&call, cancel));
+        }
         Ok((self.run)(&call, cancel, emit))
     }
 }
@@ -238,6 +263,34 @@ fn sql(home: &Path) -> Connection {
 }
 fn count(db: &Connection, query: &str) -> u64 {
     db.query_row(query, [], |r| r.get(0)).unwrap()
+}
+
+/// The database as a crash would leave it, copied while the owner still runs.
+fn crash_image(home: &Path, copy: &Path) {
+    fs::create_dir_all(copy.join("userdata")).unwrap();
+    let image = copy.join("userdata/commander.sqlite");
+    sql(home)
+        .execute("VACUUM INTO ?", [image.to_str().unwrap()])
+        .unwrap();
+}
+fn set_owner(home: &Path, pid: u32) {
+    let db = sql(home);
+    let changed = db.execute("UPDATE owner_leases SET owner_pid=?", [pid]);
+    assert_eq!(changed.unwrap(), 1);
+    db.execute(
+        "UPDATE projects SET owner_pid=? WHERE owner_pid IS NOT NULL",
+        [pid],
+    )
+    .unwrap();
+}
+fn dead_pid() -> u32 {
+    let mut exited = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    exited.wait().unwrap();
+    exited.id()
 }
 
 #[test]
@@ -1007,28 +1060,12 @@ fn recovers_a_dead_owner_as_uncertain_never_an_unknown_one_and_never_replays() {
             )
         });
         wait_for(|| blocked.calls().len() == 1);
-        fs::create_dir_all(crashed.path().join("userdata")).unwrap();
-        let image = crashed.path().join("userdata/commander.sqlite");
-        sql(home.path())
-            .execute("VACUUM INTO ?", [image.to_str().unwrap()])
-            .unwrap();
+        crash_image(home.path(), crashed.path());
         cancel.store(true, Ordering::Release);
         ok(turn.join().unwrap());
     });
     drop(c);
-    let owner = |pid: u32| {
-        let db = sql(crashed.path());
-        assert_eq!(
-            db.execute("UPDATE owner_leases SET owner_pid=?", [pid])
-                .unwrap(),
-            1
-        );
-        db.execute(
-            "UPDATE projects SET owner_pid=? WHERE owner_pid IS NOT NULL",
-            [pid],
-        )
-        .unwrap();
-    };
+    let owner = |pid: u32| set_owner(crashed.path(), pid);
     let replay = fixture(|c, _, _| completed(c));
     let retry = start(&task, "codex", "automatic retry must be blocked");
 
@@ -1045,13 +1082,7 @@ fn recovers_a_dead_owner_as_uncertain_never_an_unknown_one_and_never_replays() {
         assert_eq!(code(&send(&c, retry.clone())), "PROJECT_BUSY");
     }
 
-    let mut exited = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--list")
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    exited.wait().unwrap();
-    owner(exited.id());
+    owner(dead_pid());
     let c = open(crashed.path(), &replay);
     let stored = turns(&c, &task);
     assert_eq!(stored.len(), 1);
@@ -1062,7 +1093,6 @@ fn recovers_a_dead_owner_as_uncertain_never_an_unknown_one_and_never_replays() {
     assert!(kinds(&c, &task).contains(&"turn.recovered".into()));
     assert_eq!(code(&send(&c, retry)), "RECONCILIATION_REQUIRED");
     assert!(replay.calls().is_empty());
-    drop(exited);
 }
 
 #[test]

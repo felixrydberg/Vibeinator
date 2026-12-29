@@ -537,6 +537,8 @@ pub async fn run_server(home: &Path, lifecycle: Lifecycle, idle_ms: u64) -> Resu
     };
     drop(listener);
     server.stopping.send_replace(true);
+    // No client can answer a request after this, so a waiting turn would never drain.
+    server.commander.close_approvals();
     while clients.join_next().await.is_some() {}
     drop(server);
     drop(election);

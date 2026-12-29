@@ -329,6 +329,8 @@ pub enum ActivityState {
 pub enum ApprovalState {
     Required,
     Denied,
+    Allowed,
+    Expired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

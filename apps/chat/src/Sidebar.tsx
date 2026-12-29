@@ -9,6 +9,7 @@ import {
   IconMessage,
   IconCircleCheck,
   IconAlertCircle,
+  IconAlertTriangle,
   IconStarFilled,
   IconSettings,
   IconPin,
@@ -198,6 +199,9 @@ export function Sidebar({
                     .map((t) => {
                       const selected = app.current?.task.id === t.id;
                       const running = runningTasks.has(t.id);
+                      const waiting = app.approvals.some(
+                        (a) => a.state === "pending" && a.taskId === t.id,
+                      );
                       const Icon =
                         t.status === "completed"
                           ? IconCircleCheck
@@ -229,7 +233,12 @@ export function Sidebar({
                             }}
                           >
                             <span className="grid size-[18px] shrink-0 place-items-center">
-                              {running ? (
+                              {waiting ? (
+                                <IconAlertTriangle
+                                  aria-hidden="true"
+                                  className="size-3.5 text-amber-600 dark:text-amber-400"
+                                />
+                              ) : running ? (
                                 <>
                                   <ActivityMark />
                                   <span className="sr-only">Running</span>
@@ -250,8 +259,13 @@ export function Sidebar({
                               )}
                             </span>
                             <span className="truncate">{t.title}</span>
+                            {waiting && (
+                              <span className="ml-auto shrink-0 text-xs text-amber-600 dark:text-amber-400">
+                                Needs approval
+                              </span>
+                            )}
                           </Button>
-                          {!running && !t.archivedAt && (
+                          {!running && !waiting && !t.archivedAt && (
                             <button
                               type="button"
                               aria-label={`Archive thread ${t.title}`}

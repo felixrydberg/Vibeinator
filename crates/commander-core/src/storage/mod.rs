@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const APPLICATION_ID: i32 = 0x434d_4452;
-pub const LATEST_SCHEMA_VERSION: i32 = 16;
+pub const LATEST_SCHEMA_VERSION: i32 = 17;
 const CREDENTIAL_REDACTION_MARKER: &str = "provider-credentials-v1";
 
 static NESTED_TX_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -607,6 +607,31 @@ fn apply_migration(conn: &Connection, version: i32) -> Result<(), rusqlite::Erro
             "unread",
             "INTEGER NOT NULL DEFAULT 0 CHECK (unread IN (0,1))",
         )?,
+        17 => conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS approvals (
+              id TEXT PRIMARY KEY,
+              turn_id TEXT NOT NULL REFERENCES turns(id) ON DELETE RESTRICT,
+              task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+              provider TEXT NOT NULL,
+              kind TEXT NOT NULL CHECK (kind IN ('command', 'file-change', 'file-read', 'other')),
+              target TEXT NOT NULL,
+              reason TEXT,
+              outside_sandbox INTEGER NOT NULL CHECK (outside_sandbox IN (0,1)),
+              can_allow_thread INTEGER NOT NULL CHECK (can_allow_thread IN (0,1)),
+              state TEXT NOT NULL CHECK (state IN ('pending', 'allowed', 'declined', 'expired')),
+              answer TEXT CHECK (answer IS NULL OR answer IN ('allow-once', 'allow-thread', 'decline')),
+              decided_by TEXT,
+              answer_request_id TEXT,
+              requested_at TEXT NOT NULL,
+              answered_at TEXT,
+              CHECK (state != 'allowed' OR decided_by IN ('user', 'thread-rule', 'skill-folder')),
+              CHECK ((state = 'pending') = (decided_by IS NULL))
+            );
+            CREATE INDEX IF NOT EXISTS approvals_task_order ON approvals(task_id, requested_at);
+            CREATE INDEX IF NOT EXISTS approvals_pending ON approvals(turn_id) WHERE state = 'pending';
+            "#,
+        )?,
         _ => {}
     }
     Ok(())
@@ -823,7 +848,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opens_fresh_schema_16_and_supports_fts_and_nested_transactions() {
+    fn opens_fresh_schema_17_and_supports_fts_and_nested_transactions() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open_store(Some(&dir.path().to_string_lossy())).unwrap();
 
@@ -883,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrades_from_schema_8_to_16_and_sanitizes_credentials() {
+    fn upgrades_from_schema_8_to_17_and_sanitizes_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = commander_database_path(Some(&dir.path().to_string_lossy()));
         std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();

@@ -47,6 +47,57 @@ describe("per-home server boundary", () => {
       parseServerMetadata({ ...metadata, transport: { kind: "tcp", path: "test" } }),
     ).toThrow();
   });
+  it("accepts permission requests and events stored before they could be answered", () => {
+    const approval = {
+      id: "a",
+      taskId: "t",
+      turnId: "u",
+      provider: "codex",
+      kind: "command",
+      target: "npm test",
+      reason: null,
+      outsideSandbox: true,
+      canAllowThread: true,
+      state: "pending",
+      answer: null,
+      decidedBy: null,
+      requestedAt: at,
+      answeredAt: null,
+    };
+    const old = {
+      type: "turn.approval",
+      requestId,
+      eventSeq: 1,
+      at,
+      projectId: "p",
+      taskId: "t",
+      turnId: "u",
+      state: "required",
+      message: "Approval required",
+      tool: null,
+    };
+    const accepts = (event: unknown) => parseServerReply({ type: "event", requestId, event });
+    expect(() => accepts(old)).not.toThrow();
+    expect(() => accepts({ ...old, approval })).not.toThrow();
+    expect(() => accepts({ ...old, approval: { ...approval, state: "maybe" } })).toThrow();
+    const value = { approvals: [approval] };
+    expect(() =>
+      parseServerReply({
+        type: "result",
+        requestId,
+        result: { ok: true, requestId, command: "approvals.list", value },
+      }),
+    ).not.toThrow();
+    const command = { type: "approvals.answer", approvalId: "a", answer: "allow-once" };
+    expect(parseServerRequest({ type: "dispatch", requestId, command })).toMatchObject({ command });
+    expect(() =>
+      parseServerRequest({
+        type: "dispatch",
+        requestId,
+        command: { ...command, answer: "allow-everything" },
+      }),
+    ).toThrow();
+  });
   it("validates discovery, requests and control responses", () => {
     for (const frame of [
       hello,

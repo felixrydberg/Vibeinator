@@ -46,6 +46,8 @@ export const desktopCommandTypes = [
   "turns.handoff",
   "turns.stop",
   "turns.reconcile",
+  "approvals.list",
+  "approvals.answer",
   "workflows.plan",
   "workflows.implement",
   "workflows.verify",

@@ -1,4 +1,4 @@
-use super::subagents::{identifier, safe_text, Tracker};
+use super::subagents::{identifier, Tracker};
 use super::*;
 use crate::credentials::StreamingCredentialRedactor;
 use sha2::{Digest, Sha256};
@@ -11,6 +11,19 @@ pub(super) struct Stream {
     pub terminal: Option<(TurnResultStatus, Option<ProviderUsageTotals>)>,
     pub quota: bool,
     pub approval: Option<String>,
+    /// Lines for the provider's stdin.
+    pub out: Vec<Value>,
+    /// Requests the provider withdrew before Commander answered.
+    pub withdrawn: Vec<String>,
+    /// Files in each Codex change. Its permission request names only the item.
+    pub files: HashMap<String, Vec<String>>,
+    /// The prompt was handed to the provider.
+    pub prompted: bool,
+    /// The provider refused the session, model, or prompt before starting a turn.
+    pub rejected: bool,
+    turn: String,
+    usage_base: Option<[u64; 4]>,
+    usage: Option<ProviderUsageTotals>,
     agents: Tracker,
     by_item: HashMap<String, String>,
     started: HashSet<String>,
@@ -80,13 +93,7 @@ fn claude_quota(v: &Value) -> bool {
             .any(|&k| matches!(string(&err[k]), "quota_exceeded" | "usage_limit_reached"))
     }) || (v["type"] == "rate_limit_event" && v["rate_limit_info"]["status"] == "rejected")
 }
-fn agy_quota(line: &str) -> bool {
-    let Some((_, data)) = line.split_once("AGY_ERROR:") else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_str::<Value>(data.trim()) else {
-        return false;
-    };
+fn agy_quota(v: &Value) -> bool {
     let field = |keys: &[&str]| {
         keys.iter()
             .find_map(|&k| v.get(k).filter(|x| !x.is_null()))
@@ -97,8 +104,37 @@ fn agy_quota(line: &str) -> bool {
     status == "QUOTA_EXHAUSTED"
         || (v["retryable"] == false && (code == "RESOURCE_EXHAUSTED" || code == 429))
 }
-
+fn agy_stderr_quota(line: &str) -> bool {
+    line.split_once("AGY_ERROR:")
+        .and_then(|(_, data)| serde_json::from_str(data.trim()).ok())
+        .is_some_and(|v| agy_quota(&v))
+}
+fn codex_usage(v: &Value) -> [u64; 4] {
+    [
+        "inputTokens",
+        "cachedInputTokens",
+        "outputTokens",
+        "totalTokens",
+    ]
+    .map(|k| v[k].as_u64().unwrap_or(0))
+}
 impl Stream {
+    /// Queues the first lines a provider needs.
+    pub fn open(&mut self, input: &RunProviderInput) {
+        self.out.push(match input.provider {
+            Claude => {
+                self.prompted = true;
+                json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":input.prompt}]}})
+            }
+            Codex => json!({"id":1,"method":"initialize","params":{
+                "clientInfo":{"name":"commander","title":"Commander","version":"1.0.0"},
+                "capabilities":{"experimentalApi":false,"requestAttestation":false,"optOutNotificationMethods":[
+                    "item/commandExecution/outputDelta","item/fileChange/outputDelta","turn/diff/updated"]}}}),
+            Antigravity => json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"protocolVersion":1,"clientCapabilities":{}}}),
+        })
+    }
+
     pub fn frame(
         &mut self,
         input: &RunProviderInput,
@@ -106,8 +142,11 @@ impl Stream {
         emit: &mut Emit<'_>,
     ) -> Result<(), ()> {
         let mut events = vec![];
+        let requested;
         let native_session = match input.provider {
-            Codex if v["type"] == "thread.started" => Some(&v["thread_id"]),
+            Codex if v["method"].is_null() && v["id"] == 2 && v["error"].is_null() => {
+                Some(&v["result"]["thread"]["id"])
+            }
             Claude
                 if v["parent_tool_use_id"].is_null()
                     && v["type"] == "system"
@@ -115,7 +154,12 @@ impl Stream {
             {
                 Some(&v["session_id"])
             }
-            Antigravity if v["event"] == "init" => Some(&v["conversation_id"]),
+            Antigravity if v["method"].is_null() && v["id"] == 2 && v["error"].is_null() => {
+                // Resuming may confirm the requested session without repeating its ID.
+                let id = &v["result"]["sessionId"];
+                requested = json!(input.session_id);
+                Some(if id.is_null() { &requested } else { id })
+            }
             _ => None,
         };
         if let Some(session) = native_session {
@@ -134,7 +178,7 @@ impl Stream {
             }
         }
         let terminal = match input.provider {
-            Codex => self.codex(v, &mut events),
+            Codex => self.codex(input, v, &mut events),
             Claude => {
                 let terminal = if v["parent_tool_use_id"].is_null() {
                     self.claude(v, &mut events)
@@ -144,7 +188,7 @@ impl Stream {
                 self.agents.claude(v, &mut events);
                 terminal
             }
-            Antigravity => self.antigravity(v, &mut events),
+            Antigravity => self.antigravity(input, v, &mut events),
         };
         if let Some((status, usage)) = terminal {
             if self
@@ -190,12 +234,16 @@ impl Stream {
             })?
         }
         if provider == Antigravity {
-            self.quota |= stderr.lines().any(agy_quota)
+            self.quota |= stderr.lines().any(agy_stderr_quota)
         }
         static APPROVAL: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)approval\s+required|requires?\s+(?:user\s+)?approval|waiting\s+for\s+approval|soft[- ]den(?:y|ied)|permission\s+(?:denied|required)|missing\s+permission\s+rule").unwrap()
         });
-        if self.approval.is_none() && stderr.lines().any(|s| APPROVAL.is_match(s)) {
+        // Codex and Antigravity report every refusal as a request or a failed tool.
+        if provider == Claude
+            && self.approval.is_none()
+            && stderr.lines().any(|s| APPROVAL.is_match(s))
+        {
             let message =
                 "Provider requested an approval that Commander cannot answer in headless mode."
                     .to_string();
@@ -226,75 +274,173 @@ impl Stream {
         }
     }
 
+    /// Remembers a Claude tool's name, because its result carries only the ID.
+    fn name(&mut self, block: &Value) {
+        self.by_item
+            .insert(string(&block["id"]).into(), string(&block["name"]).into());
+    }
+
+    fn reject(&mut self) -> Option<(TurnResultStatus, Option<ProviderUsageTotals>)> {
+        self.rejected = true;
+        Some((Error, None))
+    }
+
     fn codex(
         &mut self,
+        input: &RunProviderInput,
         v: &Value,
         events: &mut Vec<ProviderEvent>,
     ) -> Option<(TurnResultStatus, Option<ProviderUsageTotals>)> {
-        let kind = string(&v["type"]);
-        match kind {
-            "turn.started" => events.push(running()),
-            "turn.completed" => return Some((Success, parse_usage_totals(&v["usage"]))),
-            "turn.failed" | "error" => {
-                self.quota |= v["codexErrorInfo"] == "gatewaySpendLimitExceeded"
-                    || v["error"]["codexErrorInfo"] == "gatewaySpendLimitExceeded"
-                    || v["error"]["type"] == "usage_limit_reached";
-                return Some((Error, None));
+        let method = string(&v["method"]);
+        let p = &v["params"];
+        if method.is_empty() {
+            if !v["error"].is_null() {
+                return self.reject();
             }
-            "item.started" | "item.updated" | "item.completed" if v["item"].is_object() => {
-                let item = &v["item"];
-                let ty = string(&item["type"]);
-                if ty == "agent_message" {
-                    let id = string(&item["id"]);
-                    let part = (!id.is_empty()).then(|| part_id(Codex, id));
-                    let text = item["text"]
-                        .as_str()
-                        .map(|current| {
-                            let prev = self
-                                .by_item
-                                .insert(id.to_owned(), current.to_owned())
-                                .unwrap_or_default();
-                            current.strip_prefix(&prev).unwrap_or(current)
-                        })
-                        .unwrap_or_default();
-                    if kind == "item.started" || !text.is_empty() {
-                        if let Some(p) = &part {
-                            self.start(p, events)
-                        }
+            match v["id"].as_u64() {
+                Some(1) => {
+                    let mut params = json!({
+                        "cwd": input.cwd,
+                        "approvalPolicy": if input.interactive {"on-request"} else {"never"},
+                        "approvalsReviewer": "user",
+                        "sandbox": if write_access(input) {"workspace-write"} else {"read-only"},
+                    });
+                    if let Some(model) = &input.model {
+                        params["model"] = json!(model)
                     }
-                    if !text.is_empty() {
-                        events.extend([
-                            running(),
-                            ProviderEvent::TextDelta {
-                                text: text.into(),
-                                part_id: part.clone(),
-                            },
-                        ])
+                    let method = if let Some(session) = &input.session_id {
+                        params["threadId"] = json!(session);
+                        params["excludeTurns"] = json!(true);
+                        "thread/resume"
+                    } else {
+                        "thread/start"
+                    };
+                    self.out.extend([
+                        json!({"method":"initialized"}),
+                        json!({"id":2,"method":method,"params":params}),
+                    ])
+                }
+                Some(2) => {
+                    let mut params = json!({"threadId":self.session,"input":[{"type":"text","text":input.prompt}]});
+                    if let Some(effort) = input.reasoning_effort {
+                        params["effort"] = json!(effort)
                     }
-                    if kind == "item.completed" {
-                        if let Some(p) = part {
-                            self.complete(&p, events)
-                        }
-                    }
+                    self.prompted = true;
+                    self.out
+                        .push(json!({"id":3,"method":"turn/start","params":params}))
+                }
+                Some(3) => self.turn = string(&v["result"]["turn"]["id"]).into(),
+                _ => (),
+            }
+            return None;
+        }
+        if method == "serverRequest/resolved" {
+            self.withdrawn.push(p["requestId"].to_string());
+            return None;
+        }
+        let item = &p["item"];
+        let ty = string(&item["type"]);
+        let id = string(&item["id"]);
+        let started = method == "item/started";
+        if started && ty == "fileChange" {
+            let paths = array(&item["changes"]).iter().flat_map(|c| {
+                [&c["path"], &c["kind"]["move_path"]]
+                    .into_iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+            });
+            self.files.insert(id.into(), paths.collect());
+        }
+        if p["threadId"].as_str() != self.session.as_deref() {
+            if method == "item/completed" && ty == "agentMessage" {
+                self.agents
+                    .codex_reply(string(&p["threadId"]), item, events)
+            }
+            return None;
+        }
+        match method {
+            "turn/started" => {
+                self.turn = string(&p["turn"]["id"]).into();
+                events.push(running())
+            }
+            // The first report after a resume repeats the previous turn.
+            "thread/tokenUsage/updated" if p["turnId"] == self.turn.as_str() => {
+                let total = codex_usage(&p["tokenUsage"]["total"]);
+                let last = codex_usage(&p["tokenUsage"]["last"]);
+                let base = *self.usage_base.get_or_insert_with(|| {
+                    std::array::from_fn(|i| total[i].saturating_sub(last[i]))
+                });
+                let [input, cached, output, all] =
+                    std::array::from_fn(|i| total[i].saturating_sub(base[i]));
+                self.usage = parse_usage_totals(&json!({"inputTokens":input,
+                    "cachedInputTokens":cached,"outputTokens":output,"totalTokens":all}));
+            }
+            "turn/completed" => {
+                let turn = &p["turn"];
+                self.quota |= turn["error"]["codexErrorInfo"] == "usageLimitExceeded";
+                return Some(if turn["status"] == "completed" {
+                    (Success, self.usage.clone())
                 } else {
-                    if kind != "item.updated" {
-                        let state = if ty == "error" {
-                            ActivityState::Failed
-                        } else if kind == "item.started" {
-                            ActivityState::Started
-                        } else {
-                            ActivityState::Completed
-                        };
-                        events.extend([running(), tool(ty, state)])
-                    }
-                    if ty == "collab_tool_call" {
-                        self.agents.codex(item, events)
-                    }
+                    (Error, None)
+                });
+            }
+            "error" => {
+                self.quota |= p["error"]["codexErrorInfo"] == "usageLimitExceeded";
+                if p["willRetry"] != true {
+                    return Some((Error, None));
+                }
+            }
+            "item/agentMessage/delta" => {
+                let id = string(&p["itemId"]);
+                let text = string(&p["delta"]);
+                self.by_item.entry(id.into()).or_default().push_str(text);
+                self.codex_text(id, text, events)
+            }
+            "item/started" | "item/completed" if ty == "agentMessage" => {
+                let part = part_id(Codex, id);
+                if started {
+                    self.start(&part, events)
+                } else {
+                    let sent = self.by_item.remove(id).unwrap_or_default();
+                    let text = string(&item["text"]);
+                    let rest = text.strip_prefix(sent.as_str()).unwrap_or_default();
+                    self.codex_text(id, rest, events);
+                    self.complete(&part, events)
+                }
+            }
+            "item/started" | "item/completed" if ty == "subAgentActivity" => {
+                self.agents.codex_activity(item, events)
+            }
+            "item/started" | "item/completed" if ty != "userMessage" => {
+                let state = if started {
+                    ActivityState::Started
+                } else if matches!(string(&item["status"]), "failed" | "declined") {
+                    ActivityState::Failed
+                } else {
+                    ActivityState::Completed
+                };
+                events.extend([running(), tool(ty, state)]);
+                if ty == "collabAgentToolCall" {
+                    self.agents.codex(item, events)
                 }
             }
             _ => (),
         }
         None
+    }
+
+    fn codex_text(&mut self, id: &str, text: &str, events: &mut Vec<ProviderEvent>) {
+        if text.is_empty() {
+            return;
+        }
+        let part = part_id(Codex, id);
+        self.start(&part, events);
+        events.extend([
+            running(),
+            ProviderEvent::TextDelta {
+                text: text.into(),
+                part_id: Some(part),
+            },
+        ])
     }
 
     fn claude(
@@ -307,6 +453,7 @@ impl Stream {
         }
         let kind = string(&v["type"]);
         match kind {
+            "control_cancel_request" => self.withdrawn.push(requests::key(Claude, v)),
             "stream_event" => {
                 let e = &v["event"];
                 let part = part_id(Claude, &self.active);
@@ -334,10 +481,9 @@ impl Stream {
                     }
                     "content_block_start" if e["content_block"]["type"] == "tool_use" => {
                         self.emitted.insert(self.active.clone());
-                        events.extend([
-                            running(),
-                            tool(string(&e["content_block"]["name"]), ActivityState::Started),
-                        ])
+                        let b = &e["content_block"];
+                        self.name(b);
+                        events.extend([running(), tool(string(&b["name"]), ActivityState::Started)])
                     }
                     _ => (),
                 }
@@ -345,8 +491,9 @@ impl Stream {
             "user" => {
                 for b in array(&v["message"]["content"]) {
                     if b["type"] == "tool_result" {
+                        let name = self.by_item.get(string(&b["tool_use_id"]));
                         events.push(tool(
-                            "",
+                            name.map_or("", String::as_str),
                             if b["is_error"] == true {
                                 ActivityState::Failed
                             } else {
@@ -374,6 +521,7 @@ impl Stream {
                                 },
                             ])
                         } else if b["type"] == "tool_use" {
+                            self.name(b);
                             events.extend([
                                 running(),
                                 tool(string(&b["name"]), ActivityState::Started),
@@ -396,42 +544,94 @@ impl Stream {
 
     fn antigravity(
         &mut self,
+        input: &RunProviderInput,
         v: &Value,
         events: &mut Vec<ProviderEvent>,
     ) -> Option<(TurnResultStatus, Option<ProviderUsageTotals>)> {
-        let step = &v["step_update"];
-        let kind = string(&v["event"]);
-        let state = string(&step["state"]);
-        if matches!(
-            kind,
-            "approval_request" | "permission_request" | "permission_denied"
-        ) || (kind == "step_update"
-            && matches!(state, "WAITING_FOR_APPROVAL" | "PERMISSION_DENIED"))
-        {
-            let source = if kind == "step_update" { step } else { v };
-            let tool = source["tool_name"]
-                .as_str()
-                .or_else(|| source["tool"].as_str())
-                .map(|s| safe_text(s, 128))
-                .filter(|s| !s.is_empty());
-            let mut message = safe_text(string(&source["message"]), 1000);
-            if message.is_empty() {
-                message =
-                    "Provider requested an approval that Commander cannot answer in headless mode."
-                        .into()
-            }
-            events.push(ProviderEvent::Approval {
-                state: if kind == "permission_denied" || state == "PERMISSION_DENIED" {
-                    ApprovalState::Denied
+        if v["method"].is_null() {
+            let error = &v["error"];
+            let step = v["id"].as_u64();
+            if !error.is_null() {
+                self.quota |= agy_quota(error) || agy_quota(&error["data"]);
+                return if self.prompted {
+                    Some((Error, None))
                 } else {
-                    ApprovalState::Required
-                },
-                message,
-                tool,
-            })
-        } else if kind == "step_update" {
-            if step["step_type"] == "agent_response" {
-                if let Some(text) = step["text_delta"].as_str() {
+                    self.reject()
+                };
+            }
+            let session = &self.session;
+            let (id, method, params) = match step {
+                Some(1) => {
+                    let mut params = json!({"cwd":input.cwd,"mcpServers":[]});
+                    let method = if let Some(session) = &input.session_id {
+                        params["sessionId"] = json!(session);
+                        "session/resume"
+                    } else {
+                        "session/new"
+                    };
+                    (2, method, params)
+                }
+                Some(2) => {
+                    let mode = if write_access(input) {
+                        "accept-edits"
+                    } else {
+                        "plan"
+                    };
+                    (
+                        3,
+                        "session/set_mode",
+                        json!({"sessionId":session,"modeId":mode}),
+                    )
+                }
+                Some(3) if input.model.is_some() => (
+                    4,
+                    "session/set_model",
+                    json!({"sessionId":session,"modelId":input.model}),
+                ),
+                Some(3 | 4) => {
+                    self.prompted = true;
+                    (
+                        5,
+                        "session/prompt",
+                        json!({"sessionId":session,"prompt":[{"type":"text","text":input.prompt}]}),
+                    )
+                }
+                Some(5) => {
+                    let r = &v["result"];
+                    let count = |k: &str| r["usage"][k].as_u64().unwrap_or(0);
+                    let cached = count("cachedReadTokens");
+                    let usage = r["usage"].is_object().then(|| {
+                        json!({
+                            "inputTokens": count("inputTokens") + cached + count("cachedWriteTokens"),
+                            "cachedInputTokens": cached,
+                            "outputTokens": r["usage"]["outputTokens"],
+                            "thinkingTokens": r["usage"]["thoughtTokens"],
+                            "totalTokens": r["usage"]["totalTokens"],
+                        })
+                    });
+                    let status = if r["stopReason"] == "end_turn" {
+                        Success
+                    } else {
+                        Error
+                    };
+                    return Some((status, usage.as_ref().and_then(parse_usage_totals)));
+                }
+                _ => return None,
+            };
+            self.out
+                .push(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
+            return None;
+        }
+        let update = &v["params"]["update"];
+        if v["method"] != "session/update"
+            || !self.prompted
+            || v["params"]["sessionId"].as_str() != self.session.as_deref()
+        {
+            return None;
+        }
+        match string(&update["sessionUpdate"]) {
+            "agent_message_chunk" => {
+                if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
                     events.extend([
                         running(),
                         ProviderEvent::TextDelta {
@@ -440,21 +640,25 @@ impl Stream {
                         },
                     ])
                 }
-            } else if step["step_type"] == "tool" {
-                let state = match state {
-                    "DONE" => ActivityState::Completed,
-                    "ERROR" => ActivityState::Failed,
+            }
+            "tool_call" | "tool_call_update" => {
+                let state = match string(&update["status"]) {
+                    "completed" => ActivityState::Completed,
+                    "failed" => ActivityState::Failed,
                     _ => ActivityState::Started,
                 };
-                events.extend([running(), tool(string(&step["tool_name"]), state)])
+                let id = string(&update["toolCallId"]).to_owned();
+                let label = format!("{state:?}");
+                if self.by_item.insert(id, label.clone()) != Some(label) {
+                    let name = match string(&update["kind"]) {
+                        "execute" => "command",
+                        "delete" | "move" => "file",
+                        kind => kind,
+                    };
+                    events.extend([running(), tool(name, state)])
+                }
             }
-        } else if kind == "result" {
-            let status = match string(&v["result"]["status"]) {
-                "SUCCESS" => Success,
-                "FAILED" | "ERROR" => Error,
-                _ => return None,
-            };
-            return Some((status, parse_usage_totals(&v["result"]["usage"])));
+            _ => (),
         }
         None
     }

@@ -159,6 +159,21 @@
       "usage": "commander stop <turn-id>"
     },
     {
+      "name": "approvals list",
+      "summary": "List permission requests waiting for an answer, or every request in one task.",
+      "usage": "commander approvals list [task-id] [--json]"
+    },
+    {
+      "name": "approvals allow",
+      "summary": "Allow one request once, or the same exact action for the rest of the thread.",
+      "usage": "commander approvals allow <approval-id> [--thread]"
+    },
+    {
+      "name": "approvals decline",
+      "summary": "Decline one permission request.",
+      "usage": "commander approvals decline <approval-id>"
+    },
+    {
       "name": "reconcile",
       "summary": "Resolve uncertain delivery using observed evidence.",
       "usage": "commander reconcile <turn-id> <not-delivered|delivered|completed|failed|cancelled> <evidence...>"

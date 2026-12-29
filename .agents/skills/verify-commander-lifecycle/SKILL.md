@@ -1,11 +1,11 @@
 ---
 name: verify-commander-lifecycle
-description: "Formally verify Commander's durable project ownership, crash recovery, reconciliation, stop-before-submission, and turn continuation protocol with TLA+/TLC. Use whenever changing crates/commander-core/src/dispatcher/ownership.rs or turns.rs (ownership leases, recovery, start_turn, stop, reconcile, unresolved-turn gate), crates/commander-core/src/storage/mod.rs (projects, turns, reconciliation, events schema), or crates/commander-core/src/process_runtime.rs (inspect_process)."
+description: "Formally verify Commander's durable project ownership, crash recovery, reconciliation, stop-before-submission, permission requests, and turn continuation protocol with TLA+/TLC. Use whenever changing crates/commander-core/src/dispatcher/ownership.rs or turns.rs (ownership leases, recovery, start_turn, stop, reconcile, unresolved-turn gate) or approvals.rs, crates/commander-core/src/storage/mod.rs (projects, turns, reconciliation, events schema), or crates/commander-core/src/process_runtime.rs (inspect_process)."
 ---
 
 # Verify Commander Durable Turn Lifecycle
 
-Formally model-check Commander's multi-client SQLite turn ownership, crash recovery, reconciliation, durable stop, and turn continuation protocol using TLA+ (`tla2tools.jar` v1.7.4).
+Formally model-check Commander's multi-client SQLite turn ownership, crash recovery, reconciliation, durable stop, permission requests, and turn continuation protocol using TLA+ (`tla2tools.jar` v1.7.4).
 
 Read every TLC result with the pstack `/statechart` skill (pass the spec, config, and view files below so `/statechart` reports each broken invariant's shortest path in plain words or draws the state graph when all rules hold).
 
@@ -21,21 +21,24 @@ Read every TLC result with the pstack `/statechart` skill (pass the spec, config
 - **Sync baseline:** `0b59d093c` plus the parallel chat change identified by the file hashes below.
 - `CommanderTurnLifecycle.tla` follows one task on one execution root. Independent worktrees have separate leases.
 - `ParallelChats.tla`, `ParallelChats.cfg`, and `ParallelChats.view.mjs` check how one Commander instance shares the lease across two chat tasks. An exclusive command runs alone. A second chat can join only under the same owner, with a different task and at most one workspace writer. The final departure releases the root. A durable Stop event applies only to its matching turn.
-- The model was last checked against the TypeScript dispatcher at `8428b3bf9` (`apps/commander/src/dispatcher.ts`, `storage/store.ts`, `packages/shared/src/commanderProcessTree.ts`). Issue #47 ported that code to Rust without changing the protocol. TLC has not been rerun against the Rust code. Recheck each action against the Rust functions below before relying on a result.
+- The model was last checked against the TypeScript dispatcher at `8428b3bf9` (`apps/commander/src/dispatcher.ts`, `storage/store.ts`, `packages/shared/src/commanderProcessTree.ts`). Issue #47 ported that code to Rust without changing the protocol. Issue #55 added the permission request actions directly from the Rust code and reran TLC. The older actions have not been rechecked against Rust line by line. Recheck them against the functions below before relying on a result.
 - `crates/commander-core/src/dispatcher/ownership.rs`
   - `dead` (isDeadOwner), `recover` (recoverAbandonedRoot), `recover_dead_owners_on_open`
   - `reserve` (acquireRootOwner, withRootOwner), `TurnSlot` drop (releaseRootOwner)
   - `stop` (requestStopForTurn), `reconcile` (reconcileTurn)
 - `crates/commander-core/src/dispatcher/turns.rs`
   - `validate_source` (checkReconciledSource, ensureNoUnresolvedTurn), `start_turn` (insertTurnStart, startTurn, stop-before-submission check)
+- `crates/commander-core/src/dispatcher/approvals.rs`
+  - `Broker::request` (AskApproval), `answer_approval` (AnswerApproval), `close` (CloseApprovals, used by Stop, recovery and the end of a turn)
+- `crates/commander-core/src/providers/mod.rs`: `converse` (ReplyToProvider).
 - `crates/commander-core/src/storage/mod.rs`: schema migrations for projects, turns, events, reconciliation and `owner_leases`.
 - `crates/commander-core/src/process_runtime.rs`: `inspect_process`.
 
 ### Does your change touch covered code?
 
-Check whether your diff modifies any of the files above or adds a new code path that reads or writes `projects.owner_pid`, `projects.owner_token`, `projects.stop_requested_at`, `turns.delivery_state`, `turns.outcome`, `reconciliation`, or `turn.stop-requested` / `turn.finished` / `turn.reconciled` events.
+Check whether your diff modifies any of the files above or adds a new code path that reads or writes `projects.owner_pid`, `projects.owner_token`, `projects.stop_requested_at`, `turns.delivery_state`, `turns.outcome`, `approvals`, `reconciliation`, or `turn.stop-requested` / `turn.finished` / `turn.reconciled` events.
 
-- Run `git log -- crates/commander-core/src/dispatcher/ownership.rs crates/commander-core/src/dispatcher/turns.rs crates/commander-core/src/storage/mod.rs crates/commander-core/src/process_runtime.rs` and review changes since the Rust port.
+- Run `git log -- crates/commander-core/src/dispatcher/ownership.rs crates/commander-core/src/dispatcher/turns.rs crates/commander-core/src/dispatcher/approvals.rs crates/commander-core/src/storage/mod.rs crates/commander-core/src/process_runtime.rs` and review changes since the Rust port.
 - If none of those paths or columns changed, you do not need to update the model.
 
 ## Properties Verified
@@ -49,6 +52,9 @@ Check whether your diff modifies any of the files above or adds a new code path 
 | `ReconciledTurnMatchesDecision`           | Once a user reconciles a turn, its stored `delivery_state` and `outcome` remain consistent with that reconciliation and are never reverted to `uncertain` by crash recovery. | A later crash silently corrupts an already-reconciled turn back to `uncertain`, contradicting `reconciliation`.                                    |
 | `NoFreshStartAfterDeliveredReconcile`     | After a turn is reconciled as `delivered` (null outcome), the next turn must be `turns.resume` or `turns.handoff`, never a fresh `turns.start`.                              | A fresh turn bypasses `RESUME_OR_HANDOFF_REQUIRED` and duplicates or splits an already-delivered prompt.                                           |
 | `CompletedContinuationUnblocksFreshStart` | Completing a `turns.resume` or `turns.handoff` after a `delivered` reconciliation unblocks future fresh `turns.start` commands on that task.                                 | The task becomes permanently unable to accept `turns.start` forever, pointing at a stale earlier turn that can no longer be resumed or handed off. |
+| `AllowNeedsStoredDecision`                | A provider hears "allowed" only after a stored allow from the user or a rule.                                                                                                | An action runs without anyone allowing it.                                                                                                         |
+| `PendingOnlyWhileRunning`                 | A request waits only inside its running turn. Stop, recovery and the end of the turn close it.                                                                               | A dead or stopped turn can still be approved.                                                                                                      |
+| `ClosedApprovalsNeverChange`              | The first decision stands. This is an action property under `PROPERTY`.                                                                                                      | A second client, Stop or a restart reverses an answer.                                                                                             |
 | TLC deadlock check                        | No reachable nonterminal state has no enabled next action; `AllClientsCrashed` provides terminal stuttering after every client dies.                                         | A live client can become permanently unable to acquire ownership, recover, reconcile, or proceed.                                                  |
 
 ## Run the Check
@@ -75,7 +81,7 @@ TLC checks the TLA+ model, not TypeScript directly. When an invariant fails:
 
 ## Known Baseline Findings at Sync Point
 
-TLC and statechart explored 30,500 distinct states. All eight invariants and the deadlock check passed. A scratch model disabling the later-completion exception violated `CompletedContinuationUnblocksFreshStart` after 12 steps.
+TLC explored 1,907,792 distinct states in 36 seconds with permission requests included. All ten invariants, the action property and the deadlock check passed. Three scratch breaks were caught: answering a closed request, Stop leaving a request pending, and recovery leaving a request pending. Before permission requests the model had 30,500 states, and a scratch model disabling the later-completion exception violated `CompletedContinuationUnblocksFreshStart` after 12 steps.
 
 The parallel model explored 145 states. All five invariants and the deadlock check passed. A scratch model that released ownership on every departure failed after two chats joined and one left.
 
@@ -93,7 +99,7 @@ Recovery excludes reconciled rows. A delivered resolution still requires Resume 
 
 - **Parallel model bounds:** Two instances, two tasks and one root. The model tracks reservations, turn preparation, durable Stop events, cancellation from those events and release. It forgets finished calls. Crash recovery and delivery are checked separately in the single-task model.
 - **Single-task bounds:** 2 concurrent clients (`Clients = {"c1", "c2"}`), 1 project, 1 task, up to 2 turns (`MaxTurns = 2`).
-- **What is verified:** Every interleaving within those bounds of lease acquisition/release, `inspectProcess` returning `"alive" | "unknown" | "dead"`, client crashes at any point while holding a lease, `recoverDeadOwnersOnOpen`, `recoverAbandonedRoot`, `insertTurnStart`, durable cross-client `requestStopForTurn`, `stopBeforeSubmission`, provider dispatch and terminal classification (`completed`, `spawn_error`, `uncertain`), `reconcileTurn` (`not-delivered`, `delivered`, `resolved`), and `turns.start` vs `turns.resume`/`turns.handoff` guards.
+- **What is verified:** Every interleaving within those bounds of lease acquisition/release, `inspectProcess` returning `"alive" | "unknown" | "dead"`, client crashes at any point while holding a lease, `recoverDeadOwnersOnOpen`, `recoverAbandonedRoot`, `insertTurnStart`, durable cross-client `requestStopForTurn`, `stopBeforeSubmission`, provider dispatch and terminal classification (`completed`, `spawn_error`, `uncertain`), `reconcileTurn` (`not-delivered`, `delivered`, `resolved`), one permission request per turn (asked, answered by either client, settled by a rule, stopped or expired), and `turns.start` vs `turns.resume`/`turns.handoff` guards.
 - **What is assumed / left out:**
   - SQLite `BEGIN IMMEDIATE` transactions are assumed atomic and serializable.
   - The stop check and transition to submitting share one SQLite transaction. Workflow planning, quota evidence, model selection and checkpoint content are tested separately. Each provider invocation enters through the modeled turn guards.

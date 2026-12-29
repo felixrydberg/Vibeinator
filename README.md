@@ -88,7 +88,7 @@ Git shows staged and unstaged changes together against HEAD in the task worktree
 
 The count covers distinct subagents reported in the task's latest 256 subagent events. Older turns without these events have no subagent history. The JSON field `value.overview.subagents` includes the read-only messages, each limited to 4,096 characters. A subagent with no reported final state shows as unknown after its parent turn ends.
 
-- [Codex](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs) can report child thread IDs, requests and final replies.
+- [Codex](https://learn.chatgpt.com/docs/app-server) can report child thread IDs, requests and final replies.
 - [Claude Code](https://code.claude.com/docs/en/headless#follow-subagent-messages) can forward child messages. Commander sets `CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1` for Claude turns unless you already set it. Commander ignores thinking blocks.
 
 ## Providers, models, and usage
@@ -97,7 +97,21 @@ Provider probes report installation, version, authentication state, supported se
 
 Configure a provider executable with `provider configure <provider> --executable <path>`. Use a bare command name resolved through PATH, such as `codex`, or an absolute executable path. Absolute paths can contain spaces. Do not append shell arguments. Use `--clear-executable` to restore the provider default.
 
-New tasks default to the `read-only` permission profile (Codex `--sandbox read-only`, Claude `--permission-mode plan`, Antigravity [`--mode plan`](https://antigravity.google/docs/cli/modes/)). Tasks can opt into `--permission-profile workspace-write` (Codex `--sandbox workspace-write`, Claude `--permission-mode acceptEdits`, Antigravity `--mode accept-edits`). The provider CLI enforces its own mode and approvals. An approval request in headless mode can result in a `turn.approval` event and an `approval_required` failure.
+New tasks default to the `read-only` permission profile (Codex sandbox `read-only`, Claude `--permission-mode plan`, Antigravity [`plan` mode](https://antigravity.google/docs/cli/modes/)). Tasks can opt into `--permission-profile workspace-write` (Codex sandbox `workspace-write`, Claude `--permission-mode acceptEdits`, Antigravity `accept-edits` mode). The provider CLI enforces its own mode and decides when to ask.
+
+### Answer permission requests
+
+When a provider asks for permission, the turn waits. The desktop thread shows the exact command or path with **Allow once**, **Allow for this thread** and **Decline**, and the sidebar shows "Needs approval". From the CLI:
+
+    bun run commander approvals list [task-id] --json
+    bun run commander approvals allow <approval-id> [--thread]
+    bun run commander approvals decline <approval-id>
+
+- **Allow for this thread** covers only the same provider, action kind and exact command or path, and never extends to running outside the sandbox if the first request did not. It is unavailable when Commander removed a credential from the request, or when the request is not a plain command or path.
+- The first answer counts. A request never times out, and a waiting turn keeps its folder's writer slot. Stop declines the request and ends the turn. After a crash or restart the request expires and the turn needs review.
+- A `read-only` task stays read-only. Commander declines writes and commands without asking. Reads inside installed skill folders are allowed without asking. Hidden planners and panel seats never ask.
+- An approved Codex action may run outside its sandbox. The card says so.
+- The thread lists every action that was refused. A turn that was refused an action, changed nothing and sent no reply counts as failed.
 
 ## Compare plans and implement a feature or bug fix
 

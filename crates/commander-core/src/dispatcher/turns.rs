@@ -436,6 +436,8 @@ impl Commander {
 
         let mut text_seen = false;
         let mut terminal = false;
+        let mut changed = false;
+        let mut tool_failed = false;
         let mut targets = Vec::new();
         let mut commit_failed = false;
         let mut result = ProviderRunResult {
@@ -456,6 +458,20 @@ impl Commander {
             message: None,
         };
         if submitted {
+            // Hidden planners and panel seats stay read-only and never ask.
+            let interactive = task_info.kind == CommanderTaskKind::Standard
+                && !(hook.is_some() && permit == Permission::ReadOnly);
+            let mut broker = approvals::Broker {
+                commander: self,
+                request: stream.request,
+                project: &p.id,
+                task: &request.task,
+                turn: &tid,
+                cwd,
+                provider,
+                read_only: permit == Permission::ReadOnly,
+                interactive,
+            };
             let input = RunProviderInput {
                 provider,
                 executable,
@@ -465,11 +481,17 @@ impl Commander {
                 session_id,
                 permission_profile: permit,
                 workflow_read_only: hook.is_some() && permit == Permission::ReadOnly,
+                interactive,
                 prompt: pinned.dispatch_text,
                 full_access: false,
             };
             let run = slot.monitor(&tid, req, cancel, |signal| {
-                self.providers.run_provider(input, signal, &mut |event| {
+                let mut record = |event: ProviderEvent| {
+                    if let ProviderEvent::Tool { kind, state, .. } = &event {
+                        changed |=
+                            *kind == ActivityKind::File && *state == ActivityState::Completed;
+                        tool_failed |= *state == ActivityState::Failed;
+                    }
                     // Provider output proves delivery even when the local commit below fails.
                     match &event {
                         ProviderEvent::TextDelta { .. } => text_seen = true,
@@ -489,7 +511,9 @@ impl Commander {
                         return Err("Could not commit provider event.".into());
                     }
                     Ok(())
-                })
+                };
+                self.providers
+                    .run_provider(input, signal, &mut record, &mut broker)
             });
             if let Ok(v) = run {
                 if !commit_failed && v.provider == provider && is_provider_run_result(&json!(v)) {
@@ -498,7 +522,7 @@ impl Commander {
             }
         }
         let mut outcome = result.outcome;
-        let evidence = result.evidence;
+        let mut evidence = result.evidence;
         terminal |= evidence == Evidence::ProviderResult;
         if outcome == Outcome::Completed && !terminal {
             outcome = Outcome::Uncertain
@@ -518,9 +542,22 @@ impl Commander {
                 .query_row("SELECT content FROM messages WHERE id=?", [&message], |r| {
                     r.get(0)
                 })?;
+        let (refused, allowed) = approvals::outcome(&self.db(), &tid)?;
+        // A provider can end a blocked turn normally with nothing done and nothing said.
+        if outcome == Outcome::Completed
+            && text.trim().is_empty()
+            && !(changed || allowed)
+            && (refused || tool_failed)
+        {
+            outcome = Outcome::Failed;
+            if refused {
+                evidence = Evidence::ApprovalRequired
+            }
+        }
         let artifacts = crate::evidence::collect_turn_artifacts(Path::new(cwd), &text, &targets);
         let turn=self.write(|db,events|{
  let at=now();
+ approvals::close(db,events,stream.request,&p.id,&tid,approvals::EXPIRED)?;
  if let Some(session)=result.session_id{stream.session(db,&session)?;}
  db.execute("UPDATE turns SET delivery_state=?,outcome=?,finished_at=? WHERE id=?",params![delivery,outcome.as_str(),at,tid])?;
  if let Some(h)=&handoff{

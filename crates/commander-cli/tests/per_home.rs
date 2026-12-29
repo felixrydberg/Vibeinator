@@ -90,18 +90,51 @@ impl Home {
         self.project.path().join("calls")
     }
     fn start_turn(&mut self) -> (Child, String, String) {
+        self.start(&["example"], "send once")
+    }
+    fn start(&mut self, title: &[&str], prompt: &str) -> (Child, String, String) {
         let bin = self.dir.path();
+        // The CLI runs without the user's PATH and home, where a version manager's `node` shim
+        // cannot work, so the fixture names the real executable.
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .expect("Node.js is required for provider fixtures");
+        let node = PathBuf::from(String::from_utf8(node.stdout).unwrap().trim());
+        let script = bin.join("codex.mjs");
+        fs::write(
+            &script,
+            r#"
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const [command] = process.argv.slice(2);
+if (command === "--version") console.log("codex 1.2.3");
+if (command !== "app-server") process.exit();
+const emit = (value) => console.log(JSON.stringify(value));
+const at = { threadId: "fixture-session", turnId: "t" };
+const end = () => emit({ method: "turn/completed", params: { ...at, turn: { id: "t", status: "completed" } } });
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params, result } = JSON.parse(line);
+  if (result) { appendFileSync("calls", result.decision + "\n"); end(); continue; }
+  if (id === undefined) continue;
+  if (method === "initialize") emit({ id, result: {} });
+  else if (method === "thread/start") emit({ id, result: { thread: { id: at.threadId } } });
+  else if (method === "turn/start") {
+    appendFileSync("calls", "sent\n");
+    emit({ id, result: { turn: { id: "t" } } });
+    const prompt = params.input[0].text;
+    if (prompt.includes("ask once"))
+      emit({ id: 9, method: "item/commandExecution/requestApproval", params: { ...at, command: "npm test", reason: "Verify" } });
+    else if (!prompt.includes("send once")) end();
+  } else process.exit();
+}
+"#,
+        )
+        .unwrap();
         #[cfg(windows)]
         fs::write(
             bin.join("codex.cmd"),
-            r#"@echo off
-if "%~1"=="--version" (echo codex 1.2.3& exit /b 0)
-if not "%~1"=="exec" exit /b 0
-echo sent>>calls
-echo {"type":"thread.started","thread_id":"fixture-session"}
-"%SystemRoot%\System32\ping.exe" -n 8 127.0.0.1 >nul
-"#
-            .replace('\n', "\r\n"),
+            format!("@\"{}\" \"{}\" %*\r\n", node.display(), script.display()),
         )
         .unwrap();
         #[cfg(unix)]
@@ -110,14 +143,11 @@ echo {"type":"thread.started","thread_id":"fixture-session"}
             let path = bin.join("codex");
             fs::write(
                 &path,
-                r#"#!/bin/sh
-case "$1" in
---version) echo codex 1.2.3;;
-exec) echo sent >>calls
-echo '{"type":"thread.started","thread_id":"fixture-session"}'
-/bin/sleep 7;;
-esac
-"#,
+                format!(
+                    "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
+                    node.display(),
+                    script.display()
+                ),
             )
             .unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -127,14 +157,12 @@ esac
             .as_str()
             .unwrap()
             .to_owned();
-        let task = self.ok(&["task", "create", &project, "example"])["value"]["task"]["id"]
+        let create = [&["task", "create", &project], title].concat();
+        let task = self.ok(&create)["value"]["task"]["id"]
             .as_str()
             .unwrap()
             .to_owned();
-        let mut client = self
-            .cli(&["chat", &task, "codex", "send once"])
-            .spawn()
-            .unwrap();
+        let mut client = self.cli(&["chat", &task, "codex", prompt]).spawn().unwrap();
         self.wait_for(|| {
             if let Some(status) = client.try_wait().unwrap() {
                 let stderr = std::io::read_to_string(client.stderr.take().unwrap()).unwrap();
@@ -144,7 +172,7 @@ esac
         });
         let history = self.ok(&["history", "get", &task]);
         let first = &history["value"]["messages"][0];
-        assert_eq!(first["content"], "send once");
+        assert_eq!(first["content"], prompt);
         (client, task, first["turnId"].as_str().unwrap().into())
     }
 }
@@ -203,6 +231,30 @@ fn other_client_reads_committed_history_and_stops_busy_turn() {
         .unwrap()
         .iter()
         .any(|e| e["kind"] == "turn.stop-requested"));
+    home.ok(&["server", "stop"]);
+}
+
+#[test]
+fn another_client_lists_and_answers_a_permission_request() {
+    let mut home = Home::new();
+    let create = ["example", "--permission-profile", "workspace-write"];
+    let (client, task, turn) = home.start(&create, "ask once");
+    let list = |args: &[&str]| home.ok(args)["value"]["approvals"].clone();
+    home.wait_for(|| list(&["approvals", "list"]) != serde_json::json!([]));
+    let approval = list(&["approvals", "list"])[0].clone();
+    assert_eq!(
+        (&approval["turnId"], &approval["target"]),
+        (&Value::from(turn), &Value::from("npm test"))
+    );
+    let id = approval["id"].as_str().unwrap();
+    let answered = home.ok(&["approvals", "allow", id]);
+    assert_eq!(answered["value"]["approval"]["state"], "allowed");
+    assert_eq!(home.fail(&["approvals", "decline", id]), "APPROVAL_CLOSED");
+    let result = read(client.wait_with_output().unwrap());
+    assert_eq!(result["value"]["turn"]["outcome"], "completed", "{result}");
+    assert_eq!(fs::read_to_string(home.calls()).unwrap(), "sent\naccept\n");
+    assert_eq!(list(&["approvals", "list"]), serde_json::json!([]));
+    assert_eq!(list(&["approvals", "list", &task])[0]["decidedBy"], "user");
     home.ok(&["server", "stop"]);
 }
 

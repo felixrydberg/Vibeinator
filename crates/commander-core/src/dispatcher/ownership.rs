@@ -54,6 +54,7 @@ fn recover(db: &Connection, events: &mut Vec<CommanderEvent>, p: &str, r: &str) 
             ("uncertain", "uncertain")
         };
         db.execute("UPDATE turns SET delivery_state=?,outcome=?,finished_at=? WHERE id=? AND outcome IS NULL",params![delivery,outcome,now(),turn])?;
+        approvals::close(db, events, &req, p, &turn, approvals::EXPIRED)?;
         append(
             db,
             events,
@@ -68,15 +69,24 @@ fn recover(db: &Connection, events: &mut Vec<CommanderEvent>, p: &str, r: &str) 
     db.execute("UPDATE projects SET owner_pid=NULL,owner_token=NULL,owner_started_at=NULL,owner_heartbeat_at=NULL,stop_requested_at=NULL WHERE id=? AND root_path=?",params![p,r])?;
     Ok(())
 }
+pub(super) fn recover_if_dead(
+    db: &Connection,
+    events: &mut Vec<CommanderEvent>,
+    p: &str,
+    r: &str,
+) -> Result<()> {
+    if owner_pid(db, p, r)?.is_some_and(dead) {
+        recover(db, events, p, r)?;
+    }
+    Ok(())
+}
 pub(super) fn recover_dead_owners_on_open(
     db: &Connection,
     events: &mut Vec<CommanderEvent>,
 ) -> Result<()> {
     let roots=query(db,"SELECT project_id,execution_root FROM owner_leases UNION SELECT id,root_path FROM projects WHERE owner_pid IS NOT NULL",[],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?;
     for (p, r) in roots {
-        if owner_pid(db, &p, &r)?.is_some_and(dead) {
-            recover(db, events, &p, &r)?;
-        }
+        recover_if_dead(db, events, &p, &r)?;
     }
     for pid in query(db,"SELECT DISTINCT planner_pid FROM workflow_plans WHERE turn_id IS NULL AND error IS NULL AND planner_pid IS NOT NULL",[],|row|Ok(row.get::<_,i64>(0)?))?{
  if dead(pid){db.execute("UPDATE workflow_plans SET error='interrupted' WHERE planner_pid=? AND turn_id IS NULL AND error IS NULL",[pid])?;}
@@ -232,6 +242,7 @@ impl Commander {
  db.execute("UPDATE owner_leases SET stop_requested_at=? WHERE project_id=? AND execution_root=?",params![at,p.id,root])?;
  db.execute("UPDATE projects SET stop_requested_at=? WHERE id=? AND root_path=?",params![at,p.id,root])?;
  append(db,events,req,json!({"type":"turn.stop-requested","projectId":p.id,"taskId":t.id,"turnId":turn_id}))?;
+ approvals::close(db,events,req,&p.id,turn_id,approvals::STOPPED)?;
  }
  }
  Ok(V::TurnStop{turn:turn.into(),stop_requested:active})

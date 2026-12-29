@@ -99,6 +99,23 @@ Chat totals use the existing per-turn token records, independently of quota snap
 native session IDs. Schema 9 adds a partial index on task, turn and metric for token reads.
 The migration leaves earlier token rows intact, including imported Vibeinator totals.
 
+## Permission requests
+
+Each adapter keeps a two-way connection for the turn: `codex app-server`, `agy acp`, and Claude's
+`--permission-prompt-tool stdio`. It translates the provider's request and answer. The dispatcher
+owns every decision in `dispatcher/approvals.rs`.
+
+Schema 17 adds the `approvals` table. The turn owner saves a request before publishing it and reads
+the stored decision before replying to the provider. Any client can answer. A conditional update on
+the pending row makes the first answer final. Stop closes pending rows in the same transaction as
+its stop event, so a request that arrives afterwards is already declined. Recovery, server shutdown
+and the end of a turn expire pending rows. The original request stays in the owner's memory. Only
+the redacted command or path is stored, and a redacted request cannot become a thread rule. A rule given inside the provider's sandbox does
+not cover the same command outside it.
+
+Only a user answer, a stored thread rule or the skill-folder rule can allow a request. A database
+constraint enforces this. Provider "always allow" options are never used.
+
 ## Guided workflows
 
 Schema 10 stores workflow state, proposal task membership and request receipts. The visible task switches to the selected planner atomically with preparation of the first implementation turn. This preserves the selected session's ownership and working directory. Task usage on the visible thread aggregates every linked proposal, synthesis, implementation and review. Sibling tasks remain addressable by ID for inspection and worktree management.

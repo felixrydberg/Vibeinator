@@ -1,15 +1,19 @@
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, memo, useLayoutEffect, useRef, useState } from "react";
 import type { StreamPart } from "./liveStream.ts";
 import type { Snapshot, Workspace } from "./types.ts";
 import { providerNames } from "./types.ts";
+import { visible } from "./Approval.tsx";
 import { cn } from "./components/ui/controls.tsx";
 import { recordedTokenText } from "../../../packages/shared/src/usageDisplay.ts";
 import {
   providerEffortLabel,
   providerModelLabel,
 } from "../../../packages/shared/src/providerModelDisplay.ts";
-import type { CommanderEvent } from "../../../packages/contracts/src/commander.ts";
+import type {
+  CommanderApproval,
+  CommanderEvent,
+} from "../../../packages/contracts/src/commander.ts";
 
 function Message({
   role,
@@ -52,8 +56,38 @@ function Message({
     </article>
   );
 }
-const History = memo(function History({ current }: { current: Snapshot }) {
+const refusals = {
+  user: "You declined",
+  "read-only": "Declined because this task is read-only",
+  stop: "Declined by Stop",
+  commander: "Declined by Commander",
+};
+/** Actions that did not run, so a turn never hides a refusal behind its reply. */
+function Refused({ approvals }: { approvals: readonly CommanderApproval[] }) {
+  const refused = approvals.filter((a) => a.state === "declined" || a.state === "expired");
+  if (!refused.length) return null;
+  return (
+    <ul className="approval-refused grid gap-1 text-xs text-muted-foreground">
+      {refused.map((a) => (
+        <li key={a.id} className="[overflow-wrap:anywhere]">
+          {a.state === "expired"
+            ? "Expired without an answer"
+            : refusals[a.decidedBy as keyof typeof refusals]}{" "}
+          · <code className="whitespace-pre-wrap">{visible(a.target)}</code>
+        </li>
+      ))}
+    </ul>
+  );
+}
+const History = memo(function History({
+  current,
+  approvals,
+}: {
+  current: Snapshot;
+  approvals: readonly CommanderApproval[];
+}) {
   const turns = new Map(current.turns.map((t) => [t.id, t]));
+  const last = new Map(current.messages.map((m) => [m.turnId, m.id]));
   return current.messages.map((m) => {
     const turn = m.turnId ? turns.get(m.turnId) : null;
     const author =
@@ -67,7 +101,12 @@ const History = memo(function History({ current }: { current: Snapshot }) {
             .join(" · ")
         : "Agent";
     return (
-      <Message key={m.id} role={m.role} author={author} text={m.content} parts={m.contentParts} />
+      <Fragment key={m.id}>
+        <Message role={m.role} author={author} text={m.content} parts={m.contentParts} />
+        {m.turnId && last.get(m.turnId) === m.id && (
+          <Refused approvals={approvals.filter((a) => a.turnId === m.turnId)} />
+        )}
+      </Fragment>
     );
   });
 });
@@ -82,7 +121,11 @@ function status(event?: CommanderEvent) {
     case "turn.finished":
       return event.outcome + " · " + event.evidence;
     case "turn.approval":
-      return "Approval required";
+      return event.state === "required"
+        ? "Approval required"
+        : event.state === "denied"
+          ? "Action declined"
+          : "Working…";
     default:
       return "Working…";
   }
@@ -127,7 +170,7 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
       className="relative isolate min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
     >
       <div className="mx-auto flex min-h-full max-w-[820px] flex-col gap-5 px-7 py-7">
-        <History current={current} />
+        <History current={current} approvals={app.approvals} />
         {!current.messages.length && !stream && (
           <div className="my-auto text-center">
             <h2 className="text-xl font-semibold tracking-tight">{current.task.title}</h2>
@@ -162,6 +205,12 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
                 />
               );
             })}
+            <Refused
+              approvals={app.approvals.filter(
+                (a) =>
+                  a.taskId === current.task.id && !current.turns.some((t) => t.id === a.turnId),
+              )}
+            />
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <span role="status" className="flex items-center gap-2">
                 <ActivityMark />
