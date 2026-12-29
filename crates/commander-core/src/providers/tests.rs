@@ -725,3 +725,48 @@ fn quota_needs_machine_evidence_and_an_error() {
         assert_eq!((r.outcome, r.quota_exhausted), (Failed, quota));
     }
 }
+
+#[test]
+fn a_hidden_antigravity_turn_cut_off_by_a_refusal_fails_and_is_told_to_skip_the_shell() {
+    let dir = duplex(
+        r#"
+        const reply=(m,result)=>emit({jsonrpc:"2.0",id:m.id,result});
+        const say=text=>emit({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s1",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
+        let prompt;
+        function on(m){
+            if(m.method==="initialize")reply(m,{protocolVersion:1});
+            if(m.method==="session/new")reply(m,{sessionId:"s1"});
+            if(m.method==="session/set_mode")reply(m,{});
+            if(m.method==="session/prompt"){
+                prompt=m;
+                say("I'll inspect the repository.");
+                emit({jsonrpc:"2.0",id:"9",method:"session/request_permission",params:{sessionId:"s1",
+                    toolCall:{toolCallId:"t",kind:"execute",rawInput:{CommandLine:"dir"}},
+                    options:[{optionId:"b",kind:"allow_once"},{optionId:"c",kind:"reject_once"}]}});
+            }
+            if(m.id==="9"){
+                if(prompt.params.prompt[0].text.includes("carry on"))say("The plan.");
+                reply(prompt,{stopReason:"end_turn"});
+            }
+        }"#,
+    );
+    for (ask, expected) in [("plan", Failed), ("carry on", Completed)] {
+        let mut i = input(Antigravity, dir.path());
+        i.interactive = false;
+        i.prompt = ask.into();
+        let (r, _) = run(i, &mut Answers::default());
+        assert_eq!(r.outcome, expected, "{ask}: {r:?}");
+        let sent = saw(&dir);
+        let prompt = sent["saw"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["method"] == "session/prompt")
+            .unwrap()["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(prompt.starts_with(ask), "{prompt}");
+        assert!(prompt.contains("shell"), "{prompt}");
+    }
+}
