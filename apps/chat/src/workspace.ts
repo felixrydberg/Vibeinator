@@ -109,13 +109,14 @@ export function useWorkspace() {
   const [unreadTasks, setUnreadTasks] = useState<ReadonlyMap<string, CommanderTask>>(new Map());
   const [approvals, setApprovals] = useState<readonly CommanderApproval[]>([]);
   const approvalsVersion = useRef(0);
-  const taskId = selection.current?.task.id;
-  const loadApprovals = useCallback(async (taskId?: string) => {
+  // A workflow can run its turn in a planner's hidden task, so those are read too.
+  const openTasks = useRef<ReadonlySet<string>>(new Set());
+  const loadApprovals = useCallback(async () => {
     const ticket = ++approvalsVersion.current;
     try {
       const lists = await Promise.all([
         dispatch({ type: "approvals.list" }),
-        ...(taskId ? [dispatch({ type: "approvals.list", taskId })] : []),
+        ...[...openTasks.current].map((taskId) => dispatch({ type: "approvals.list", taskId })),
       ]);
       if (ticket !== approvalsVersion.current) return;
       const all = lists.flatMap((value) => ("approvals" in value ? value.approvals : []));
@@ -125,8 +126,13 @@ export function useWorkspace() {
     }
   }, []);
   useEffect(() => {
-    void loadApprovals(taskId);
-  }, [loadApprovals, taskId]);
+    const { task, workflow } = selection.current ?? {};
+    openTasks.current = new Set([
+      ...(task ? [task.id] : []),
+      ...(workflow?.plans.map((plan) => plan.taskId) ?? []),
+    ]);
+    void loadApprovals();
+  }, [loadApprovals, selection]);
   const setProvider = useCallback((id: CommanderProvider) => {
     choose(id);
     setModel("");
@@ -352,7 +358,7 @@ export function useWorkspace() {
       event.type === "turn.finished" ||
       event.type === "turn.recovered"
     )
-      void loadApprovals(taskId);
+      void loadApprovals();
     const request = pending.current.get(event.requestId);
     if (!request) return;
     if (event.type === "turn.text.delta" || event.type === "turn.text.part") {
@@ -573,8 +579,7 @@ export function useWorkspace() {
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error));
     }
-    // Another thread may have been opened since this render.
-    await loadApprovals(saved("taskId"));
+    await loadApprovals();
   }
   function stop() {
     const id = operation?.id;

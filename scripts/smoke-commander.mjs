@@ -282,6 +282,8 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
   } else {
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: resume && normalizedPrompt.includes("approved multiphase") ? "Fake Claude resumed " : "Fake Claude " } } });
     if (resume && normalizedPrompt.includes("approved multiphase")) {
+      emit({type:"control_request",request_id:"ask",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"npm publish"}}});
+      await next();
       while (!existsSync(new URL("./finish-plan", import.meta.url))) await delay(25);
     } else await delay(250);
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "response." } } });
@@ -896,6 +898,10 @@ try {
   assert.match(await page.locator("#workflow-reuse-note").textContent(), /reus|resum/i);
   await page.locator("#workflow-implement-button").click();
   await page.locator("#messages").getByText("Fake Claude resumed", { exact: true }).waitFor();
+  // Claude planned in its own hidden thread. Its refusal shows here while the turn still runs.
+  await page.locator("#approval-card").getByRole("button", { name: "Decline" }).click();
+  await page.locator(".approval-refused").getByText("npm publish").waitFor();
+  assert.ok(await page.locator("#stop-turn").isVisible());
   await other().click();
   await page.locator("#task-title").getByText("Other thread").waitFor();
   const implementation = page.locator("#tasks button").filter({ hasText: "Compare audit designs" });

@@ -159,7 +159,11 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
   const refused = (
     <Refused
       approvals={app.approvals.filter(
-        (a) => a.taskId === current.task.id && !current.turns.some((t) => t.id === a.turnId),
+        (a) =>
+          a.taskId === current.task.id &&
+          !current.turns.some((t) => t.id === a.turnId) &&
+          // Another planner's own refusals are not part of this conversation.
+          !current.workflow?.plans.some((plan) => plan.turnId === a.turnId),
       )}
     />
   );

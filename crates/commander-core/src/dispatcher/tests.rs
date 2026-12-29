@@ -108,7 +108,12 @@ impl ProviderApi for Fixture {
         };
         for ask in &self.asks {
             let (id, mut decision) = approvals.request(ask.clone())?;
+            let asked = Instant::now();
             while decision.is_none() {
+                assert!(
+                    asked.elapsed() < Duration::from_secs(20),
+                    "no answer to permission request {id}: {ask:?}"
+                );
                 if cancel.load(Ordering::Acquire) {
                     return Ok(until_cancelled(&call, cancel));
                 }
