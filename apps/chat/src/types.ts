@@ -1,4 +1,5 @@
 import type { createStream } from "./liveStream.ts";
+import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import type {
   CommanderResult,
   CommanderCommand,
@@ -43,8 +44,8 @@ export type Workspace = {
   refresh: () => Promise<void>;
   setupPstack: (projectId: string) => Promise<void>;
   startThread: (
-    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type" | "permissionProfile">,
-    route: CommanderRoute,
+    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type">,
+    route: CommanderRoute & { reasoningEffort?: ProviderReasoningEffort },
     prompt: string,
     worktree?: boolean,
   ) => Promise<void>;
