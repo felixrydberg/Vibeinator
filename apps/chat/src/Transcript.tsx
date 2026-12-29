@@ -1,4 +1,5 @@
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
+import { Markdown } from "./Markdown.tsx";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import type { StreamPart } from "./liveStream.ts";
 import type { Snapshot, Workspace } from "./types.ts";
@@ -16,13 +17,17 @@ function Message({
   author,
   text,
   parts,
+  streaming,
 }: {
   role: string;
   author: string;
   text: string;
   parts?: readonly StreamPart[];
+  streaming?: boolean;
 }) {
   const visibleParts = parts?.filter((part) => part.text.length > 0);
+  const body = (value: string) =>
+    role === "assistant" ? <Markdown text={value} streaming={streaming} /> : value;
   return (
     <article
       data-role={role}
@@ -42,11 +47,11 @@ function Message({
         {visibleParts?.length ? (
           <div className="space-y-2">
             {visibleParts.map((part) => (
-              <div key={part.id ?? "unsegmented"}>{part.text}</div>
+              <div key={part.id ?? "unsegmented"}>{body(part.text)}</div>
             ))}
           </div>
         ) : (
-          text
+          body(text)
         )}
       </div>
     </article>
@@ -147,6 +152,7 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
                 <Message
                   key={id}
                   role="assistant"
+                  streaming
                   text={parts.map((part) => part.text).join("")}
                   parts={parts}
                   author={

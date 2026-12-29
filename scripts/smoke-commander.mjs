@@ -37,6 +37,9 @@ const screens = [
   "pstack-setup-thread",
   "pstack-already-set-up",
   "clone-project",
+  "markdown",
+  "plan-cards",
+  "plan-reader-markdown",
 ];
 const { values } = parseArgs({
   options: {
@@ -174,6 +177,8 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
   const codex=provider==="codex";
   const plan=codex?[
     "Approach","Write the audit entry in the same transaction as the retry. Keep the existing request ID as the idempotency key.",
+    "","## Design","- reuse "+String.fromCharCode(96)+"requestId"+String.fromCharCode(96),"- [notes](https://example.com/notes)",
+    "","| Table | Write |","| --- | --- |","| audit | insert |","",String.fromCharCode(96).repeat(3),"insert "+"w".repeat(300),String.fromCharCode(96).repeat(3),
     "","Phases","1. Reproduce the dropped entry with a retry fixture.","2. Move the write inside the transaction.","3. Check rollback and replay behavior.",
     "","Files","src/retry.ts and src/audit.ts","","Risks","Longer transactions may delay concurrent writes.","","Verification","Replay a request twice and check that one entry survives.",
     "","Assumptions","The audit store shares the request database."
@@ -193,6 +198,20 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
     emit({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text}}});
     emit({type:"result",subtype:"success",usage:{input_tokens:60,output_tokens:112,total_tokens:172}});
   }
+}else if(normalizedPrompt.includes("markdown fixture")){
+ const tick=String.fromCharCode(96), fence=tick.repeat(3);
+ const text=["## Result","Line one","Line two with "+tick+"inline code"+tick+" and **bold**.","","- first","- second","  - [x] nested task","",
+   "| File | Change |","| --- | --- |","| a.ts | renamed |","",fence+"ts","const wide = '"+"w".repeat(300)+"';","  indented();",fence,"",
+   "[docs](https://example.com/docs), [local](src/app.ts) and ![pixel](https://example.com/pixel.png) <b>raw</b>"].join(String.fromCharCode(10));
+ if(provider==="codex"){
+  emit({type:"thread.started",thread_id:"smoke-markdown"});
+  emit({type:"item.updated",item:{type:"agent_message",id:"markdown",text}});
+  emit({type:"turn.completed",usage:{input_tokens:1,output_tokens:1,total_tokens:2}});
+ }else{
+  emit({type:"system",subtype:"init",session_id:"smoke-markdown"});
+  emit({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text}}});
+  emit({type:"result",subtype:"success",usage:{input_tokens:1,output_tokens:1,total_tokens:2}});
+ }
 }else if(provider==="agy"){
  emit({event:"init",conversation_id:"smoke-agy-session"});
  const plan=["Approach","Trace the missing audit record through the write path.","","Files","src/audit.ts and tests/audit.test.ts","","Risks","Retries could duplicate an entry.","","Verification","Replay the failing request and assert one entry.","","Assumptions","The store supports transactions.","",...Array.from({length:24},(_,i)=>"Phase "+(i+1)+": Reproduce the failure on fixture "+(i+1)+". Check the persisted audit trail before continuing.")].join(String.fromCharCode(10));
@@ -504,10 +523,10 @@ try {
   await page.locator("#send-turn").click();
   await page.waitForFunction(() =>
     Array.from(document.querySelectorAll(".message-content")).some(
-      (node) => node.textContent === "Fake Codex first ",
+      (node) => node.textContent === "Fake Codex first",
     ),
   );
-  assert.equal(await page.locator(".message-content").last().textContent(), "Fake Codex first ");
+  assert.equal(await page.locator(".message-content").last().textContent(), "Fake Codex first");
   await other().click();
   await page.locator("#task-title").getByText("Other thread").waitFor();
   await origin.locator(".activity-mark").waitFor();
@@ -928,6 +947,20 @@ try {
   await capture(page, "bug-setup");
   await page.locator("#new-chat-send").click();
   await page.locator(".workflow-plan-select").filter({ hasText: "Phase 24" }).waitFor();
+  const card = page.locator(".workflow-plan-select").filter({ hasText: "idempotency key" });
+  assert.equal(await card.locator("h2").textContent(), "Design");
+  assert.equal(await card.locator("li code").textContent(), "requestId");
+  assert.equal(await card.locator("table td").first().textContent(), "audit");
+  assert.ok(await card.locator("pre").evaluate((node) => node.scrollWidth > node.clientWidth));
+  assert.equal(await card.locator("a, input").count(), 0, "a button cannot contain controls");
+  assert.match(await card.innerText(), /notes \(https:\/\/example\.com\/notes\)/);
+  assert.ok(
+    await page.locator("#workflow-plans").evaluate((node) => node.scrollWidth <= node.clientWidth),
+    "a wide plan must not widen the cards",
+  );
+  await card.locator("li code").click();
+  assert.equal(await card.getAttribute("aria-pressed"), "true");
+  await capture(page, "plan-cards");
   await page.locator("#expand-plans").click();
   assert.equal(await page.locator("#plan-reader-content article").count(), 3);
   await page.locator(".comparison-topic select").selectOption("risks");
@@ -936,6 +969,10 @@ try {
   assert.doesNotMatch(await third.textContent(), /Phase 24/);
   await capture(page, "bug-plan-comparison");
   await page.locator(".comparison-topic select").selectOption("all");
+  const full = page.locator("#plan-reader-content article").first();
+  assert.equal(await full.locator("a").getAttribute("href"), "https://example.com/notes");
+  assert.equal(await full.locator("table td").first().textContent(), "audit");
+  await capture(page, "plan-reader-markdown");
   await third.getByRole("button", { name: "Use this plan" }).click();
   assert.equal(await page.locator("#workflow-implement-provider").inputValue(), "antigravity");
   assert.equal(
@@ -1099,6 +1136,51 @@ try {
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
   await page.locator("#projects button").filter({ hasText: "Cloned project" }).waitFor();
   assert.equal(await readFile(join(clonedRoot, "cloned.txt"), "utf8"), "cloned");
+  // Agent replies render as Markdown; only web links leave the app.
+  await electronApp.evaluate(({ shell }) => {
+    globalThis.smokeOpened = [];
+    shell.openExternal = async (url) => void globalThis.smokeOpened.push(url);
+  });
+  await page.locator("#new-task").click();
+  await page.locator("#task-title-input").fill("Markdown thread");
+  await page.locator("#task-submit").click();
+  await page.locator("#task-title").getByText("Markdown thread").waitFor();
+  await page.locator("#prompt").fill("Markdown fixture **as typed**");
+  await page.locator("#send-turn").click();
+  const reply = page.locator(".message[data-role='assistant'] .message-content").last();
+  await reply.locator("table td").filter({ hasText: "renamed" }).waitFor();
+  await page.locator("#chat-tokens").getByText("2 tok", { exact: true }).waitFor();
+  assert.equal(await reply.locator("h2").textContent(), "Result");
+  assert.equal(await reply.locator("ul ul li").textContent(), "☑ nested task");
+  assert.equal(await reply.locator("p code").textContent(), "inline code");
+  assert.match(await reply.locator("pre code").textContent(), /\n  indented\(\);/);
+  assert.equal(await reply.locator("img, b").count(), 0);
+  assert.match(await reply.innerText(), /Line one\nLine two/);
+  assert.match(await reply.innerText(), /<b>raw<\/b>/);
+  assert.equal(
+    await page.locator(".message[data-role='user'] .message-content").last().textContent(),
+    "Markdown fixture **as typed**",
+  );
+  assert.ok(await reply.locator("pre").evaluate((node) => node.scrollWidth > node.clientWidth));
+  assert.ok(
+    await page.locator("#messages").evaluate((node) => node.scrollWidth <= node.clientWidth),
+    "a wide code block must scroll inside itself",
+  );
+  assert.deepEqual(await reply.locator("a").allTextContents(), ["docs"]);
+  await capture(page, "markdown");
+  await reply.locator("a").first().click();
+  await page.evaluate(() => {
+    window.open("file:///C:/Windows/win.ini");
+    window.open("javascript:void 0");
+  });
+  await page.locator("#messages").waitFor();
+  assert.deepEqual(await electronApp.evaluate(() => globalThis.smokeOpened), [
+    "https://example.com/docs",
+  ]);
+  assert.equal(
+    await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length),
+    1,
+  );
   assert.deepEqual(pageErrors, [], "the renderer should not throw during startup or recovery");
   assert.deepEqual([...pendingScreens], [], "the smoke flow should capture every requested screen");
   console.log(

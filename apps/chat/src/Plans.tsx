@@ -3,6 +3,7 @@ import { IconCheck } from "@tabler/icons-react";
 import type { CommanderPlan } from "../../../packages/contracts/src/commander.ts";
 import { providerNames, type Workspace } from "./types.ts";
 import { topics } from "./topics.ts";
+import { Markdown } from "./Markdown.tsx";
 import { Button, Checkbox, Modal, Select, cn } from "./components/ui/controls.tsx";
 import { Quota } from "./Providers.tsx";
 export function usable(plan: CommanderPlan) {
@@ -41,24 +42,18 @@ function passages(text: string, topic: string) {
   );
 }
 function PlanText({ text, topic, full }: { text: string; topic: string; full: boolean }) {
-  const parts = passages(text, topic).split(
-    /^(#{0,5} *\*{0,2}(?:Approach|Architecture|Steps|Phases|Files|Risks|Testing|Verification|Assumptions)\*{0,2}:? *)$/gim,
+  // Planners often write bare section names, which Markdown would show as ordinary lines.
+  const source = passages(text, topic).replace(
+    /^\*{0,2}(Approach|Architecture|Steps|Phases|Files|Risks|Testing|Verification|Assumptions)\*{0,2}:? *\r?$/gim,
+    "**$1**",
   );
   return (
-    <span
+    <div
       tabIndex={full ? 0 : undefined}
-      className="block min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap pr-1 text-left leading-relaxed [overflow-wrap:anywhere]"
+      className="block min-h-0 flex-1 overflow-y-auto pr-1 text-left leading-relaxed [overflow-wrap:anywhere]"
     >
-      {parts.map((part, i) =>
-        i % 2 ? (
-          <strong key={i} className="font-semibold">
-            {part.replace(/^#+ *|\*\*/g, "")}
-          </strong>
-        ) : (
-          part
-        ),
-      )}
-    </span>
+      <Markdown text={source} links={full} />
+    </div>
   );
 }
 export function Plans({ app, selected, choose, reader, close }: Props) {
