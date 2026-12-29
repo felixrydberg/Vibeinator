@@ -21,6 +21,8 @@ pub(super) struct Stream {
     pub prompted: bool,
     /// The provider refused the session, model, or prompt before starting a turn.
     pub rejected: bool,
+    /// Commander declined a request and the provider has said nothing since.
+    pub declined: bool,
     turn: String,
     usage_base: Option<[u64; 4]>,
     usage: Option<ProviderUsageTotals>,
@@ -594,10 +596,15 @@ impl Stream {
                 ),
                 Some(3 | 4) => {
                     self.prompted = true;
+                    let mut prompt = input.prompt.clone();
+                    // A declined command ends Antigravity's turn, and nobody can allow one here.
+                    if !input.interactive {
+                        prompt.push_str("\n\nDo not run shell or terminal commands: they are declined and end your turn. Read, list and search files with your file tools.");
+                    }
                     (
                         5,
                         "session/prompt",
-                        json!({"sessionId":session,"prompt":[{"type":"text","text":input.prompt}]}),
+                        json!({"sessionId":session,"prompt":[{"type":"text","text":prompt}]}),
                     )
                 }
                 Some(5) => {
@@ -613,7 +620,9 @@ impl Stream {
                             "totalTokens": r["usage"]["totalTokens"],
                         })
                     });
-                    let status = if r["stopReason"] == "end_turn" {
+                    // A hidden turn that stops at a refusal has only announced what it would do.
+                    let cut_off = self.declined && !input.interactive;
+                    let status = if r["stopReason"] == "end_turn" && !cut_off {
                         Success
                     } else {
                         Error
@@ -636,6 +645,7 @@ impl Stream {
         match string(&update["sessionUpdate"]) {
             "agent_message_chunk" => {
                 if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
+                    self.declined = false;
                     events.extend([
                         running(),
                         ProviderEvent::TextDelta {

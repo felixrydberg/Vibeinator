@@ -611,7 +611,10 @@ async fn converse(
                 let mut open = vec![];
                 for (id, frame) in waiting {
                     match approvals.answer(&id).map_err(Failure::Approval)? {
-                        Some(allow) => stream.out.push(requests::reply(provider, &frame, allow)),
+                        Some(allow) => {
+                            stream.declined |= !allow;
+                            stream.out.push(requests::reply(provider, &frame, allow))
+                        }
                         None => open.push((id, frame)),
                     }
                 }
@@ -633,11 +636,15 @@ async fn converse(
                     Some(requests::Incoming::Ask(ask)) => {
                         let (id, decision) = approvals.request(ask).map_err(Failure::Approval)?;
                         match decision {
-                            Some(allow) => stream.out.push(requests::reply(provider, &v, allow)),
+                            Some(allow) => {
+                                stream.declined |= !allow;
+                                stream.out.push(requests::reply(provider, &v, allow))
+                            }
                             None => waiting.push((id, v)),
                         }
                     }
                     Some(requests::Incoming::Refuse) => {
+                        stream.declined = true;
                         stream.out.push(requests::reply(provider, &v, false))
                     }
                     None => stream.out.push(requests::unsupported(provider, &v)),

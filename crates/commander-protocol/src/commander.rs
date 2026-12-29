@@ -247,6 +247,8 @@ pub struct CommanderPlan {
     pub turn_id: Option<String>,
     pub text: String,
     pub outcome: String,
+    /// Why a plan failed.
+    pub reason: Option<String>,
     pub can_resume: bool,
     pub total_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,

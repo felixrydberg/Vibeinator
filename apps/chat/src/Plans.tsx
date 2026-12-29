@@ -86,6 +86,11 @@ export function Plans({ app, selected, choose, reader, close }: Props) {
             <span className="block truncate text-left text-xs text-muted-foreground">
               {p.model || "Default model"}
             </span>
+            {p.reason && (
+              <span className="line-clamp-3 text-left text-xs text-destructive [overflow-wrap:anywhere]">
+                {p.reason}
+              </span>
+            )}
             <PlanText
               key={full ? topic : "all"}
               text={p.text || "No proposal returned."}

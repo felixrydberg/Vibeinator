@@ -31,6 +31,7 @@ fn lookup(db: &Connection, t: &str) -> Result<Option<Entry>> {
     ) AS resumable,
     t.id=(SELECT id FROM turns WHERE task_id=p.task_id ORDER BY ordinal DESC LIMIT 1) AS latest,
     COALESCE(a.worktree_path,j.root_path) AS root, m.content,
+    (SELECT target FROM approvals WHERE turn_id=t.id AND state='declined' ORDER BY rowid DESC LIMIT 1) AS declined,
     MAX(u.value) FILTER(WHERE u.metric='cachedInputTokens') AS cached,
     COALESCE(MAX(u.value) FILTER(WHERE u.metric='totalTokens'),
       MAX(u.value) FILTER(WHERE u.metric='inputTokens')+MAX(u.value) FILTER(WHERE u.metric='outputTokens')) AS total
@@ -38,9 +39,17 @@ fn lookup(db: &Connection, t: &str) -> Result<Option<Entry>> {
     LEFT JOIN turns t ON t.id=p.turn_id LEFT JOIN reconciliation r ON r.turn_id=t.id LEFT JOIN messages m ON m.turn_id=t.id AND m.role='assistant'
     LEFT JOIN usage u ON u.turn_id=t.id AND u.task_id=p.task_id AND u.unit='tokens'
     WHERE p.workflow_id=? GROUP BY p.task_id ORDER BY p.ordinal",[&id],|row|{
- let outcome=row.get::<_,Option<String>>("error")?.or(row.get("outcome")?).unwrap_or_else(||"pending".into());
+ let mut outcome=row.get::<_,Option<String>>("error")?.or(row.get("outcome")?).unwrap_or_else(||"pending".into());
+ let text=redact(&row.get::<_,Option<String>>("content")?.unwrap_or_default());
+ // A turn that ends normally with nothing said is not a plan.
+ let empty=outcome=="completed"&&text.trim().is_empty();
+ if empty{outcome="failed".into()}
+ let reason=match row.get::<_,Option<String>>("declined")?{
+  Some(target) if outcome=="failed"=>Some(format!("Declined: {}",trim_limit(&target,300))),
+  _=>empty.then(||"The provider returned no reply.".into()),
+ };
  let can_resume=outcome=="completed"&&row.get::<_,Option<bool>>("resumable")?==Some(true)&&row.get::<_,bool>("latest")?&&row.get::<_,String>("delivery_state")?=="delivered"&&row.get::<_,String>("root")?==row.get::<_,Option<String>>("execution_root")?.unwrap_or_default();
- Ok(CommanderPlan{task_id:row.get("task_id")?,turn_id:row.get("turn_id")?,provider:enum_col(row,"provider")?,model:row.get("model")?,text:redact(&row.get::<_,Option<String>>("content")?.unwrap_or_default()),outcome,can_resume,total_tokens:tokens(row.get("total")?),cached_input_tokens:tokens(row.get("cached")?)})
+ Ok(CommanderPlan{task_id:row.get("task_id")?,turn_id:row.get("turn_id")?,provider:enum_col(row,"provider")?,model:row.get("model")?,text,outcome,reason,can_resume,total_tokens:tokens(row.get("total")?),cached_input_tokens:tokens(row.get("cached")?)})
  })?;
  let stored_phase=enum_col(r,"phase")?;
  let mut phase=stored_phase;

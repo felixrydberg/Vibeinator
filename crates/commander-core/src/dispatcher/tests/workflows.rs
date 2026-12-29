@@ -519,7 +519,7 @@ fn a_planner_that_returns_nothing_is_failed_with_the_reason() {
         let plan = ok(send(
             &c,
             json!({"type":"workflows.plan","projectId":project,"title":"Fix","kind":"bug","tier":1,
-                "planners":[{"provider":"antigravity"}]}),
+                "objective":"Fix","pstack":false,"useWorktrees":false,"planners":[{"provider":"antigravity"}]}),
         ))["workflow"]["plans"][0]
             .clone();
         assert_eq!(plan["outcome"], "failed", "{plan}");

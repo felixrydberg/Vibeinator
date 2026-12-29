@@ -412,6 +412,26 @@ fn a_refused_turn_completes_only_when_it_replied_or_changed_something() {
 }
 
 #[test]
+fn outside_the_project_hidden_turns_may_read_only_the_pstack_settings() {
+    let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
+    std::fs::create_dir(home.path().join(".agents")).unwrap();
+    for file in ["pstack-models.md", "other.md"] {
+        std::fs::write(home.path().join(".agents").join(file), "").unwrap();
+    }
+    let may = |file: &str| {
+        let target = home.path().join(".agents").join(file);
+        crate::dispatcher::approvals::hidden_may_read(
+            home.path(),
+            &root.path().to_string_lossy(),
+            &target.to_string_lossy(),
+        )
+    };
+    assert!(may("pstack-models.md"));
+    assert!(!may("other.md"));
+    assert!(!may("pstack-models.md/../other.md"));
+}
+
+#[test]
 fn hidden_turns_read_the_project_without_asking_and_nothing_outside_it() {
     let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
     let outside = tempdir().unwrap();

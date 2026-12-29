@@ -86,15 +86,22 @@ pub(super) fn outcome(db: &Connection, turn: &str) -> Result<(bool, bool)> {
     ))
 }
 
-pub(super) fn in_skill_folder(home: &Path, cwd: &str, target: &str) -> bool {
+fn inside(folder: &Path, cwd: &str, target: &str) -> bool {
     // Resolving links and `..` first keeps the read inside the folder it names.
-    let Ok(path) = Path::new(cwd).join(target).canonicalize() else {
-        return false;
-    };
+    matches!(
+        (Path::new(cwd).join(target).canonicalize(), folder.canonicalize()),
+        (Ok(path), Ok(ref folder)) if path.starts_with(folder)
+    )
+}
+
+pub(super) fn hidden_may_read(home: &Path, cwd: &str, target: &str) -> bool {
+    inside(Path::new(cwd), cwd, target) || inside(&home.join(PSTACK_SETTINGS), cwd, target)
+}
+
+pub(super) fn in_skill_folder(home: &Path, cwd: &str, target: &str) -> bool {
     SKILL_FOLDERS
         .iter()
-        .filter_map(|f| home.join(f).canonicalize().ok())
-        .any(|f| path.starts_with(f))
+        .any(|f| inside(&home.join(f), cwd, target))
 }
 
 /// What to tell the provider. After Stop it hears nothing: a decline would let it carry on
@@ -151,6 +158,14 @@ impl Broker<'_> {
         let target = redact(&ask.target);
         // A rule must match exactly, so text with a removed credential cannot carry one.
         let rule = ask.kind != Kind::Other && target == ask.target;
+        // A hidden turn may read its own project, as providers mostly do without asking,
+        // and the settings file pstack tells them to read. Neither is a permission request.
+        if !self.interactive
+            && ask.kind == Kind::FileRead
+            && hidden_may_read(&resolve_user_home(None), self.cwd, &ask.target)
+        {
+            return Ok((String::new(), Some(true)));
+        }
         self.commander.write(|db, events| {
             let (state, by) = self.decide(db, ask, rule)?;
             let id = id();
