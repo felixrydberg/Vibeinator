@@ -15,6 +15,7 @@ import type {
 } from "../../../packages/contracts/src/commander.ts";
 import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import { chatTokenSummary } from "../../../packages/shared/src/usageDisplay.ts";
+import { providerChoice, threadRoute, type ModelChoice, type TurnRoute } from "./route.ts";
 import { dispatch, providerIds, type Snapshot, type Workspace } from "./types.ts";
 
 function saved(key: string) {
@@ -60,6 +61,7 @@ type Operation = {
   command: CommanderCommand;
   origin: Snapshot | null;
   stream: ReturnType<typeof createStream> | null;
+  turns: ReadonlyMap<string, TurnRoute>;
 };
 function canRunTogether(active: Operation[], task: CommanderTask) {
   return active.every(({ origin, command }) => {
@@ -96,10 +98,20 @@ export function useWorkspace() {
   const version = useRef(0);
   const unreadLoaded = useRef(false);
   const openingTaskId = useRef<string | null>(null);
-  const [provider, choose] = useState<CommanderProvider>(
+  const [savedProvider] = useState<CommanderProvider>(
     () => providerIds.find((id) => id === saved("provider")) ?? "codex",
   );
-  const [model, setModel] = useState("");
+  // Picked and not yet sent, by thread. "" holds the choice for new threads.
+  const [picks, setPicks] = useState<ReadonlyMap<string, ModelChoice>>(new Map());
+  const pick = useCallback((id: string, route: ModelChoice | null) => {
+    setPicks((old) => {
+      if (!route && !old.has(id)) return old;
+      const next = new Map(old);
+      if (route) next.set(id, route);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const [providers, setProviders] = useState(new Map<CommanderProvider, CommanderProviderStatus>());
   const [usage, setUsage] = useState(new Map<CommanderProvider, CommanderProviderUsage>());
   const requests = useRef(new Map<CommanderProvider, Promise<CommanderProviderUsage>>());
@@ -133,11 +145,6 @@ export function useWorkspace() {
     ]);
     void loadApprovals();
   }, [loadApprovals, selection]);
-  const setProvider = useCallback((id: CommanderProvider) => {
-    choose(id);
-    setModel("");
-    localStorage.setItem("commander.provider", id);
-  }, []);
   const refreshProviders = useCallback(async () => {
     const value = await dispatch({ type: "providers.list" });
     if ("providers" in value) setProviders(new Map(value.providers.map((p) => [p.provider, p])));
@@ -393,8 +400,30 @@ export function useWorkspace() {
           .catch((error) => notify(String(error)));
       }
     }
+    let turns = request.turns;
+    if (event.type === "turn.prepared") {
+      const { command } = request;
+      turns = new Map(turns).set(event.turnId, {
+        provider: event.provider,
+        model: event.model,
+        reasoningEffort: "reasoningEffort" in command ? command.reasoningEffort : undefined,
+      });
+      // The turn is recorded, so the thread's latest turn now holds what was picked.
+      pick(event.taskId, null);
+    } else if (event.type === "turn.route") {
+      const turn = turns.get(event.turnId);
+      if (turn)
+        turns = new Map(turns).set(event.turnId, {
+          ...turn,
+          used: {
+            model: event.model ?? null,
+            reasoningEffort: event.reasoningEffort ?? null,
+          },
+        });
+    }
     pending.current.set(request.id, {
       ...request,
+      turns,
       events: [...request.events.slice(-99), event],
     });
     setOperations([...pending.current.values()]);
@@ -438,7 +467,7 @@ export function useWorkspace() {
     const stream = streamsResponse(command) ? createStream() : null;
     const origin =
       from ?? (stream || command.type === "workflows.synthesize" ? selection.current : null);
-    pending.current.set(id, { id, command, origin, stream, events: [] });
+    pending.current.set(id, { id, command, origin, stream, events: [], turns: new Map() });
     setOperations([...pending.current.values()]);
     notify("");
     try {
@@ -507,16 +536,6 @@ export function useWorkspace() {
             tasks: selected.tasks.map((task) => (task.id === originId ? thread.task : task)),
             current: selected.current?.task.id === originId ? thread : selected.current,
           }));
-          if (
-            (command.type === "workflows.implement" || command.type === "workflows.verify") &&
-            saved("taskId") === thread.task.id
-          ) {
-            const last = thread.turns.at(-1);
-            if (last && last.provider !== "unknown") {
-              setProvider(last.provider);
-              setModel(last.model ?? "");
-            }
-          }
         } catch (error) {
           notify(String(error));
         }
@@ -544,8 +563,12 @@ export function useWorkspace() {
         const isolated = await run({ type: "tasks.worktree.create", taskId });
         if ("task" in isolated) taskId = isolated.task.id;
       }
-      setProvider(route.provider);
-      setModel(route.model ?? "");
+      // Kept if the turn is never recorded, so the thread still shows what was chosen.
+      pick(taskId, {
+        provider: route.provider,
+        model: route.model ?? "",
+        reasoningEffort: route.reasoningEffort ?? "",
+      });
       await run({ type: "turns.start", taskId, ...route, prompt }, await snapshot(taskId));
     } catch (error) {
       // Keep the text only when no turn was recorded, so nothing is offered for resending.
@@ -567,7 +590,8 @@ export function useWorkspace() {
     if (!("providers" in list)) return;
     const installed = (id: CommanderProvider) =>
       list.providers.some((p) => p.provider === id && p.installed && p.pstack?.installed);
-    const route = installed(provider) ? provider : providerIds.find(installed);
+    const chosen = picks.get("")?.provider ?? savedProvider;
+    const route = installed(chosen) ? chosen : providerIds.find(installed);
     if (!route)
       throw Error("Install pstack for a provider, then turn Set up pstack off and on again.");
     await startThread({ projectId, title: "Set up pstack" }, { provider: route }, setupPrompt);
@@ -603,6 +627,32 @@ export function useWorkspace() {
   const threadOf = (id: string) =>
     threads.find((thread) => thread?.workflow?.plans.some((plan) => plan.taskId === id))?.task.id ??
     id;
+  const liveTurns = operation?.turns ?? new Map<string, TurnRoute>();
+  // While a turn is sent, the thread shows that turn. Until it is prepared, the command says it.
+  const command = operation && streamsResponse(operation.command) ? operation.command : null;
+  const running =
+    [...liveTurns.values()].at(-1) ??
+    (command && "provider" in command && command.provider
+      ? {
+          provider: command.provider,
+          model: ("model" in command && command.model) || null,
+          reasoningEffort: "reasoningEffort" in command ? command.reasoningEffort : undefined,
+        }
+      : undefined);
+  const openId = selection.current?.task.id ?? "";
+  const newChoice = picks.get("") ?? providerChoice(savedProvider, providers.get(savedProvider));
+  const route = threadRoute(
+    openId ? running : undefined,
+    picks.get(openId),
+    selection.current?.turns.at(-1),
+    newChoice,
+  );
+  // A pick belongs to the open thread and starts new ones. Other threads keep their own.
+  const setRoute = (next: ModelChoice) => {
+    pick(openId, next);
+    pick("", next);
+    localStorage.setItem("commander.provider", next.provider);
+  };
   const app: Workspace = {
     ...selection,
     archivedOnly,
@@ -617,10 +667,15 @@ export function useWorkspace() {
     events: operation?.events ?? [],
     error,
     notify,
-    provider,
-    setProvider,
-    model,
-    setModel,
+    route,
+    setRoute,
+    setProvider: (id) =>
+      setRoute(
+        selection.current?.turns.length
+          ? { provider: id, model: "", reasoningEffort: "" }
+          : providerChoice(id, providers.get(id)),
+      ),
+    liveTurns,
     providers,
     refreshProviders,
     usage,

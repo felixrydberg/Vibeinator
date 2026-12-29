@@ -229,8 +229,8 @@ export function Workflow({
   const selected =
     workflow.plans.find((p) => p.turnId === id && usable(p)) ?? workflow.plans.find(usable);
   const [reader, setReader] = useState(false);
-  const [judge, setJudge] = useState<CommanderRoute>({ provider: app.provider });
-  const [verifier, setVerifier] = useState<CommanderRoute>({ provider: app.provider });
+  const [judge, setJudge] = useState<CommanderRoute>({ provider: app.route.provider });
+  const [verifier, setVerifier] = useState<CommanderRoute>({ provider: app.route.provider });
   const [manual, setManual] = useState(false);
   const latest = current.turns.at(-1);
   const running = app.events.filter((e) => e.type === "turn.prepared");

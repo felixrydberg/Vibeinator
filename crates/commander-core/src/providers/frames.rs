@@ -21,6 +21,8 @@ pub(super) struct Stream {
     pub prompted: bool,
     /// The provider refused the session, model, or prompt before starting a turn.
     pub rejected: bool,
+    /// The last model and effort the provider reported for this turn.
+    route: (Option<String>, Option<ProviderReasoningEffort>),
     turn: String,
     usage_base: Option<[u64; 4]>,
     usage: Option<ProviderUsageTotals>,
@@ -120,9 +122,51 @@ fn codex_usage(v: &Value) -> [u64; 4] {
     ]
     .map(|k| v[k].as_u64().unwrap_or(0))
 }
+/// A provider may report an effort Commander has no name for. It is then left unsaid.
+fn reported_effort(v: &Value) -> Option<ProviderReasoningEffort> {
+    v.as_str()?.parse().ok()
+}
+
+/// The current value of one Antigravity session option.
+fn option<'a>(update: &'a Value, id: &str) -> &'a Value {
+    array(&update["configOptions"])
+        .iter()
+        .find(|o| o["id"] == id)
+        .map_or(&Value::Null, |o| &o["currentValue"])
+}
+
 impl Stream {
+    /// Reports the route when the provider says it changed. Unsaid parts keep their last value.
+    fn using(
+        &mut self,
+        model: &Value,
+        effort: Option<ProviderReasoningEffort>,
+        events: &mut Vec<ProviderEvent>,
+    ) {
+        let model = model
+            .as_str()
+            .filter(|m| is_provider_model_id(m) && redact(m) == *m)
+            .map(str::to_owned)
+            .or_else(|| self.route.0.clone());
+        let route = (model, effort.or(self.route.1));
+        if route != self.route {
+            self.route = route;
+            events.push(ProviderEvent::Route {
+                model: self.route.0.clone(),
+                reasoning_effort: self.route.1,
+            })
+        }
+    }
+
     /// Queues the first lines a provider needs.
     pub fn open(&mut self, input: &RunProviderInput) {
+        // Answered before the turn runs. A CLI that does not know it replies with an error.
+        if input.provider == Claude {
+            self.out.push(
+                json!({"type":"control_request","request_id":"commander-settings",
+                "request":{"subtype":"get_settings"}}),
+            );
+        }
         self.out.push(match input.provider {
             Claude => {
                 self.prompted = true;
@@ -323,6 +367,11 @@ impl Stream {
                     ])
                 }
                 Some(2) => {
+                    let r = &v["result"];
+                    let effort = input
+                        .reasoning_effort
+                        .or_else(|| reported_effort(&r["reasoningEffort"]));
+                    self.using(&r["model"], effort, events);
                     let mut params = json!({"threadId":self.session,"input":[{"type":"text","text":input.prompt}]});
                     if let Some(effort) = input.reasoning_effort {
                         params["effort"] = json!(effort)
@@ -360,6 +409,15 @@ impl Stream {
             return None;
         }
         match method {
+            "model/rerouted" => self.using(&p["toModel"], None, events),
+            "thread/settings/updated" => {
+                let settings = &p["threadSettings"];
+                self.using(
+                    &settings["model"],
+                    reported_effort(&settings["effort"]),
+                    events,
+                )
+            }
             "turn/started" => {
                 self.turn = string(&p["turn"]["id"]).into();
                 events.push(running())
@@ -455,6 +513,14 @@ impl Stream {
         }
         let kind = string(&v["type"]);
         match kind {
+            "control_response" if v["response"]["request_id"] == "commander-settings" => {
+                let applied = &v["response"]["response"]["applied"];
+                self.using(
+                    &applied["model"],
+                    reported_effort(&applied["effort"]),
+                    events,
+                )
+            }
             "control_cancel_request" => self.withdrawn.push(requests::key(Claude, v)),
             "stream_event" => {
                 let e = &v["event"];
@@ -506,6 +572,7 @@ impl Stream {
                 }
             }
             "assistant" => {
+                self.using(&v["message"]["model"], None, events);
                 let id = match string(&v["message"]["id"]) {
                     "" => &self.active,
                     s => s,
@@ -560,6 +627,18 @@ impl Stream {
                 } else {
                     self.reject()
                 };
+            }
+            if step == Some(2) {
+                let r = &v["result"];
+                let model = match &input.model {
+                    Some(asked) => json!(asked),
+                    None => r["models"]["currentModelId"].clone(),
+                };
+                // The effort is usually part of the model's name.
+                let effort = model.as_str().and_then(|m| effort_model(m).1).or_else(|| {
+                    reported_effort(option(r, "thought_level")).filter(|_| input.model.is_none())
+                });
+                self.using(&model, effort, events);
             }
             let session = &self.session;
             let (id, method, params) = match step {
@@ -634,6 +713,11 @@ impl Stream {
             return None;
         }
         match string(&update["sessionUpdate"]) {
+            "config_option_update" => self.using(
+                option(update, "model"),
+                reported_effort(option(update, "thought_level")),
+                events,
+            ),
             "agent_message_chunk" => {
                 if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
                     events.extend([

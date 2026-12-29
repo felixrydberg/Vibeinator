@@ -39,6 +39,7 @@ const screens = [
   "clone-project",
   "approval-request",
   "approval-declined",
+  "thread-route",
 ];
 const { values } = parseArgs({
   options: {
@@ -109,6 +110,8 @@ const provider = process.argv[2];
 const args = process.argv.slice(3);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const emit = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+const flag = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : null;
+const sent = (model, effort) => appendFileSync(new URL("./sent.jsonl",import.meta.url), JSON.stringify({provider,model,effort})+"\n");
 
 if (provider === "gh") {
   if (args.slice(0,3).join(" ") === "repo clone github.com/example/cloned") {
@@ -130,8 +133,12 @@ if (provider === "claude" && args[0] === "auth" && args[1] === "status") {
   process.exit(0);
 }
 if (provider === "agy" && args[0] === "login" && args[1] === "--status") process.exit(0);
+if (provider === "codex" && args[0] === "debug") {
+  process.stdout.write('{"models":[{"slug":"gpt-6-smoke","visibility":"list"}]}\n');
+  process.exit(0);
+}
 if (provider === "agy" && args[0] === "models") {
-  process.stdout.write("smoke-model\n");
+  process.stdout.write("smoke-model-low\nsmoke-model-high\n");
   process.exit(0);
 }
 if (provider === "agy" && args[0] === "usage" && args[1] === "--json") {
@@ -161,9 +168,18 @@ let promptId;
 let threadId;
 let resume = args.includes("--resume");
 if (provider === "claude") {
-  const content = (await next()).message.content;
+  let message = await next();
+  while (message.type !== "user") {
+    const model = flag("--model");
+    emit({type:"control_response",response:{subtype:"success",request_id:message.request_id,
+      response:{applied:{model:model ? "claude-"+model+"-5-5" : "claude-opus-5-5",effort:flag("--effort") ?? "medium"}}}});
+    message = await next();
+  }
+  const content = message.message.content;
   prompt = typeof content === "string" ? content : content.map((part) => part.text).join("");
+  sent(flag("--model"), flag("--effort"));
 }
+let requestedModel = null;
 while (prompt === undefined) {
   const {id,method,params} = await next();
   const reply = (result) => emit({jsonrpc:"2.0",id,result});
@@ -171,14 +187,20 @@ while (prompt === undefined) {
   else if (method === "thread/start" || method === "thread/resume") {
     resume = method === "thread/resume";
     threadId = params.threadId ?? "smoke-codex-" + process.pid;
-    reply({thread:{id:threadId}});
+    requestedModel = params.model ?? null;
+    reply({thread:{id:threadId},model:params.model ?? "gpt-6-smoke",reasoningEffort:"medium"});
   } else if (method === "turn/start") {
     prompt = params.input[0].text;
+    sent(requestedModel, params.effort ?? null);
     reply({turn:{id:"turn"}});
   } else if (method === "session/prompt") {
     prompt = params.prompt.map((part) => part.text).join("");
     promptId = id;
-  } else if (id !== undefined) reply({protocolVersion:1,sessionId:"smoke-agy-session"});
+    sent(requestedModel, null);
+  } else if (method === "session/set_model") {
+    requestedModel = params.modelId;
+    reply({});
+  } else if (id !== undefined) reply({protocolVersion:1,sessionId:"smoke-agy-session",models:{currentModelId:"smoke-model-high"}});
 }
 const item = (value) => emit({method:"item/completed",params:{threadId,turnId:"turn",item:value}});
 const say = (delta) => emit({method:"item/agentMessage/delta",params:{threadId,turnId:"turn",itemId:"message",delta}});
@@ -245,12 +267,13 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
     if (normalizedPrompt.includes("first codex turn")) {
       while (!existsSync(new URL("./finish-first", import.meta.url))) await delay(25);
     } else await delay(600);
+    while (existsSync(new URL("./hold-turn", import.meta.url))) await delay(25);
     say("response.");
     await delay(100);
     finish(3,5);
   }
 } else if (provider === "claude") {
-  emit({ type: "system", subtype: "init", session_id: "smoke-claude-session" });
+  emit({ type: "system", subtype: "init", session_id: flag("--resume") ?? "smoke-claude-" + process.pid });
   if (normalizedPrompt.includes("hand off to claude") && !resume) {
     const id = "toolu_review";
     emit({type:"assistant",message:{id:"delegate",content:[{type:"tool_use",id,name:"Agent",input:{subagent_type:"Reviewer"}}]}});
@@ -908,6 +931,12 @@ try {
   await implementation.locator(".activity-mark").waitFor();
   await implementation.click();
   await page.locator("#stop-turn").waitFor();
+  // While a turn runs, the composer shows that turn.
+  const runningAs = async (name) => {
+    await page.locator(`#prompt[placeholder="Message ${name}…"]`).waitFor();
+    assert.ok((await page.locator("#model-menu-trigger").textContent()).startsWith(name));
+  };
+  await runningAs("Claude");
   await writeFile(join(fakeBin, "finish-plan"), "");
   await page.locator("#workflow-phase").getByText("implemented", { exact: true }).waitFor();
   if ((await page.locator("#workflow-toggle").getAttribute("aria-expanded")) === "false")
@@ -919,7 +948,10 @@ try {
     .waitFor({ state: "attached" });
   assert.equal(await page.locator("#chat-tokens").textContent(), "28 tok");
   await page.locator("#workflow-verify-provider").selectOption("codex");
+  await writeFile(join(fakeBin, "hold-turn"), "");
   await page.locator("#workflow-verify-button").click();
+  await runningAs("Codex");
+  await rm(join(fakeBin, "hold-turn"));
   await page.locator("#chat-tokens").getByText("36 tok", { exact: true }).waitFor();
   await gracefulQuit();
   await launch();
@@ -981,19 +1013,25 @@ try {
   await page.locator("#usage-overview button").filter({ hasText: "Antigravity" }).click();
   await page.locator("#usage-result").getByText("88% left").waitFor();
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "codex");
+  // Verifying with Codex did not change what new threads start with.
+  assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "claude");
   await page.locator("#workflow-implement-provider").selectOption("claude");
   await page.locator("#workflow-implement-model").fill("quota-fixture");
   await page.locator("#workflow-fallbacks summary").click();
   await page.getByRole("checkbox", { name: "Allow fallback to Codex", exact: true }).check();
   await page.getByRole("checkbox", { name: "Allow workspace writes", exact: true }).check();
+  await writeFile(join(fakeBin, "hold-turn"), "");
   await page.locator("#workflow-implement-button").click();
+  await runningAs("Codex");
+  await rm(join(fakeBin, "hold-turn"));
   await page.locator("#workflow-phase").getByText("implemented", { exact: true }).waitFor();
   const checkpoint = await page.locator("#workflow-checkpoint").textContent();
   assert.match(checkpoint, /claude · quota exhausted/);
   assert.match(checkpoint, /traced retry/);
   assert.match(checkpoint, /codex · completed/);
-  assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "codex");
+  // Neither does a fallback to Codex. The next fixture needs Codex, so pick it.
+  assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "claude");
+  await configureProvider(page, "codex", wrapperPaths.codex);
   await page.keyboard.press("Control+n");
   await newChat().fill("Uncertain delivery fixture");
   await newChat().press("Enter");
@@ -1186,6 +1224,178 @@ try {
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
   await page.locator("#projects button").filter({ hasText: "Cloned project" }).waitFor();
   assert.equal(await readFile(join(clonedRoot, "cloned.txt"), "utf8"), "cloned");
+  // Every thread keeps its own provider, model and effort, and says what "Auto" turned into.
+  const routeRoot = join(tempRoot, "route-project");
+  await mkdir(routeRoot);
+  await configureProvider(page, "claude", wrapperPaths.claude);
+  await page.locator("#new-project").click();
+  await page.locator("#project-name-input").fill("Route project");
+  await page.locator("#project-root-input").fill(routeRoot);
+  await page.locator("#project-form button[type=submit]").click();
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  const trigger = () => page.locator("#model-menu-trigger");
+  const shows = async (expected) => {
+    const read = async () =>
+      (await trigger().textContent())
+        .replace(/\s+/g, " ")
+        .replace(/ ?· ?/g, " · ")
+        .trim();
+    for (let tries = 0; tries < 50 && (await read()) !== expected; tries += 1)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(await read(), expected);
+  };
+  const choose = async (name) => {
+    await trigger().click();
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+    await page.getByRole("menu").waitFor({ state: "hidden" });
+  };
+  const idle = () =>
+    page.waitForFunction(() => document.querySelector("#send-turn")?.disabled === false);
+  const lastReply = () => page.locator('.message[data-role="assistant"]').last();
+  const lastSent = async () =>
+    JSON.parse((await readFile(join(fakeBin, "sent.jsonl"), "utf8")).trim().split("\n").at(-1));
+  const threadRow = (title) => page.locator("#tasks button").filter({ hasText: title });
+  const open = async (title) => {
+    await threadRow(title).click();
+    await page.locator("#task-title").getByText(title).waitFor();
+  };
+  const startChat = async (title, model, effort) => {
+    await page.locator("#new-task").click();
+    if (model) await choose(model);
+    if (effort) await choose(effort);
+    await newChat().fill(title);
+    await newChat().press("Enter");
+    await page.locator("#task-title").getByText(title).waitFor();
+    await lastReply().waitFor();
+    await idle();
+  };
+  await startChat("Claude Opus thread", "Opus", "High");
+  await startChat("Claude Sonnet thread", "Sonnet", "Low");
+  await configureProvider(page, "antigravity", wrapperPaths.agy);
+  await startChat("Antigravity explicit thread", "Smoke Model", "Low");
+  await configureProvider(page, "codex", wrapperPaths.codex);
+  await startChat("Codex explicit thread", "GPT-6 Smoke", "High");
+  await startChat("Codex thread");
+  // Row 1: the last selected provider does not follow you into another thread.
+  await open("Claude Opus thread");
+  await shows("Claude · Opus · High");
+  // Row 2: the same after a restart.
+  await gracefulQuit();
+  await launch();
+  page = await electronApp.firstWindow();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await open("Claude Opus thread");
+  await shows("Claude · Opus · High");
+  // Row 3: and that is what is sent, with no handoff question.
+  await page.locator("#prompt").fill("Again with Opus");
+  await page.locator("#send-turn").click();
+  await page.locator('.message[data-role="user"]').filter({ hasText: "Again with Opus" }).waitFor();
+  await idle();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  assert.deepEqual(await lastSent(), { provider: "claude", model: "opus", effort: "high" });
+  for (const [title, chip, asked] of [
+    [
+      "Codex explicit thread",
+      "Codex · GPT-6 Smoke · High",
+      { provider: "codex", model: "gpt-6-smoke", effort: "high" },
+    ],
+    [
+      "Antigravity explicit thread",
+      "Antigravity · Smoke Model · Low",
+      { provider: "agy", model: "smoke-model-low", effort: null },
+    ],
+  ]) {
+    await open(title);
+    await shows(chip);
+    await page.locator("#prompt").fill("Again");
+    await page.locator("#send-turn").click();
+    await page.locator('.message[data-role="user"]').filter({ hasText: "Again" }).waitFor();
+    await idle();
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    assert.deepEqual(await lastSent(), asked);
+    await shows(chip);
+  }
+  // Row 4.
+  await open("Claude Sonnet thread");
+  await shows("Claude · Sonnet · Low");
+  // Row 5: an unsent pick stays with its thread.
+  await open("Claude Sonnet thread");
+  await choose("Opus");
+  await shows("Claude · Opus · Low");
+  await open("Claude Opus thread");
+  await shows("Claude · Opus · High");
+  await open("Claude Sonnet thread");
+  await shows("Claude · Opus · Low");
+  // An Auto turn says what was used, and the next one is still sent as Auto.
+  const autos = [
+    [
+      "claude",
+      wrapperPaths.claude,
+      "Claude auto thread",
+      "Claude · Auto (Opus 5.5) · Auto (Medium)",
+      "Claude · Opus 5.5 · Medium effort",
+      { provider: "claude", model: null, effort: null },
+    ],
+    [
+      "codex",
+      wrapperPaths.codex,
+      "Codex auto thread",
+      "Codex · Auto (GPT-6 Smoke) · Auto (Medium)",
+      "Codex · GPT-6 Smoke · Medium effort",
+      { provider: "codex", model: null, effort: null },
+    ],
+    [
+      "antigravity",
+      wrapperPaths.agy,
+      "Antigravity auto thread",
+      "Antigravity · Auto (Smoke Model) · Auto (High)",
+      "Antigravity · Smoke Model · High effort",
+      { provider: "agy", model: null, effort: null },
+    ],
+  ];
+  const authorOfLastReply = () => lastReply().locator("div").first().textContent();
+  for (const [provider, executable, title, chip, author, asked] of autos) {
+    await configureProvider(page, provider, executable);
+    await page.locator("#new-task").click();
+    await page.locator("#new-chat-prompt").waitFor();
+    await newChat().fill(title);
+    await newChat().press("Enter");
+    await page.locator("#task-title").getByText(title).waitFor();
+    await lastReply().waitFor();
+    await idle();
+    assert.deepEqual(await lastSent(), asked);
+    await shows(chip);
+    assert.equal(await lastReply().locator("div").first().textContent(), author);
+  }
+  await gracefulQuit();
+  await launch();
+  page = await electronApp.firstWindow();
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  for (const [, , title, chip, author, asked] of autos.toReversed()) {
+    await open(title);
+    await shows(chip);
+    assert.equal(await authorOfLastReply(), author);
+    await page.locator("#prompt").fill("Still on Auto");
+    await page.locator("#send-turn").click();
+    await page.locator('.message[data-role="user"]').filter({ hasText: "Still on Auto" }).waitFor();
+    await idle();
+    assert.deepEqual(await lastSent(), asked);
+    await shows(chip);
+    assert.equal(await authorOfLastReply(), author);
+  }
+  await capture(page, "thread-route");
+  // The CLI reports what was used too.
+  const projectId = cli("project", "list").value.projects.find((project) =>
+    JSON.stringify(project).includes("Route project"),
+  ).id;
+  const taskId = cli("task", "list", projectId).value.tasks.find((task) =>
+    JSON.stringify(task).includes("Claude auto thread"),
+  ).id;
+  assert.match(
+    JSON.stringify(cli("task", "show", taskId).value),
+    /"used":\{"model":"claude-opus-5-5","reasoningEffort":"medium"\}/,
+  );
+
   assert.deepEqual(pageErrors, [], "the renderer should not throw during startup or recovery");
   assert.deepEqual([...pendingScreens], [], "the smoke flow should capture every requested screen");
   console.log(

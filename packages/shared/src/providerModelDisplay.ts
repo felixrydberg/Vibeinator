@@ -4,7 +4,7 @@ export function providerModelLabel(model: string, effort?: string): string {
     effort && trimmed.toLowerCase().endsWith(`-${effort.toLowerCase()}`)
       ? trimmed.slice(0, -effort.length - 1)
       : trimmed;
-  const claudeModel = /^claude-([a-z0-9]+)-(\d+)-(\d+)$/iu.exec(slug);
+  const claudeModel = /^claude-([a-z0-9]+)-(\d+)-(\d+)(?:-\d{8})?$/iu.exec(slug);
   if (claudeModel)
     return `Claude ${titleWords(claudeModel[1]!)} ${claudeModel[2]}.${claudeModel[3]}`;
   const gptModel = /^gpt-(\d+)(?:-(\d+))?(?:-(.*))?$/iu.exec(slug);

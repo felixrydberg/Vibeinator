@@ -14,13 +14,8 @@ import type {
   CommanderCommand,
   CommanderPermissionProfile,
 } from "../../../packages/contracts/src/commander.ts";
-import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
-import {
-  ModelSelector,
-  rememberedRoute,
-  resolveModelChoice,
-  type ModelChoice,
-} from "./ModelSelector.tsx";
+import { ModelSelector, resolveModelChoice } from "./ModelSelector.tsx";
+import { autoUsed, type ModelChoice } from "./route.ts";
 
 export function Composer({
   app,
@@ -36,50 +31,37 @@ export function Composer({
   const [text, setText] = useState(() => app.drafts.get(current.task.id) ?? "");
   const [recall, setRecall] = useState("");
   const [override, setOverride] = useState("");
-  const [reasoningEffort, setReasoningEffort] = useState<ProviderReasoningEffort | "">("");
   const [pendingModel, setPendingModel] = useState<ModelChoice | null>(null);
   const [pendingSend, setPendingSend] = useState(false);
   const [confirmedHandoffKey, setConfirmedHandoffKey] = useState("");
   const prompt = useRef<HTMLTextAreaElement>(null);
-  const provider = app.providers.get(app.provider);
-  // A thread with no turns starts from the last route sent to this provider.
-  const remembered = rememberedRoute(last ? undefined : provider);
-  const route: ModelChoice = { provider: app.provider, model: app.model, reasoningEffort };
-  const { selectedModelOption, selectedModelEffort, activeEffort } = resolveModelChoice(app, route);
-  const inheritedEffort =
-    selectedModelOption?.effortModels !== undefined
-      ? (selectedModelEffort ?? "")
-      : last?.provider === app.provider
-        ? (last.reasoningEffort ?? "")
-        : remembered.effortFor(app.model);
+  const route = app.route;
+  const provider = app.providers.get(route.provider);
+  const { activeEffort } = resolveModelChoice(app, route);
   const confirmationTitle =
-    pendingModel && pendingModel.provider !== app.provider
+    pendingModel && pendingModel.provider !== route.provider
       ? `Switch to ${providerNames[pendingModel.provider]}?`
       : "Confirm handoff?";
   const confirmationAction = !pendingModel
     ? "Confirm"
     : pendingSend
       ? `Send with ${providerNames[pendingModel.provider]}`
-      : pendingModel.provider !== app.provider
+      : pendingModel.provider !== route.provider
         ? `Use ${providerNames[pendingModel.provider]}`
         : "Continue with handoff";
   const resumable =
-    !!last?.sessionRef && last.provider === app.provider && provider?.capabilities.resume;
+    !!last?.sessionRef && last.provider === route.provider && provider?.capabilities.resume;
   const mode =
     override ||
     (resumable
       ? "resume"
-      : last && (last.provider !== app.provider || last.reconciledAsDelivered)
+      : last && (last.provider !== route.provider || last.reconciledAsDelivered)
         ? "handoff"
         : "fresh");
   const readOnly = !!app.active || !!recoveryTarget(current) || current.task.status === "completed";
   const disabled = readOnly || !app.canSend;
   function applyModelChoice(choice: ModelChoice) {
-    if (choice.provider !== app.provider) {
-      app.setProvider(choice.provider);
-    }
-    app.setModel(choice.model);
-    setReasoningEffort(choice.reasoningEffort);
+    app.setRoute(choice);
     setPendingModel(null);
   }
   function chooseModel(choice: ModelChoice) {
@@ -105,13 +87,9 @@ export function Composer({
     setPendingSend(false);
   }
   useEffect(() => {
-    if (!app.model && remembered.model) app.setModel(remembered.model);
-  }, [current.task.id, app.provider, remembered.model]);
-  useEffect(() => {
     setOverride("");
     setRecall("");
-    setReasoningEffort(inheritedEffort);
-  }, [last?.id, app.provider, app.model, inheritedEffort]);
+  }, [last?.id, route.provider, route.model, route.reasoningEffort]);
   useEffect(() => {
     if (focus) {
       if (focus.mode === "handoff") setOverride("handoff");
@@ -122,20 +100,16 @@ export function Composer({
     const message = text.trim();
     if (disabled || (!continuing && !message)) return;
     if (!continuing && mode === "handoff" && !handoffConfirmed) {
-      const handoffKey = `${current.task.id}:${last?.id ?? ""}:${app.provider}`;
+      const handoffKey = `${current.task.id}:${last?.id ?? ""}:${route.provider}`;
       if (confirmedHandoffKey !== handoffKey) {
-        setPendingModel({
-          provider: app.provider,
-          model: app.model,
-          reasoningEffort: activeEffort,
-        });
+        setPendingModel({ ...route, reasoningEffort: activeEffort });
         setPendingSend(true);
         return;
       }
     }
-    const route = {
-      provider: app.provider,
-      ...(app.model.trim() ? { model: app.model.trim() } : {}),
+    const sent = {
+      provider: route.provider,
+      ...(route.model.trim() ? { model: route.model.trim() } : {}),
       ...(activeEffort ? { reasoningEffort: activeEffort } : {}),
     };
     const taskId = current.task.id;
@@ -145,16 +119,16 @@ export function Composer({
       cmd = {
         type: "turns.continue",
         taskId,
-        ...route,
+        ...sent,
         ...packet,
         ...(message ? { prompt: message } : {}),
       };
     else if (mode === "handoff" && last)
-      cmd = { type: "turns.handoff", sourceTurnId: last.id, ...route, prompt: message };
+      cmd = { type: "turns.handoff", sourceTurnId: last.id, ...sent, prompt: message };
     else if (mode === "resume" && last && resumable)
-      cmd = { type: "turns.resume", taskId, sourceTurnId: last.id, ...route, prompt: message };
+      cmd = { type: "turns.resume", taskId, sourceTurnId: last.id, ...sent, prompt: message };
     else if (mode === "fresh" && !last?.reconciledAsDelivered)
-      cmd = { type: "turns.start", taskId, ...route, ...packet, prompt: message };
+      cmd = { type: "turns.start", taskId, ...sent, ...packet, prompt: message };
     else return;
     app.drafts.delete(taskId);
     setText("");
@@ -224,7 +198,7 @@ export function Composer({
             placeholder={
               current.task.status === "completed"
                 ? "Thread complete"
-                : "Message " + providerNames[app.provider] + "…"
+                : "Message " + providerNames[route.provider] + "…"
             }
             className="field-sizing-content max-h-40 min-h-14 resize-none border-0 bg-transparent text-chat shadow-none focus-visible:ring-0"
           />
@@ -290,6 +264,7 @@ export function Composer({
           <ModelSelector
             app={app}
             value={route}
+            used={autoUsed([...current.turns, ...app.liveTurns.values()], route)}
             disabled={disabled}
             onModelChange={chooseModel}
             onEffortChange={applyModelChoice}
@@ -353,7 +328,6 @@ export function Composer({
               session.
             </p>
           )}
-          <p>The selected provider also becomes active for new turns in other threads.</p>
         </div>
         <footer className="mt-5 flex justify-end gap-2">
           <Button onClick={dismissModelChoice}>Cancel</Button>

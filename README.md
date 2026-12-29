@@ -95,6 +95,8 @@ The count covers distinct subagents reported in the task's latest 256 subagent e
 
 Provider probes report installation, version, authentication state, supported session and usage capabilities, and any model information the provider exposes. Codex's visible model list comes from its `debug models --bundled` probe. Treat those entries as suggestions. Commander also accepts a custom safe Codex model ID. Claude accepts a supplied model ID or alias and lets Claude validate it. When Antigravity reports a model catalog, Commander checks supplied IDs against that catalog.
 
+Each thread keeps its own provider, model and effort: what you picked and have not sent, else its latest turn. New threads start from your last pick. **Auto** leaves the model or effort to the provider CLI. The reply and the composer then say what the CLI reported using, such as **Auto (Opus 5.5)**, and the next turn is still sent without one. A CLI that reports nothing shows only **Auto**. Turns store what was asked for (`model`, `reasoningEffort`) and what was used (`used`) separately, and `turn.route` events report the latter.
+
 Configure a provider executable with `provider configure <provider> --executable <path>`. Use a bare command name resolved through PATH, such as `codex`, or an absolute executable path. Absolute paths can contain spaces. Do not append shell arguments. Use `--clear-executable` to restore the provider default.
 
 New tasks default to the `read-only` permission profile (Codex sandbox `read-only`, Claude `--permission-mode plan`, Antigravity [`plan` mode](https://antigravity.google/docs/cli/modes/)). Tasks can opt into two profiles that can edit files:

@@ -366,6 +366,14 @@ pub enum ProviderEvent {
     Session {
         session_id: String,
     },
+    /// The model and effort the provider says it is using, which "Auto" leaves to it.
+    #[serde(rename_all = "camelCase")]
+    Route {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<ProviderReasoningEffort>,
+    },
     Status {
         status: TurnStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -583,6 +591,16 @@ pub fn parse_provider_event(value: &Value) -> Option<ProviderEvent> {
             let session_id = is_non_empty_bounded_str(obj.get("sessionId"), 4096)?.to_owned();
             Some(ProviderEvent::Session { session_id })
         }
+        "route" => Some(ProviderEvent::Route {
+            model: match obj.get("model") {
+                None => None,
+                Some(v) => Some(v.as_str().filter(|m| is_provider_model_id(m))?.to_owned()),
+            },
+            reasoning_effort: match obj.get("reasoningEffort") {
+                None => None,
+                Some(v) => Some(v.as_str()?.parse().ok()?),
+            },
+        }),
         "status" => {
             let status = match obj.get("status")?.as_str()? {
                 "starting" => TurnStatus::Starting,

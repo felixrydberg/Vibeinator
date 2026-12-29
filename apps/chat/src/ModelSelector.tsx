@@ -1,10 +1,7 @@
 import { useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { IconCheck, IconChevronDown } from "@tabler/icons-react";
-import type {
-  CommanderProvider,
-  CommanderProviderStatus,
-} from "../../../packages/contracts/src/commander.ts";
+import type { CommanderProvider } from "../../../packages/contracts/src/commander.ts";
 import type {
   ProviderModelAlias,
   ProviderReasoningEffort,
@@ -13,13 +10,8 @@ import {
   providerEffortLabel,
   providerModelLabel,
 } from "../../../packages/shared/src/providerModelDisplay.ts";
+import { modelName, type ModelChoice } from "./route.ts";
 import { providerIds, providerNames, type Workspace } from "./types.ts";
-
-export type ModelChoice = {
-  provider: CommanderProvider;
-  model: string;
-  reasoningEffort: ProviderReasoningEffort | "";
-};
 
 export function resolveModelChoice(app: Workspace, value: ModelChoice) {
   const selectedModelOption = app.providers
@@ -42,28 +34,6 @@ export function resolveModelChoice(app: Workspace, value: ModelChoice) {
   };
 }
 
-/** The last route sent to a provider, without parts the provider no longer offers. */
-export function rememberedRoute(status: CommanderProviderStatus | undefined) {
-  const last = status?.lastRoute;
-  const known =
-    !!last?.model &&
-    (status!.models.includes(last.model) ||
-      status!.capabilities.modelAliases?.some(
-        (option) =>
-          option.id === last.model ||
-          Object.values(option.effortModels ?? {}).includes(last.model!),
-      ));
-  const model = known ? last.model! : "";
-  // The effort belongs to the remembered model, so it only applies while that model is selected.
-  const effortFor = (selected: string): ProviderReasoningEffort | "" =>
-    last?.reasoningEffort &&
-    (last.model ?? "") === selected &&
-    status!.capabilities.reasoningEfforts?.includes(last.reasoningEffort)
-      ? last.reasoningEffort
-      : "";
-  return { model, effortFor };
-}
-
 function modelChoiceKey(provider: CommanderProvider, model: string) {
   return JSON.stringify([provider, model]);
 }
@@ -74,12 +44,15 @@ export function ModelSelector({
   onModelChange,
   onEffortChange = onModelChange,
   disabled,
+  used,
 }: {
   app: Workspace;
   value: ModelChoice;
   onModelChange: (choice: ModelChoice) => void;
   onEffortChange?: (choice: ModelChoice) => void;
   disabled?: boolean;
+  /** What "Auto" turned into the last time. */
+  used?: { model?: string | undefined; effort?: ProviderReasoningEffort | undefined };
 }) {
   const [open, setOpen] = useState(false);
   const provider = app.providers.get(value.provider);
@@ -135,7 +108,11 @@ export function ModelSelector({
   );
   const selectedModelLabel =
     selectedModelOption?.label ??
-    (value.model ? providerModelLabel(value.model, activeEffort) : "Auto");
+    (value.model
+      ? providerModelLabel(value.model, activeEffort)
+      : used?.model
+        ? `Auto (${modelName(value.provider, used.model, used.effort)})`
+        : "Auto");
   const modelEfforts = selectedModelOption?.effortModels;
   const hasAutoEffort =
     modelEfforts === undefined ||
@@ -147,7 +124,11 @@ export function ModelSelector({
       : value.provider === "antigravity"
         ? []
         : (provider?.capabilities.reasoningEfforts ?? []);
-  const effortLabel = activeEffort ? providerEffortLabel(activeEffort) : "Auto";
+  const effortLabel = activeEffort
+    ? providerEffortLabel(activeEffort)
+    : used?.effort
+      ? `Auto (${providerEffortLabel(used.effort)})`
+      : "Auto";
 
   return (
     <Menu.Root open={open} onOpenChange={setOpen} modal={false}>
@@ -155,12 +136,14 @@ export function ModelSelector({
         id="model-menu-trigger"
         aria-label="Model, provider, and effort settings"
         disabled={disabled}
-        className="flex h-7 max-w-60 min-w-0 items-center gap-1 rounded-md px-2 text-ui-sm text-muted-foreground hover:bg-muted disabled:opacity-50"
+        className="flex h-7 max-w-96 min-w-0 items-center gap-1 rounded-md px-2 text-ui-sm text-muted-foreground hover:bg-muted disabled:opacity-50"
       >
         <span className="shrink-0">{providerNames[value.provider]}</span>
         <span aria-hidden="true">·</span>
         <span className="min-w-0 truncate">{selectedModelLabel}</span>
-        {effortOptions.length > 0 && <span className="shrink-0">· {effortLabel}</span>}
+        {(effortOptions.length > 0 || used?.effort) && (
+          <span className="shrink-0">· {effortLabel}</span>
+        )}
         <IconChevronDown size={13} />
       </Menu.Trigger>
       <Menu.Portal>

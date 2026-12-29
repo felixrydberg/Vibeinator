@@ -2,14 +2,10 @@ import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
 import { Fragment, memo, useLayoutEffect, useRef, useState } from "react";
 import type { StreamPart } from "./liveStream.ts";
 import type { Snapshot, Workspace } from "./types.ts";
-import { providerNames } from "./types.ts";
 import { visible } from "./Approval.tsx";
 import { cn } from "./components/ui/controls.tsx";
 import { recordedTokenText } from "../../../packages/shared/src/usageDisplay.ts";
-import {
-  providerEffortLabel,
-  providerModelLabel,
-} from "../../../packages/shared/src/providerModelDisplay.ts";
+import { replyLabel } from "./route.ts";
 import type {
   CommanderApproval,
   CommanderEvent,
@@ -90,16 +86,7 @@ const History = memo(function History({
   const last = new Map(current.messages.map((m) => [m.turnId, m.id]));
   return current.messages.map((m) => {
     const turn = m.turnId ? turns.get(m.turnId) : null;
-    const author =
-      turn && turn.provider !== "unknown"
-        ? [
-            providerNames[turn.provider],
-            turn.model ? providerModelLabel(turn.model, turn.reasoningEffort ?? undefined) : null,
-            turn.reasoningEffort ? `${providerEffortLabel(turn.reasoningEffort)} effort` : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")
-        : "Agent";
+    const author = replyLabel(turn);
     return (
       <Fragment key={m.id}>
         <Message role={m.role} author={author} text={m.content} parts={m.contentParts} />
@@ -197,23 +184,15 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
               <Message role="user" text={app.active.prompt} author="You" />
             )}
             {[...streams].map(([id, parts]) => {
-              const start = app.events.find((e) => e.type === "turn.prepared" && e.turnId === id);
               return (
                 <Message
                   key={id}
                   role="assistant"
                   text={parts.map((part) => part.text).join("")}
                   parts={parts}
-                  author={
-                    start?.type === "turn.prepared"
-                      ? [
-                          providerNames[start.provider],
-                          start.model ? providerModelLabel(start.model) : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")
-                      : providerNames[app.provider]
-                  }
+                  author={replyLabel(
+                    app.liveTurns.get(id) ?? { provider: app.route.provider, model: null },
+                  )}
                 />
               );
             })}

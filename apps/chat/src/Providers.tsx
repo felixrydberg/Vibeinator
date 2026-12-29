@@ -296,7 +296,7 @@ export function Providers({
   const [view, setView] = useState<CommanderProvider | null>(null);
   const [config, setConfig] = useState(false);
   const [section, setSection] = useState<"general" | "providers" | "archived">("providers");
-  const status = app.providers.get(app.provider);
+  const status = app.providers.get(app.route.provider);
   const label = !status
     ? "Checking installation…"
     : !status.installed
@@ -334,7 +334,9 @@ export function Providers({
               info.capabilities.usage &&
               info.authentication !== "unauthenticated");
           const windows =
-            available && usage ? modelWindows(usage, id === app.provider ? app.model : "") : [];
+            available && usage
+              ? modelWindows(usage, id === app.route.provider ? app.route.model : "")
+              : [];
           const quota = sidebarQuota(windows);
           const fallback = !info
             ? "Checking…"
@@ -489,7 +491,7 @@ export function Providers({
                       aria-label="Refresh provider"
                       onClick={() =>
                         void app
-                          .run({ type: "providers.probe", provider: app.provider })
+                          .run({ type: "providers.probe", provider: app.route.provider })
                           .catch((e) => app.notify(String(e)))
                       }
                     >
@@ -500,7 +502,7 @@ export function Providers({
                     id="provider"
                     aria-label="Active provider"
                     disabled={app.busy}
-                    value={app.provider}
+                    value={app.route.provider}
                     onChange={(e) => app.setProvider(e.target.value as CommanderProvider)}
                   >
                     {providerIds.map((id) => (
@@ -514,7 +516,7 @@ export function Providers({
                     id="show-usage"
                     onClick={() => {
                       setConfig(false);
-                      setView(app.provider);
+                      setView(app.route.provider);
                     }}
                   >
                     Usage
@@ -525,10 +527,12 @@ export function Providers({
                   {status?.version ? " · " + status.version : ""}
                 </p>
                 {status?.authentication === "unauthenticated" && (
-                  <p className="text-xs">Sign in through the {providerNames[app.provider]} CLI.</p>
+                  <p className="text-xs">
+                    Sign in through the {providerNames[app.route.provider]} CLI.
+                  </p>
                 )}
                 <form
-                  key={app.provider}
+                  key={app.route.provider}
                   id="provider-form"
                   className="grid gap-3"
                   onSubmit={(e) => {
@@ -539,7 +543,7 @@ export function Providers({
                     void app
                       .run({
                         type: "providers.configure",
-                        provider: app.provider,
+                        provider: app.route.provider,
                         executable: executable || null,
                       })
                       .then(() => setConfig(false))

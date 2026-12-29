@@ -11,7 +11,7 @@ import {
 import type { GitHubIssue } from "../../../packages/contracts/src/commander.ts";
 import { ActivityMark } from "./ActivityMark.tsx";
 import { AsciiWaveBackground } from "./AsciiWaveBackground.tsx";
-import { ModelSelector, rememberedRoute, type ModelChoice } from "./ModelSelector.tsx";
+import { ModelSelector } from "./ModelSelector.tsx";
 import {
   directPrompt,
   guessKind,
@@ -38,7 +38,6 @@ export function NewChat({ app }: { app: Workspace }) {
   const list = useRef<HTMLDivElement>(null);
   const [text, setText] = useState(() => app.drafts.get(draftKey) ?? "");
   const [mode, setMode] = useState<"chat" | "build">("chat");
-  const [choice, setChoice] = useState<ModelChoice | null>(null);
   const [issue, setIssue] = useState<GitHubIssue | null>(null);
   const [issues, setIssues] = useState<readonly GitHubIssue[] | null>(null);
   const [issueError, setIssueError] = useState("");
@@ -72,13 +71,7 @@ export function NewChat({ app }: { app: Workspace }) {
     };
   }, [project.id, project.githubRepo]);
 
-  const remembered = rememberedRoute(app.providers.get(app.provider));
-  const model = app.model || remembered.model;
-  const route: ModelChoice = choice ?? {
-    provider: app.provider,
-    model,
-    reasoningEffort: remembered.effortFor(model),
-  };
+  const route = app.route;
   const planners =
     pickedPlanners ??
     providerIds.filter((id) => id !== "antigravity" && app.providers.get(id)?.installed);
@@ -360,8 +353,8 @@ export function NewChat({ app }: { app: Workspace }) {
                   <ModelSelector
                     app={app}
                     value={route}
-                    onModelChange={setChoice}
-                    onEffortChange={setChoice}
+                    onModelChange={app.setRoute}
+                    onEffortChange={app.setRoute}
                   />
                 )}
               </div>

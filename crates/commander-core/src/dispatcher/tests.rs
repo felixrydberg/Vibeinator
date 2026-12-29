@@ -1227,3 +1227,31 @@ fn provider_status_reports_the_last_sent_route() {
         json!({"model":"fixture-model","reasoningEffort":"high"})
     );
 }
+
+#[test]
+fn keeps_what_an_auto_turn_used_without_ever_sending_it_back() {
+    let home = tempdir().unwrap();
+    let root = tempdir().unwrap();
+    let api = fixture(|call, _, e| {
+        if call.n == 1 {
+            let route = json!({"type":"route","model":"reported-model","reasoningEffort":"medium"});
+            emit(e, route).unwrap();
+        }
+        completed(call)
+    });
+    let c = open(home.path(), &api);
+    let (_, task) = project_task(&c, root.path());
+    ok(send(&c, start(&task, "codex", "First")));
+    ok(send(&c, start(&task, "codex", "Second")));
+    drop(c);
+    let c = open(home.path(), &api);
+    let used = json!({"model":"reported-model","reasoningEffort":"medium"});
+    let turns = turns(&c, &task);
+    assert_eq!(turns[0]["used"], used);
+    assert_eq!(turns[0]["model"], Value::Null);
+    assert_eq!(turns[0].get("reasoningEffort"), None);
+    assert_eq!(turns[1].get("used"), None);
+    assert!(kinds(&c, &task).contains(&"turn.route".to_owned()));
+    let sent: Vec<_> = api.calls().into_iter().map(|c| c.model).collect();
+    assert_eq!(sent, [None, None]);
+}

@@ -1,4 +1,5 @@
 import type { createStream } from "./liveStream.ts";
+import type { ModelChoice, TurnRoute } from "./route.ts";
 import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import type {
   CommanderApproval,
@@ -32,10 +33,12 @@ export type Workspace = {
   tasks: readonly CommanderTask[];
   archivedOnly: boolean;
   current: Snapshot | null;
-  provider: CommanderProvider;
+  /** What the open thread's next message is sent with, or the choice for a new one. */
+  route: ModelChoice;
+  setRoute: (route: ModelChoice) => void;
   setProvider: (p: CommanderProvider) => void;
-  model: string;
-  setModel: (s: string) => void;
+  /** The turns the shown operation has started, by ID. */
+  liveTurns: ReadonlyMap<string, TurnRoute>;
   providers: ReadonlyMap<CommanderProvider, CommanderProviderStatus>;
   refreshProviders: () => Promise<void>;
   usage: ReadonlyMap<CommanderProvider, CommanderProviderUsage>;

@@ -725,3 +725,105 @@ fn quota_needs_machine_evidence_and_an_error() {
         assert_eq!((r.outcome, r.quota_exhausted), (Failed, quota));
     }
 }
+
+/// Each provider says what it uses in its own words. All of them end up as the same event, and one
+/// that says nothing, or something unusable, reports nothing.
+#[test]
+fn every_provider_reports_the_route_it_used_and_never_guesses() {
+    let claude = |settings: &str, models: [&str; 3]| {
+        format!(
+            r#"
+            const say=(model,parent)=>emit({{type:"assistant",parent_tool_use_id:parent,message:{{id:model,model,content:[{{type:"text",text:"x"}}]}}}});
+            function on(m){{
+                if(m.type==="control_request")emit({{type:"control_response",response:{settings}}});
+                if(m.type!=="user")return;
+                emit({{type:"system",subtype:"init",session_id:"s1"}});
+                say("{}",null);say("{}","tool");say("{}",null);
+                emit({{type:"result",subtype:"success"}});
+            }}"#,
+            models[0], models[1], models[2]
+        )
+    };
+    let codex = |thread: &str, turn: &str| {
+        format!(
+            r#"{CODEX}
+            function start(){{{turn}end()}}"#
+        )
+        .replace("result:{thread:{id:thread}}", thread)
+    };
+    let agy = |session: &str, turn: &str| {
+        format!(
+            r#"
+            const reply=(m,result)=>emit({{jsonrpc:"2.0",id:m.id,result}});
+            const update=update=>emit({{jsonrpc:"2.0",method:"session/update",params:{{sessionId:"s1",update}}}});
+            function on(m){{
+                if(m.method==="initialize")reply(m,{{protocolVersion:1}});
+                if(m.method==="session/new")reply(m,{session});
+                if(m.method==="session/set_mode")reply(m,{{}});
+                if(m.method==="session/prompt"){{{turn}reply(m,{{stopReason:"end_turn"}})}}
+            }}"#
+        )
+    };
+    let reported = [
+        (
+            Codex,
+            codex(
+                r#"result:{thread:{id:thread},model:"gpt-a",reasoningEffort:"medium"}"#,
+                r#"emit({method:"model/rerouted",params:{threadId:"child",toModel:"gpt-child"}});
+                   emit({method:"model/rerouted",params:{threadId:thread,toModel:"gpt-b"}});"#,
+            ),
+            vec![("gpt-a", "medium"), ("gpt-b", "medium")],
+        ),
+        (
+            Claude,
+            claude(
+                r#"{subtype:"success",request_id:"commander-settings",response:{applied:{model:"claude-a-1",effort:"medium"}}}"#,
+                ["claude-a-1", "claude-child-1", "claude-b-1"],
+            ),
+            vec![("claude-a-1", "medium"), ("claude-b-1", "medium")],
+        ),
+        (
+            Antigravity,
+            agy(
+                r#"{sessionId:"s1",models:{currentModelId:"fixture-high"}}"#,
+                r#"update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other"},{id:"thought_level",currentValue:"low"}]});"#,
+            ),
+            vec![("fixture-high", "high"), ("other", "low")],
+        ),
+    ];
+    let silent = [
+        (Codex, codex("result:{thread:{id:thread}}", ""), vec![]),
+        (
+            Claude,
+            claude(
+                r#"{subtype:"error",request_id:"commander-settings",error:"Unsupported"}"#,
+                ["<synthetic>", "claude-child-1", "<synthetic>"],
+            ),
+            vec![],
+        ),
+        (Antigravity, agy(r#"{sessionId:"s1"}"#, ""), vec![]),
+    ];
+    for (provider, script, expected) in reported.into_iter().chain(silent) {
+        let dir = duplex(&script);
+        let (r, events) = run(input(provider, dir.path()), &mut Answers::default());
+        assert_eq!(r.outcome, Completed, "{provider}: {r:?}");
+        let routes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ProviderEvent::Route {
+                    model,
+                    reasoning_effort,
+                } => Some((
+                    model.clone().unwrap_or_default(),
+                    reasoning_effort.map(|e| e.to_string()).unwrap_or_default(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(m, e)| (m.to_string(), e.to_string()))
+            .collect();
+        assert_eq!(routes, expected, "{provider}");
+    }
+}
