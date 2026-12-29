@@ -917,6 +917,14 @@ fn shares_one_root_across_chats_with_one_writer_and_stops_only_the_requested_tur
         assert_eq!(code(&run(&primary, &reader, &flag())), "PROJECT_BUSY");
         assert_eq!(code(&run(&primary, &second, &flag())), "PROJECT_BUSY");
         assert_eq!(code(&run(&peer, &second, &flag())), "PROJECT_BUSY");
+        let update = |field: &str, value: Value| {
+            send(
+                &primary,
+                json!({"type":"tasks.update","taskId":second,field:value}),
+            )
+        };
+        ok(update("unread", json!(true)));
+        assert_eq!(code(&update("title", json!("Renamed"))), "PROJECT_BUSY");
         let first_turn = seen
             .lock()
             .unwrap()

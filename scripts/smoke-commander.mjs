@@ -426,7 +426,9 @@ try {
     .filter({ hasText: "Commander smoke project" })
     .waitFor();
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
-  await page.locator("#welcome-new-project").getByText("New thread").waitFor();
+  const newChat = () => page.locator("#new-chat-prompt");
+  await newChat().waitFor();
+  assert.ok(await newChat().evaluate((field) => field === document.activeElement));
   await capture(page, "project-home");
   const secondRoot = join(tempRoot, "second-project");
   await mkdir(secondRoot);
@@ -436,6 +438,18 @@ try {
   await page.locator("#project-form button[type=submit]").click();
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
   const project = page.locator("#projects button").filter({ hasText: "Commander smoke project" });
+  // Empty threads come from the CLI. The new chat screen always sends a first message.
+  for (const title of ["Other thread", "Streaming and recovery smoke"])
+    await page.evaluate(async (title) => {
+      const list = await window.commander.dispatch(crypto.randomUUID(), { type: "projects.list" });
+      const { id } = list.value.projects.find((p) => p.name === "Commander smoke project");
+      const created = await window.commander.dispatch(crypto.randomUUID(), {
+        type: "tasks.create",
+        projectId: id,
+        title,
+      });
+      if (!created.ok) throw new Error(created.error.message);
+    }, title);
   await project.click();
   await page
     .locator("#projects [aria-expanded=true]")
@@ -451,8 +465,12 @@ try {
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
   });
-  await agyRow.hover();
   const tip = page.getByRole("tooltip");
+  // Moving the real mouse during the run can end a hover before the tooltip opens.
+  for (let tries = 0; tries < 5 && !(await tip.isVisible()); tries += 1) {
+    await agyRow.hover();
+    await tip.waitFor({ timeout: 2_000 }).catch(() => {});
+  }
   await tip.getByText("Gemini · Weekly").waitFor();
   await tip.getByText("Gemini · 5h").waitFor();
   await tip.getByText(/Updated/).waitFor();
@@ -474,26 +492,19 @@ try {
   await page.locator("#usage-result").getByText("78% left").waitFor();
   await capture(page, "provider-usage");
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  await page.locator("#new-task").click();
-  await page.locator("#task-title-input").fill("Other thread");
-  await page.locator("#task-form button[type=submit]").click();
-  await page.locator("#task-title").getByText("Other thread").waitFor();
   const other = () => page.locator("#tasks button").filter({ hasText: "Other thread" });
   const origin = page
     .locator("#projects button")
     .filter({ hasText: "Streaming and recovery smoke" });
-  await page.locator("#new-task").click();
-  await page.locator("#task-dialog").waitFor({ state: "visible" });
-  await page.locator("#task-title-input").fill("Streaming and recovery smoke");
+  await page.locator("#quick-options").getByText("Other thread").waitFor();
   await capture(page, "new-thread");
-  await page.locator("#task-form button[type=submit]").click();
+  await origin.click();
   await page.locator("#task-title").getByText("Streaming and recovery smoke").waitFor();
 
   await page.locator("#chat-tokens").getByText("0 tok", { exact: true }).waitFor();
   if ((await page.locator("#toggle-summary").getAttribute("aria-expanded")) !== "true")
     await page.locator("#toggle-summary").click();
   await page.getByText("Send a message to start this thread.").waitFor();
-  await page.locator("#task-dialog").waitFor({ state: "hidden" });
   await capture(page, "empty-thread");
   await page.getByRole("button", { name: "View diff for summary.txt" }).click();
   await page.locator("#summary-diff pre").filter({ hasText: "+tracked change" }).waitFor();
@@ -534,14 +545,14 @@ try {
   assert.equal(await page.locator("#stop-turn, #messages .message-content").count(), 0);
   await page.locator("#prompt").fill("Draft in the other thread");
   await page.locator("#new-task").click();
-  await page.locator("#task-title-input").fill("Parallel thread");
-  await page.locator("#task-form button[type=submit]").click();
-  await page.locator("#task-title").getByText("Parallel thread").waitFor();
-  assert.equal(await page.locator("#prompt").inputValue(), "");
-  await page.locator("#prompt").fill("Hold generation in parallel");
-  await page.locator("#send-turn").click();
-  const parallel = page.locator("#tasks button").filter({ hasText: "Parallel thread" });
+  await newChat().fill("Hold generation in parallel");
+  await newChat().press("Enter");
+  await page.locator("#task-title").getByText("Hold generation in parallel").waitFor();
+  const parallel = page.locator("#tasks button").filter({ hasText: "Hold generation in parallel" });
   await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
+  assert.equal(await page.locator('.message[data-role="user"]').count(), 1);
+  assert.equal(await page.locator("#permission-profile-select").inputValue(), "read-only");
+  assert.equal(await page.locator("#prompt").inputValue(), "");
   assert.equal(await page.locator("#tasks .activity-mark").count(), 2);
   await origin.click();
   await page.locator("#messages").getByText("Fake Codex first", { exact: true }).waitFor();
@@ -682,7 +693,7 @@ try {
   await page.locator("#stop-turn").waitFor();
   await capture(page, "generating");
   await page.locator("#projects button").filter({ hasText: "Second project" }).click();
-  await page.locator("#welcome").waitFor();
+  await page.locator("#new-chat").waitFor();
   await origin.locator(".activity-mark").waitFor();
   await writeFile(join(fakeBin, "continue-offscreen"), "");
   await page.waitForFunction(() =>
@@ -831,25 +842,36 @@ try {
     .waitFor();
   await page.locator("#usage-result").getByText("55% left").waitFor();
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  await page.locator("#new-task").click();
-  await page.locator('.creation-segment[data-value="feature"]').click();
-  await page.getByRole("button", { name: "Link GitHub repository" }).click();
   await page
-    .getByLabel("GitHub repository", { exact: true })
-    .fill("https://github.com/example/demo.git");
-  await page.locator("#task-form").getByRole("button", { name: "Save", exact: true }).click();
-  const search = page.getByLabel("Search open issues");
-  await search.fill("record an audit");
-  assert.equal(await page.getByText("Other work", { exact: true }).count(), 0);
-  await page.getByText("Compare audit designs", { exact: true }).click();
-  assert.equal(await page.locator("#task-title-input").inputValue(), "Compare audit designs");
-  assert.equal(await page.locator("#task-objective-input").inputValue(), "Record an audit log");
-  const guidance = () => page.getByRole("checkbox", { name: "Use pstack guidance", exact: true });
+    .locator("#projects button")
+    .filter({ hasText: "Commander smoke project" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Configure project" }).click();
+  await page.locator('input[name="githubRepo"]').fill("https://github.com/example/demo.git");
+  await page.locator("#project-submit").click();
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  await page.locator("#new-task").click();
+  const guidance = () => page.getByRole("checkbox", { name: /Use pstack guidance/ });
+  await newChat().fill("#record");
+  await page
+    .locator("#quick-options")
+    .getByText("Compare audit designs", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.locator("#quick-options").getByText("Other work", { exact: true }).count(),
+    0,
+  );
+  await newChat().press("Enter");
+  await page.locator("#linked-issue").getByText("Compare audit designs").waitFor();
+  assert.equal(await newChat().inputValue(), "");
+  assert.equal((await page.locator("#new-chat-send").innerText()).trim(), "Build");
+  await page.locator("#thread-settings").click();
+  await page.locator("#thread-settings-panel input[type=range]").fill("2");
   assert.equal(await guidance().isChecked(), true);
   await page.getByRole("checkbox", { name: "Codex planner", exact: true }).check();
   await page.getByRole("checkbox", { name: "Claude planner", exact: true }).check();
   await capture(page, "feature-setup");
-  await page.locator("#task-form button[type=submit]").click();
+  await page.locator("#new-chat-send").getByText("Start planning").click();
   await page
     .locator(".workflow-plan-select")
     .filter({ hasText: "Fake Claude response." })
@@ -922,19 +944,19 @@ try {
   await page.keyboard.press("Escape");
   await page.locator("#provider-dialog").waitFor({ state: "hidden" });
   await page.locator("#new-task").click();
-  await page.locator('.creation-segment[data-value="bug"]').click();
-  await page.getByLabel("Search open issues").fill("#21");
-  await page.locator("#task-form").getByText("Other work", { exact: true }).click();
-  assert.equal(await page.locator("#task-title-input").inputValue(), "Other work");
-  assert.equal(await page.locator("#task-objective-input").inputValue(), "");
-  await page.locator("#task-title-input").fill("");
+  await newChat().fill("#21");
+  await page.locator("#quick-options").getByText("Other work", { exact: true }).waitFor();
+  await newChat().press("Enter");
+  await page.locator("#linked-issue").getByText("Other work").waitFor();
+  await newChat().fill("Fix the missing audit record after retry");
+  await page.locator("#thread-settings").click();
+  await page.locator("#thread-settings-panel input[type=range]").fill("2");
   assert.equal(await guidance().isChecked(), true);
   await guidance().uncheck();
   assert.equal(await guidance().isChecked(), false);
-  await page.locator("#task-objective-input").fill("Missing audit record after retry");
   await page.getByRole("checkbox", { name: "Antigravity planner", exact: true }).check();
   await capture(page, "bug-setup");
-  await page.locator("#task-submit").click();
+  await page.locator("#new-chat-send").click();
   await page.locator(".workflow-plan-select").filter({ hasText: "Phase 24" }).waitFor();
   await page.locator("#expand-plans").click();
   assert.equal(await page.locator("#plan-reader-content article").count(), 3);
@@ -967,11 +989,8 @@ try {
   assert.match(checkpoint, /codex · completed/);
   assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "codex");
   await page.keyboard.press("Control+n");
-  await page.locator("#task-title-input").fill("Delivery recovery fixture");
-  await page.locator("#task-submit").click();
-  await page.locator("#task-title").getByText("Delivery recovery fixture").waitFor();
-  await page.locator("#prompt").fill("Uncertain delivery fixture");
-  await page.locator("#send-turn").click();
+  await newChat().fill("Uncertain delivery fixture");
+  await newChat().press("Enter");
   await page.locator("#recovery-panel").waitFor();
   assert.ok(await page.locator("#send-turn").isDisabled());
   await gracefulQuit();
@@ -1006,18 +1025,28 @@ try {
   await page.getByRole("button", { name: "Archive thread Other thread" }).click();
   await otherRow.waitFor({ state: "detached" });
   assert.equal(await page.locator("#task-title").innerText(), openTitle);
-  // A direct Feature thread writes without a plan phase.
-  await page.locator("#new-task").click();
-  await page.locator('#task-dialog [data-value="feature"]').click();
-  await page.locator("#task-tier-input").fill("0");
-  await page.locator("#task-objective-input").fill("Direct scope fixture");
-  await page.locator("#task-submit").click();
-  await page.locator("#task-title").getByText("Direct scope fixture").waitFor();
+  // Build writes without a plan phase.
+  const build = async (text) => {
+    await page.locator("#new-task").click();
+    await page
+      .locator("#new-chat")
+      .getByRole("button", { name: "Build", exact: true })
+      .first()
+      .click();
+    await newChat().fill(text);
+    await newChat().press("Enter");
+    await page.locator("#task-title").getByText(text).waitFor();
+  };
+  await build("Direct scope fixture");
   await page
     .locator(".message-content")
     .filter({ hasText: "Do not write a plan first." })
     .waitFor();
-  await capture(page, "direct-thread");
+  assert.equal(await page.locator("#permission-profile-select").inputValue(), "workspace-write");
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Codex first response." })
+    .waitFor();
   await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
   // A provider waits for the user's answer, from the card or from another client.
   const directRow = page.locator("#tasks .item-button").filter({ hasText: "Direct scope fixture" });
@@ -1052,7 +1081,38 @@ try {
   await page.locator("#stop-turn").click();
   await approvalCard.waitFor({ state: "detached" });
   await page.locator(".approval-refused").getByText("Declined by Stop").waitFor();
-  await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
+  // The turn holds the folder until its provider is gone, and the next step needs to write there.
+  await page.locator("#stop-turn").waitFor({ state: "hidden" });
+  // A second writer in the same folder is refused, and its text waits in the new thread.
+  await build("Hold generation as the first writer");
+  await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
+  await build("Second writer fixture");
+  await page.waitForFunction(() =>
+    document.querySelector("#prompt")?.value.includes("Second writer fixture"),
+  );
+  assert.equal(await page.locator(".message-content").count(), 0);
+  await page
+    .locator("#tasks button")
+    .filter({ hasText: "Hold generation as the first writer" })
+    .click();
+  await page.locator("#stop-turn").click();
+  await page.locator("#stop-turn").waitFor({ state: "hidden" });
+  // This repository has no commits, so the worktree fails. The text must still be kept.
+  await page.locator("#new-task").click();
+  await newChat().fill("Isolated fixture");
+  await page.locator("#thread-settings").click();
+  await page.getByRole("checkbox", { name: /isolated Git worktree/ }).check();
+  await newChat().press("Enter");
+  await page.waitForFunction(() => document.querySelector("#prompt")?.value === "Isolated fixture");
+  assert.equal(await page.locator(".message-content").count(), 0);
+  // Unsent text survives opening another thread.
+  await page.locator("#new-task").click();
+  await newChat().fill("Half a thought");
+  await page.locator("#tasks button").filter({ hasText: "Direct scope fixture" }).click();
+  await page.locator("#prompt").waitFor();
+  await page.keyboard.press("Control+n");
+  assert.equal(await newChat().inputValue(), "Half a thought");
+  await newChat().fill("");
   // Project creation runs pstack setup in its own thread, unless the repository is already set up.
   await mkdir(join(tempRoot, ".agents", "skills", "poteto-mode"), { recursive: true });
   await gracefulQuit();

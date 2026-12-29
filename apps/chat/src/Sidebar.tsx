@@ -25,13 +25,15 @@ export function Sidebar({
   app,
   dark,
   toggleTheme,
-  setCreation,
+  onNewThread,
+  onNewProject,
   onConfigureProject,
 }: {
   app: Workspace;
   dark: boolean;
   toggleTheme: () => void;
-  setCreation: (v: "project" | "thread" | null) => void;
+  onNewThread: () => void;
+  onNewProject: () => void;
   onConfigureProject: (project: NonNullable<Workspace["project"]>) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -111,7 +113,7 @@ export function Sidebar({
         variant="ghost"
         className="justify-start gap-2 px-2 text-ui"
         disabled={navigationLocked}
-        onClick={() => setCreation(app.project ? "thread" : "project")}
+        onClick={onNewThread}
       >
         <IconPencilPlus className="size-4" />
         New thread
@@ -140,7 +142,7 @@ export function Sidebar({
             size="icon"
             variant="ghost"
             disabled={app.busy}
-            onClick={() => setCreation("project")}
+            onClick={onNewProject}
           >
             <IconPlus />
           </Button>

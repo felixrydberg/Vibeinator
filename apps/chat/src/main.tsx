@@ -8,7 +8,6 @@ import {
   IconLayoutSidebarRight,
   IconX,
   IconFolderPlus,
-  IconPencilPlus,
   IconAlertTriangle,
 } from "@tabler/icons-react";
 import { useWorkspace } from "./workspace.ts";
@@ -23,6 +22,7 @@ import { Recovery, recoveryTarget } from "./Recovery.tsx";
 import { Button, Hint, cn } from "./components/ui/controls.tsx";
 import { providerIds, type Workspace } from "./types.ts";
 import { Creation } from "./Creation.tsx";
+import { NewChat } from "./NewChat.tsx";
 import type { CommanderTaskUsage } from "../../../packages/contracts/src/commander.ts";
 import { cacheHitPercent } from "../../../packages/shared/src/usageDisplay.ts";
 
@@ -198,7 +198,7 @@ function App() {
     const saved = localStorage.getItem("commander.summary");
     return saved === null ? window.innerWidth >= 1200 : saved === "open";
   });
-  const [creation, setCreation] = useState<"thread" | "project" | null>(null);
+  const [projectDialog, setProjectDialog] = useState(false);
   const [editingProject, setEditingProject] = useState<Workspace["project"]>(null);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -206,6 +206,12 @@ function App() {
     localStorage.setItem("commander.theme", dark ? "dark" : "light");
     void window.commander.setTitleBarTheme(dark);
   }, [dark]);
+  // A new thread is a screen, not a dialog: leave the open thread and focus the composer.
+  function startNew() {
+    if (!app.project) setProjectDialog(true);
+    else if (app.current) void app.selectProject(app.project.id);
+    else document.getElementById("new-chat-prompt")?.focus();
+  }
   useEffect(() => {
     function keys(e: KeyboardEvent) {
       if (
@@ -221,12 +227,12 @@ function App() {
       }
       if (e.key.toLowerCase() === "n" && !app.navigationLocked) {
         e.preventDefault();
-        setCreation(app.project ? "thread" : "project");
+        startNew();
       }
     }
     window.addEventListener("keydown", keys);
     return () => window.removeEventListener("keydown", keys);
-  }, [app.project, app.navigationLocked]);
+  }, [app.project, app.current, app.navigationLocked]);
   const current = app.current;
   return (
     <Tooltip.Provider delay={380}>
@@ -236,21 +242,21 @@ function App() {
             app={app}
             dark={dark}
             toggleTheme={() => setDark((d) => !d)}
-            setCreation={setCreation}
+            onNewThread={startNew}
+            onNewProject={() => setProjectDialog(true)}
             onConfigureProject={(project) => {
               setEditingProject(project);
-              setCreation("project");
+              setProjectDialog(true);
             }}
           />
         )}
-        {creation && (
+        {projectDialog && (
           <Creation
-            key={creation + (editingProject?.id ?? "")}
+            key={editingProject?.id}
             app={app}
-            creation={creation}
-            setCreation={(value) => {
-              setCreation(value);
-              if (!value) setEditingProject(null);
+            onClose={() => {
+              setProjectDialog(false);
+              setEditingProject(null);
             }}
             editingProject={editingProject}
           />
@@ -335,6 +341,8 @@ function App() {
           )}
           {current ? (
             <Thread showNavigation={() => setNav(true)} app={app} key={current.task.id} />
+          ) : app.project ? (
+            <NewChat key={JSON.stringify([app.project.id, app.project.githubRepo])} app={app} />
           ) : (
             <section
               id="welcome"
@@ -347,34 +355,19 @@ function App() {
                 <img src="./commander-icon.svg" alt="" aria-hidden="true" className="size-[34px]" />
               )}
               <h1 className="text-xl font-semibold tracking-tight">
-                {loading
-                  ? "Opening workspace…"
-                  : app.project
-                    ? "What are you working on?"
-                    : "Start with a project"}
+                {loading ? "Opening workspace…" : "Start with a project"}
               </h1>
               <p className="text-muted-foreground">
-                {app.project
-                  ? "Describe a feature, investigate a bug or start a chat."
-                  : "Choose a local folder to start your first thread."}
+                Choose a local folder to start your first thread.
               </p>
               <Button
                 id="welcome-new-project"
                 variant="default"
                 disabled={loading || app.navigationLocked}
-                onClick={() => setCreation(app.project ? "thread" : "project")}
+                onClick={() => setProjectDialog(true)}
               >
-                {app.project ? (
-                  <>
-                    <IconPencilPlus />
-                    New thread
-                  </>
-                ) : (
-                  <>
-                    <IconFolderPlus />
-                    Create a project
-                  </>
-                )}
+                <IconFolderPlus />
+                Create a project
               </Button>
             </section>
           )}

@@ -13,6 +13,7 @@ import type {
   CommanderTask,
   CommanderValue,
 } from "../../../packages/contracts/src/commander.ts";
+import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import { chatTokenSummary } from "../../../packages/shared/src/usageDisplay.ts";
 import { dispatch, providerIds, type Snapshot, type Workspace } from "./types.ts";
 
@@ -398,7 +399,8 @@ export function useWorkspace() {
     return window.commander.onEvent(onCommanderEvent);
   }, [load, refreshProviders]);
   const refresh = async () => {
-    await load(selection.project?.id ?? "", selection.current?.task.id ?? "");
+    // A multi-step command may have opened another thread since this render.
+    await load(saved("projectId"), saved("taskId"));
   };
   const openArchivedTask = async (id: string) => {
     if (pending.current.size) return false;
@@ -517,30 +519,40 @@ export function useWorkspace() {
       setOperations([...pending.current.values()]);
     }
   }
-  /** Creates a workspace-write thread and sends its first turn without planning. */
+  /** Creates a thread, workspace-write by default, and sends its first turn without planning. */
   async function startThread(
-    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type" | "permissionProfile">,
-    route: CommanderRoute,
+    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type">,
+    route: CommanderRoute & { reasoningEffort?: ProviderReasoningEffort },
     prompt: string,
     worktree = false,
   ) {
     const created = await run({
       type: "tasks.create",
-      ...task,
       permissionProfile: "workspace-write",
+      ...task,
     });
     if (!("task" in created)) return;
     let taskId = created.task.id;
-    if (worktree) {
-      const isolated = await run({ type: "tasks.worktree.create", taskId });
-      if ("task" in isolated) taskId = isolated.task.id;
+    try {
+      if (worktree) {
+        const isolated = await run({ type: "tasks.worktree.create", taskId });
+        if ("task" in isolated) taskId = isolated.task.id;
+      }
+      setProvider(route.provider);
+      setModel(route.model ?? "");
+      await run({ type: "turns.start", taskId, ...route, prompt }, await snapshot(taskId));
+    } catch (error) {
+      // Keep the text only when no turn was recorded, so nothing is offered for resending.
+      if (!(await snapshot(taskId)).turns.length) {
+        drafts.set(taskId, prompt);
+        if (saved("taskId") === taskId) {
+          // Reopen the thread so its composer picks up the draft.
+          setSelection((selected) => ({ ...selected, current: null }));
+          await load(created.task.projectId, taskId);
+        }
+      }
+      throw error;
     }
-    setProvider(route.provider);
-    setModel(route.model ?? "");
-    await run(
-      { type: "turns.start", taskId, provider: route.provider, model: route.model, prompt },
-      await snapshot(taskId),
-    );
   }
   /** Starts a visible, stoppable thread that sets pstack up in a new project's repository. */
   async function setupPstack(projectId: string) {
