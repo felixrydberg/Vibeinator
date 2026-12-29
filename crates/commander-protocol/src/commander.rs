@@ -2409,7 +2409,7 @@ fn optional_permission_profile(
     let Some(s) = raw.as_str() else {
         return Err(CommanderInputError::new(
             "permissionProfile",
-            "must be one of read-only, workspace-write",
+            "must be one of read-only, auto, workspace-write",
         ));
     };
     ProviderPermissionProfile::from_str(s)
@@ -3008,7 +3008,8 @@ pub fn parse_commander_command(value: Value) -> Result<CommanderCommand, Command
             exact_keys(record, &["type", "approvalId", "answer"])?;
             Ok(CommanderCommand::ApprovalsAnswer {
                 approval_id: required_string(record, "approvalId", 256)?,
-                answer: serde_json::from_value(record["answer"].clone()).map_err(|_| {
+                answer: serde_json::from_value(record.get("answer").cloned().unwrap_or_default())
+                    .map_err(|_| {
                     CommanderInputError::new(
                         "answer",
                         "must be one of allow-once, allow-thread, decline",
@@ -3199,6 +3200,19 @@ pub fn parse_desktop_command(value: Value) -> Result<CommanderCommand, Commander
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_approval_answer_must_be_present_and_known() {
+        let parse = |mut command: Value| {
+            command["type"] = json!("approvals.answer");
+            command["approvalId"] = json!("a");
+            parse_commander_command(command)
+        };
+        assert!(parse(json!({"answer":"decline"})).is_ok());
+        for bad in [json!({}), json!({"answer":null}), json!({"answer":"yes"})] {
+            assert_eq!(parse(bad).unwrap_err().code, "INVALID_COMMAND");
+        }
+    }
 
     #[test]
     fn validates_github_issue_refs_and_repos() {

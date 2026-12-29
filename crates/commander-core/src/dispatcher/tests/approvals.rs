@@ -151,7 +151,10 @@ fn stop_while_waiting_declines_the_request_and_ends_the_turn() {
             code(&answer(&c, &approval, "allow-once")),
             "APPROVAL_CLOSED"
         );
-        assert_eq!(ok(turn.join().unwrap())["turn"]["outcome"], "cancelled");
+        let turn = ok(turn.join().unwrap())["turn"].clone();
+        assert_eq!(turn["outcome"], "cancelled");
+        // The request proves delivery, so the thread can go on without a reconciliation.
+        assert_eq!(turn["deliveryState"], "delivered");
     });
     assert_eq!(decided(&c, &task), [pair("declined", "stop")]);
     assert!(api.answers().is_empty());
@@ -370,17 +373,26 @@ fn only_reads_that_resolve_inside_a_skill_folder_skip_the_question() {
 #[test]
 fn a_refused_turn_completes_only_when_it_replied_or_changed_something() {
     let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
-    for (text, tool, expected) in [
-        ("", None, "failed"),
-        ("", Some("completed"), "completed"),
-        ("", Some("failed"), "failed"),
-        ("I could not run it.", None, "completed"),
-    ] {
+    type Tools = &'static [(&'static str, &'static str)];
+    let cases: [(&str, Tools, &str); 6] = [
+        ("", &[], "failed"),
+        ("", &[("file", "completed")], "completed"),
+        ("", &[("file", "failed")], "failed"),
+        ("", &[("search", "completed")], "failed"),
+        // The first command may have written files, so nothing proves the turn did nothing.
+        (
+            "",
+            &[("command", "completed"), ("command", "failed")],
+            "completed",
+        ),
+        ("I could not run it.", &[], "completed"),
+    ];
+    for (text, tools, expected) in cases {
         let api = Arc::new(Fixture {
             asks: vec![command("npm test")],
             ..Fixture::with(move |c, _, e| {
-                if let Some(state) = tool {
-                    emit(e, json!({"type":"tool","kind":"file","state":state})).unwrap();
+                for (kind, state) in tools {
+                    emit(e, json!({"type":"tool","kind":kind,"state":state})).unwrap();
                 }
                 emit(e, json!({"type":"text_delta","text":text})).unwrap();
                 emit(e, json!({"type":"result","status":"success"})).unwrap();
@@ -394,7 +406,7 @@ fn a_refused_turn_completes_only_when_it_replied_or_changed_something() {
             let turn = s.spawn(|| send(&c, start(&task, "antigravity", "Fix")));
             ok(answer(&c, &pending(&c), "decline"));
             let turn = ok(turn.join().unwrap());
-            assert_eq!(turn["turn"]["outcome"], expected, "{text:?} {tool:?}");
+            assert_eq!(turn["turn"]["outcome"], expected, "{text:?} {tools:?}");
         });
     }
 }

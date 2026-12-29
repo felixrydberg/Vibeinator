@@ -34,8 +34,8 @@ by ID. Stop targets a specific turn. Reopening a task reads committed history.
 SQLite transactions (`owner_leases`) admit one owner
 per `(project_id, execution_root)` — either the project root or a task's isolated worktree under
 `VIBEINATOR_HOME/worktrees/<project-id>/<task-id>`. Within one Commander instance, regular
-chats on distinct tasks can share that lease. Only one chat per root can use workspace write
-access. Use separate worktrees for simultaneous writers. Workflow runs retain exclusive
+chats on distinct tasks can share that lease. Only one chat per root can have write
+access (`auto` or `workspace-write`). Use separate worktrees for simultaneous writers. Workflow runs retain exclusive
 access to their execution root. Hold the lease until the last chat exits.
 Persist stop requests by turn ID for that owner to observe
 across clients. Never signal a PID from storage. Detect abandoned owners conservatively. Do not
@@ -115,6 +115,14 @@ not cover the same command outside it.
 
 Only a user answer, a stored thread rule or the skill-folder rule can allow a request. A database
 constraint enforces this. Provider "always allow" options are never used.
+
+A turn that asked for permission counts as delivered, because only a provider that received the prompt
+can ask. Stopping it while it waits therefore needs no reconciliation.
+
+In the `auto` profile the provider reviews its own actions, so most of them never become a Commander
+request. The requests it does pass on follow the rules above. **Build** threads and workflow
+implementation turns use `auto`. Schema 18 adds it to the allowed profiles. The profile is sent with
+every turn, so a change between messages also applies to a resumed provider session.
 
 ## Guided workflows
 

@@ -124,6 +124,12 @@ fn plans_are_read_only_and_full_access_is_refused() {
         .contains("--permission-prompt-tool"));
     i.workflow_read_only = false;
     assert!(invocation(&i).contains(&"acceptEdits".into()));
+    i.interactive = true;
+    i.permission_profile = ProviderPermissionProfile::Auto;
+    let args = invocation(&i).join(" ");
+    assert!(args.contains("--permission-mode auto --permission-prompt-tool stdio"));
+    i.workflow_read_only = true;
+    assert!(invocation(&i).contains(&"plan".into()));
     for provider in [Codex, Claude, Antigravity] {
         let mut i = input(provider, Path::new("."));
         i.full_access = true;
@@ -230,7 +236,12 @@ fn codex_requests_get_single_use_answers_and_child_requests_never_hang() {
             allow,
             ..Default::default()
         };
-        let (r, _) = run(input(Codex, dir.path()), &mut answers);
+        let mut i = input(Codex, dir.path());
+        i.workflow_read_only = false;
+        if allow {
+            i.permission_profile = ProviderPermissionProfile::Auto
+        }
+        let (r, _) = run(i, &mut answers);
         assert_eq!(r.outcome, Completed, "{r:?}");
         let asked: Vec<_> = answers.asked.iter().map(|a| a.target.as_str()).collect();
         assert_eq!(
@@ -243,6 +254,10 @@ fn codex_requests_get_single_use_answers_and_child_requests_never_hang() {
         );
         assert!(answers.asked.iter().all(|a| a.outside_sandbox));
         let saw = saw(&dir);
+        let thread = &saw["saw"][2]["params"];
+        let reviewer = if allow { "auto_review" } else { "user" };
+        assert_eq!(thread["approvalsReviewer"], reviewer);
+        assert_eq!(thread["sandbox"], "workspace-write");
         let reply = |id: u64| {
             let all = saw["saw"].as_array().unwrap().iter();
             let mut found = all.filter(|m| m["id"] == id && m["method"].is_null());
@@ -299,6 +314,51 @@ fn a_waiting_request_can_be_withdrawn_or_cancelled() {
 }
 
 #[test]
+fn steady_output_does_not_postpone_an_answer() {
+    let dir = duplex(&format!(
+        r#"{CODEX}
+        let noise;
+        function start(){{
+            emit({{id:7,method:"item/commandExecution/requestApproval",params:{{threadId:thread,command:"x"}}}});
+            noise=setInterval(()=>emit({{method:"noise"}}),5);
+            setTimeout(()=>process.exit(3),4000).unref();
+        }}
+        function answered(){{clearInterval(noise);end()}}"#
+    ));
+    let (r, _) = run(input(Codex, dir.path()), &mut Answers::default());
+    assert_eq!(r.outcome, Completed, "{r:?}");
+}
+
+#[test]
+fn tool_arguments_are_cleaned_before_they_are_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut deep = json!({});
+    for _ in 0..80 {
+        deep = json!([deep])
+    }
+    let frame = |provider, args: &Value| match provider {
+        Claude => {
+            json!({"request":{"subtype":"can_use_tool","tool_name":"mcp__a__b","input":args}})
+        }
+        _ => json!({"method":"session/request_permission","params":{
+            "toolCall":{"name":"mcp__a__b","kind":"other","rawInput":{"nested":args}},
+            "options":[{"optionId":"b","kind":"allow_once"}]}}),
+    };
+    for provider in [Claude, Antigravity] {
+        let parse = |args: &Value| {
+            let input = input(provider, dir.path());
+            requests::parse(&input, &frame(provider, args), &HashMap::new()).unwrap()
+        };
+        let requests::Incoming::Ask(asked) = parse(&json!({"q":1,"password":"hunter2"})) else {
+            panic!("{provider} was refused")
+        };
+        assert!(asked.target.contains(r#""q":1"#), "{}", asked.target);
+        assert!(!asked.target.contains("hunter2"), "{}", asked.target);
+        assert!(matches!(parse(&deep), requests::Incoming::Refuse));
+    }
+}
+
+#[test]
 fn antigravity_answers_by_option_kind_and_reports_a_silent_decline() {
     let dir = duplex(
         r#"
@@ -318,7 +378,9 @@ fn antigravity_answers_by_option_kind_and_reports_a_silent_decline() {
             }
             if(m.id==="9"){
                 const allowed=m.result.outcome.optionId==="b";
-                update({sessionUpdate:"tool_call_update",toolCallId:"t",kind:"execute",status:allowed?"completed":"failed"});
+                update({sessionUpdate:"tool_call_update",toolCallId:"t",title:"npm test"});
+                update({sessionUpdate:"tool_call_update",toolCallId:"t",status:allowed?"completed":"failed"});
+                update({sessionUpdate:"tool_call_update",toolCallId:"t",content:[]});
                 if(allowed)update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Passed"}});
                 reply(prompt,{stopReason:"end_turn",usage:{inputTokens:10,outputTokens:3,cachedReadTokens:20,cachedWriteTokens:0,thoughtTokens:2,totalTokens:33}});
             }
@@ -332,20 +394,28 @@ fn antigravity_answers_by_option_kind_and_reports_a_silent_decline() {
         let mut i = input(Antigravity, dir.path());
         i.model = Some("fixture-low".into());
         i.workflow_read_only = false;
+        // In Auto, a request that Antigravity passes on still waits for the user.
+        if allow {
+            i.permission_profile = ProviderPermissionProfile::Auto
+        }
         let (r, events) = run(i, &mut answers);
         assert_eq!(r.outcome, Completed, "{r:?}");
         assert_eq!(answers.asked[0].target, "npm test");
         assert_eq!(text(&events), if allow { "Passed" } else { "" });
-        assert_eq!(
-            events.iter().any(|e| matches!(
-                e,
-                ProviderEvent::Tool {
-                    state: ActivityState::Failed,
-                    ..
-                }
-            )),
-            !allow
-        );
+        let tools: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ProviderEvent::Tool { kind, state, .. } => Some((*kind, *state)),
+                _ => None,
+            })
+            .collect();
+        let ended = if allow {
+            ActivityState::Completed
+        } else {
+            ActivityState::Failed
+        };
+        let command = ActivityKind::Command;
+        assert_eq!(tools, [(command, ActivityState::Started), (command, ended)]);
         let saw = saw(&dir);
         let methods: Vec<_> = saw["saw"]
             .as_array()
@@ -363,7 +433,8 @@ fn antigravity_answers_by_option_kind_and_reports_a_silent_decline() {
                 "session/prompt"
             ]
         );
-        assert_eq!(saw["saw"][2]["params"]["modeId"], "accept-edits");
+        let mode = if allow { "auto" } else { "accept-edits" };
+        assert_eq!(saw["saw"][2]["params"]["modeId"], mode);
         let usage = json!(events
             .iter()
             .find(|e| matches!(e, ProviderEvent::Result { .. })));

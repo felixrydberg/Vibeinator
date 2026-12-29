@@ -896,16 +896,16 @@ fn shares_one_root_across_chats_with_one_writer_and_stops_only_the_requested_tur
     let primary = open_with(home.path(), &api, Arc::new(NativeContext), recorder(&seen));
     let peer = open(home.path(), &api);
     let (project, reader) = project_task(&primary, root.path());
-    let writer = |title: &str| {
+    let writer = |title: &str, profile: &str| {
         ok(send(
             &primary,
-            json!({"type":"tasks.create","projectId":project,"title":title,"permissionProfile":"workspace-write"}),
+            json!({"type":"tasks.create","projectId":project,"title":title,"permissionProfile":profile}),
         ))["task"]["id"]
             .as_str()
             .unwrap()
             .to_owned()
     };
-    let (first, second) = (writer("First"), writer("Second"));
+    let (first, second) = (writer("First", "workspace-write"), writer("Second", "auto"));
     let run = |c: &Commander, task: &str, cancel: &Arc<AtomicBool>| {
         send_as(c, &id(), start(task, "codex", task), cancel)
     };

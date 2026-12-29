@@ -1042,7 +1042,7 @@ try {
     .locator(".message-content")
     .filter({ hasText: "Do not write a plan first." })
     .waitFor();
-  assert.equal(await page.locator("#permission-profile-select").inputValue(), "workspace-write");
+  assert.equal(await page.locator("#permission-profile-select").inputValue(), "auto");
   await page
     .locator(".message-content")
     .filter({ hasText: "Fake Codex first response." })
@@ -1083,6 +1083,22 @@ try {
   await page.locator(".approval-refused").getByText("Declined by Stop").waitFor();
   // The turn holds the folder until its provider is gone, and the next step needs to write there.
   await page.locator("#stop-turn").waitFor({ state: "hidden" });
+  // A turn that this window did not start has no local stream. Its refusal still shows here.
+  const refusals = await page.locator(".approval-refused li").count();
+  const elsewhere = page.evaluate(() =>
+    window.commander.dispatch(crypto.randomUUID(), {
+      type: "turns.start",
+      taskId: localStorage.getItem("commander.taskId"),
+      provider: "codex",
+      prompt: "Permission fixture",
+    }),
+  );
+  await approvalCard.getByRole("button", { name: "Decline" }).click();
+  await page.waitForFunction(
+    (count) => document.querySelectorAll(".approval-refused li").length === count + 1,
+    refusals,
+  );
+  assert.ok((await elsewhere).ok);
   // A second writer in the same folder is refused, and its text waits in the new thread.
   await build("Hold generation as the first writer");
   await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();

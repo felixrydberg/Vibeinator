@@ -97,7 +97,12 @@ Provider probes report installation, version, authentication state, supported se
 
 Configure a provider executable with `provider configure <provider> --executable <path>`. Use a bare command name resolved through PATH, such as `codex`, or an absolute executable path. Absolute paths can contain spaces. Do not append shell arguments. Use `--clear-executable` to restore the provider default.
 
-New tasks default to the `read-only` permission profile (Codex sandbox `read-only`, Claude `--permission-mode plan`, Antigravity [`plan` mode](https://antigravity.google/docs/cli/modes/)). Tasks can opt into `--permission-profile workspace-write` (Codex sandbox `workspace-write`, Claude `--permission-mode acceptEdits`, Antigravity `accept-edits` mode). The provider CLI enforces its own mode and decides when to ask.
+New tasks default to the `read-only` permission profile (Codex sandbox `read-only`, Claude `--permission-mode plan`, Antigravity [`plan` mode](https://antigravity.google/docs/cli/modes/)). Tasks can opt into two profiles that can edit files:
+
+- `auto` is the default for **Build** in the desktop app, including the implementation turn of a planned build. The provider reviews its own actions (Codex sandbox `workspace-write` with its `auto_review` reviewer, Claude `--permission-mode auto`, Antigravity `auto` mode). Claude and Antigravity can still pass a request on to you. Codex's reviewer decides by itself.
+- `workspace-write` allows file edits and asks you about other actions (Codex sandbox `workspace-write`, Claude `--permission-mode acceptEdits`, Antigravity `accept-edits` mode).
+
+You can change a thread's profile between messages. The next message uses it, also when it resumes the provider's session. It cannot change while a reply is running. The provider CLI enforces its own mode and decides when to ask.
 
 ### Answer permission requests
 
@@ -115,7 +120,7 @@ When a provider asks for permission, the turn waits. The desktop thread shows th
 
 ## Start a thread
 
-**New thread** (Ctrl+N) opens the new chat screen. Type a message and press Enter. Commander creates the thread, names it from the first line and sends the text as its first message. **Chat** is read-only. **Build** gives the thread workspace write access and starts without a plan. The project, provider, model and effort are shown under the message box. **Thread settings** holds the name, pinned instruction, finish condition, isolated worktree and planning options.
+**New thread** (Ctrl+N) opens the new chat screen. Type a message and press Enter. Commander creates the thread, names it from the first line and sends the text as its first message. **Chat** is read-only. **Build** gives the thread `auto` permissions and starts without a plan. The project, provider, model and effort are shown under the message box. **Thread settings** holds the name, pinned instruction, finish condition, isolated worktree and planning options.
 
 If the first message cannot be sent, the text stays in the new thread's message box. Unsent text on the new chat screen stays in memory for each project while the app is open.
 
@@ -144,8 +149,8 @@ CLI examples use explicit routes. Substitute the current task ID returned by eac
 
 Commander supports developing external repositories with pstack skills across Codex, Claude, and Antigravity:
 
-- **Permission profiles & pinned mode:** Pass `--permission-profile workspace-write`, `--pin "<instruction>"`, `--pin-path <abs-path>`, and `--finish-condition "<text>"` on `task create` or `task update`. Every turn records its profile, exact pinned preamble, and resolved path. `provider probe` reports pstack installation per provider.
-- **Parallel chats**. In the desktop app, open or create another chat and send a message while the first chat runs. Stop affects only the selected chat. Unsent drafts stay in memory while you switch chats. In one folder, separate chats can run together with at most one using workspace write access.
+- **Permission profiles & pinned mode:** Pass `--permission-profile <read-only|auto|workspace-write>`, `--pin "<instruction>"`, `--pin-path <abs-path>`, and `--finish-condition "<text>"` on `task create` or `task update`. Every turn records its profile, exact pinned preamble, and resolved path. `provider probe` reports pstack installation per provider.
+- **Parallel chats**. In the desktop app, open or create another chat and send a message while the first chat runs. Stop affects only the selected chat. Unsent drafts stay in memory while you switch chats. In one folder, separate chats can run together with at most one that can edit files.
 - **Parallel writers**. Give each writer a separate worktree. Use `task worktree create <task-id> [--base <branch>]`, `task worktree status <task-id>`, and `task worktree remove <task-id> [--dry-run]`. Worktrees live under `VIBEINATOR_HOME/worktrees/<project-id>/<task-id>` outside every project root. Removal refuses when the worktree is dirty.
 - **Cross-vendor panels & seat tasks:** Run `panel run <project-id> <prompt...> --providers codex,claude,antigravity --judge claude [--worktrees] [--base <branch>]` to fan out across sibling read-only `seat` tasks and hand results to a judge on another vendor. Create standalone seats with `task create <project-id> "<title>" --seat` and consume `chat ... --json` (which includes `assistantText`, `turn`, and `task`).
 - **Bounded recall:** Prepare a redacted, bounded recall packet with `recall <task-id> [--scope task|project] [--days <N>] [--query <text>]` and attach it to the next turn with `chat ... --recall <handoff-id>` or `continue ... --recall <handoff-id>`. Providers never read SQLite directly.

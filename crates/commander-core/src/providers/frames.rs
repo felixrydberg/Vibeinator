@@ -26,6 +26,8 @@ pub(super) struct Stream {
     usage: Option<ProviderUsageTotals>,
     agents: Tracker,
     by_item: HashMap<String, String>,
+    /// The kind and state each Antigravity tool call last reported. Updates may omit both.
+    calls: HashMap<String, (String, ActivityState)>,
     started: HashSet<String>,
     completed: HashSet<String>,
     emitted: HashSet<String>,
@@ -302,7 +304,7 @@ impl Stream {
                     let mut params = json!({
                         "cwd": input.cwd,
                         "approvalPolicy": if input.interactive {"on-request"} else {"never"},
-                        "approvalsReviewer": "user",
+                        "approvalsReviewer": if auto(input) {"auto_review"} else {"user"},
                         "sandbox": if write_access(input) {"workspace-write"} else {"read-only"},
                     });
                     if let Some(model) = &input.model {
@@ -572,7 +574,9 @@ impl Stream {
                     (2, method, params)
                 }
                 Some(2) => {
-                    let mode = if write_access(input) {
+                    let mode = if auto(input) {
+                        "auto"
+                    } else if write_access(input) {
                         "accept-edits"
                     } else {
                         "plan"
@@ -642,21 +646,27 @@ impl Stream {
                 }
             }
             "tool_call" | "tool_call_update" => {
-                let state = match string(&update["status"]) {
-                    "completed" => ActivityState::Completed,
-                    "failed" => ActivityState::Failed,
+                let id = string(&update["toolCallId"]);
+                let last = self.calls.get(id);
+                let state = match (update["status"].as_str(), last) {
+                    (Some("completed"), _) => ActivityState::Completed,
+                    (Some("failed"), _) => ActivityState::Failed,
+                    (None, Some((_, state))) => *state,
                     _ => ActivityState::Started,
                 };
-                let id = string(&update["toolCallId"]).to_owned();
-                let label = format!("{state:?}");
-                if self.by_item.insert(id, label.clone()) != Some(label) {
-                    let name = match string(&update["kind"]) {
+                let kind = match (update["kind"].as_str(), last) {
+                    (None, Some((kind, _))) => kind.clone(),
+                    (kind, _) => kind.unwrap_or_default().to_owned(),
+                };
+                if last.is_none_or(|(_, last)| *last != state) {
+                    let name = match kind.as_str() {
                         "execute" => "command",
                         "delete" | "move" => "file",
                         kind => kind,
                     };
                     events.extend([running(), tool(name, state)])
                 }
+                self.calls.insert(id.into(), (kind, state));
             }
             _ => (),
         }

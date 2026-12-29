@@ -141,12 +141,13 @@ for await (const line of createInterface({ input: process.stdin })) {
         {
             use std::os::unix::fs::PermissionsExt;
             let path = bin.join("codex");
+            let quote = |p: &PathBuf| p.display().to_string().replace('\'', r"'\''");
             fs::write(
                 &path,
                 format!(
                     "#!/bin/sh\nexec '{}' '{}' \"$@\"\n",
-                    node.display(),
-                    script.display()
+                    quote(&node),
+                    quote(&script)
                 ),
             )
             .unwrap();

@@ -179,7 +179,7 @@ impl Commander {
     ) -> Result<TurnSlot<'_>> {
         let key = (project.id.clone(), root.to_string());
         let task = chat.map(|t| t.id.clone());
-        let writer = chat.is_some_and(|t| t.permission_profile == Permission::WorkspaceWrite);
+        let writer = chat.is_some_and(|t| t.permission_profile != Permission::ReadOnly);
         let mut roots = self.leases.lock().expect("root reservations");
         let mut events = vec![];
         let lease = if let Some(existing) = roots.get_mut(&key) {

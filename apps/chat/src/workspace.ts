@@ -573,7 +573,8 @@ export function useWorkspace() {
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error));
     }
-    await loadApprovals(taskId);
+    // Another thread may have been opened since this render.
+    await loadApprovals(saved("taskId"));
   }
   function stop() {
     const id = operation?.id;

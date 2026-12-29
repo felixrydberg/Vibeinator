@@ -1,6 +1,7 @@
 //! Translates each provider's permission request to Commander's one request format, and
 //! Commander's allow or decline back to the provider's reply. No policy lives here.
 use super::*;
+use crate::credentials::sanitize_json_value;
 use commander_protocol::CommanderApprovalKind as Kind;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +43,12 @@ fn ask(kind: Kind, target: impl Into<String>, reason: Option<&str>) -> ApprovalR
             .filter(|r| !r.is_empty()),
         outside_sandbox: false,
     }
+}
+
+/// Shows a tool's arguments without credentials. Arguments that cannot be cleaned are refused.
+fn tool(name: &str, args: &Value, reason: Option<&str>) -> Option<ApprovalRequest> {
+    let (args, _) = sanitize_json_value(args).ok()?;
+    Some(ask(Kind::Other, format!("{name} {args}"), reason))
 }
 
 /// A command means something else in another folder, so the folder is part of what is approved.
@@ -98,9 +105,12 @@ pub(super) fn parse(
                 _ => (Kind::Other, None),
             };
             let reason = text(r, &["decision_reason", "description"]);
-            let mut request = match target {
-                Some(target) => ask(kind, target, reason),
-                None => ask(Kind::Other, format!("{name} {args}"), reason),
+            let request = match target {
+                Some(target) => Some(ask(kind, target, reason)),
+                None => tool(name, args, reason),
+            };
+            let Some(mut request) = request else {
+                return Some(Incoming::Refuse);
             };
             request.outside_sandbox = args["dangerouslyDisableSandbox"] == true;
             Incoming::Ask(request)
@@ -187,14 +197,10 @@ pub(super) fn parse(
                 ),
                 ("edit" | "delete", _, Some(path)) => ask(Kind::FileChange, path, None),
                 ("read", _, Some(path)) => ask(Kind::FileRead, path, None),
-                _ => ask(
-                    Kind::Other,
-                    format!(
-                        "{} {args}",
-                        text(call, &["name", "title"]).unwrap_or("Tool")
-                    ),
-                    None,
-                ),
+                _ => {
+                    let name = text(call, &["name", "title"]).unwrap_or("Tool");
+                    return Some(tool(name, args, None).map_or(Incoming::Refuse, Incoming::Ask));
+                }
             })
         }
     })

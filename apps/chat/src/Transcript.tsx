@@ -155,6 +155,14 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
     const node = view.current!;
     if (!hidden && attached.current) node.scrollTop = node.scrollHeight;
   }, [hidden, streams, current, app.events]);
+  // A turn from another client has no local stream and is not in this snapshot yet.
+  const refused = (
+    <Refused
+      approvals={app.approvals.filter(
+        (a) => a.taskId === current.task.id && !current.turns.some((t) => t.id === a.turnId),
+      )}
+    />
+  );
   return (
     <div
       id="messages"
@@ -179,7 +187,7 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
             </p>
           </div>
         )}
-        {stream && app.active && (
+        {stream && app.active ? (
           <>
             {"prompt" in app.active && app.active.prompt && (
               <Message role="user" text={app.active.prompt} author="You" />
@@ -205,12 +213,7 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
                 />
               );
             })}
-            <Refused
-              approvals={app.approvals.filter(
-                (a) =>
-                  a.taskId === current.task.id && !current.turns.some((t) => t.id === a.turnId),
-              )}
-            />
+            {refused}
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <span role="status" className="flex items-center gap-2">
                 <ActivityMark />
@@ -219,6 +222,8 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
               <ElapsedTime start={stream.start} />
             </div>
           </>
+        ) : (
+          refused
         )}
       </div>
     </div>

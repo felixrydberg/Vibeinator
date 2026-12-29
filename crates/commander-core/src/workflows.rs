@@ -497,7 +497,7 @@ impl Commander {
                 permission: if verify {
                     Permission::ReadOnly
                 } else {
-                    Permission::WorkspaceWrite
+                    Permission::Auto
                 },
                 prepared: &mut |db, tid, _| {
                     if first {

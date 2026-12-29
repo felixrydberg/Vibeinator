@@ -394,8 +394,12 @@ pub fn probe_provider(provider: ProviderId, executable: Option<&str>) -> Provide
 pub use usage::get_provider_usage;
 
 fn write_access(input: &RunProviderInput) -> bool {
-    !input.workflow_read_only
-        && input.permission_profile == ProviderPermissionProfile::WorkspaceWrite
+    !input.workflow_read_only && input.permission_profile != ProviderPermissionProfile::ReadOnly
+}
+
+/// The provider reviews actions itself and passes on only what it wants the user to decide.
+fn auto(input: &RunProviderInput) -> bool {
+    write_access(input) && input.permission_profile == ProviderPermissionProfile::Auto
 }
 
 fn invocation(input: &RunProviderInput) -> Vec<String> {
@@ -411,7 +415,9 @@ fn invocation(input: &RunProviderInput) -> Vec<String> {
             "--verbose",
             "--include-partial-messages",
             "--permission-mode",
-            if write_access(input) {
+            if auto(input) {
+                "auto"
+            } else if write_access(input) {
                 "acceptEdits"
             } else {
                 "plan"
@@ -580,6 +586,9 @@ async fn converse(
     let mut reader = BufReader::new(stdout);
     let mut line = vec![];
     let mut total = 0;
+    // Kept across reads, so steady output cannot postpone an answer.
+    let mut poll = tokio::time::interval(Duration::from_millis(50));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     stream.open(input);
     loop {
         if let Some(pipe) = &send {
@@ -598,7 +607,7 @@ async fn converse(
             read = bounded.read_until(b'\n', &mut line) => {
                 read.map_err(|_| Failure::Output)?;
             }
-            _ = tokio::time::sleep(Duration::from_millis(50)), if !waiting.is_empty() => {
+            _ = poll.tick(), if !waiting.is_empty() => {
                 let mut open = vec![];
                 for (id, frame) in waiting {
                     match approvals.answer(&id).map_err(Failure::Approval)? {

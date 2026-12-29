@@ -488,8 +488,11 @@ impl Commander {
             let run = slot.monitor(&tid, req, cancel, |signal| {
                 let mut record = |event: ProviderEvent| {
                     if let ProviderEvent::Tool { kind, state, .. } = &event {
-                        changed |=
-                            *kind == ActivityKind::File && *state == ActivityState::Completed;
+                        // A command can write files without reporting them, so it counts too.
+                        changed |= *state == ActivityState::Completed
+                            && (*kind == ActivityKind::File
+                                || *kind == ActivityKind::Command
+                                    && permit != Permission::ReadOnly);
                         tool_failed |= *state == ActivityState::Failed;
                     }
                     // Provider output proves delivery even when the local commit below fails.
@@ -530,9 +533,15 @@ impl Commander {
         if outcome == Outcome::Uncertain && evidence == Evidence::SpawnError {
             outcome = Outcome::Failed
         }
+        // Only a provider that received the prompt can ask for permission.
+        let asked = exists(
+            &self.db(),
+            "SELECT 1 FROM approvals WHERE turn_id=?",
+            [&tid],
+        )?;
         let delivery = if !submitted || evidence == Evidence::SpawnError {
             "not-delivered"
-        } else if terminal || text_seen {
+        } else if terminal || text_seen || asked {
             "delivered"
         } else {
             "uncertain"
