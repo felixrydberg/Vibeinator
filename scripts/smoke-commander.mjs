@@ -1151,7 +1151,8 @@ try {
   await reply.locator("table td").filter({ hasText: "renamed" }).waitFor();
   await page.locator("#chat-tokens").getByText("2 tok", { exact: true }).waitFor();
   assert.equal(await reply.locator("h2").textContent(), "Result");
-  assert.equal(await reply.locator("ul ul li").textContent(), "☑ nested task");
+  assert.equal(await reply.locator("ul ul li").textContent(), " nested task");
+  assert.equal(await reply.locator("ul ul li [aria-label='Done']").count(), 1);
   assert.equal(await reply.locator("p code").textContent(), "inline code");
   assert.match(await reply.locator("pre code").textContent(), /\n  indented\(\);/);
   assert.equal(await reply.locator("img, b").count(), 0);

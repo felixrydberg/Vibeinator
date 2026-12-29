@@ -40,9 +40,16 @@ const Block = memo(function Block({ text, links }: { text: string; links: boolea
         // Text only, so a linked badge can't nest one anchor in another.
         img: ({ src, alt }) => (src ? `${alt || "image"} (${src})` : alt || "image"),
         // A task-list checkbox is a control, which a plan button can't contain.
-        input: ({ checked }) => (checked ? "☑" : "☐"),
+        input: ({ checked }) => (
+          <span
+            className="markdown-check"
+            role="img"
+            aria-label={checked ? "Done" : "Not done"}
+            data-checked={checked || undefined}
+          />
+        ),
         table: ({ node: _node, ...props }) => (
-          <div className="overflow-x-auto">
+          <div className="markdown-table">
             <table {...props} />
           </div>
         ),

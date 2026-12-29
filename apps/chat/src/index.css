@@ -156,7 +156,7 @@
 .markdown > * + *,
 .markdown li > * + *,
 .markdown blockquote > * + * {
-  margin-top: 0.6em;
+  margin-top: 0.75em;
 }
 .markdown h1,
 .markdown h2,
@@ -165,6 +165,10 @@
 .markdown h5,
 .markdown h6 {
   font-weight: 600;
+  line-height: 1.35;
+}
+.markdown > * + :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 1.4em;
 }
 .markdown h1 {
   font-size: 1.15em;
@@ -181,49 +185,133 @@
 }
 .markdown ul {
   list-style: disc;
-  padding-left: 1.5em;
+  padding-left: 1.4em;
 }
 .markdown ol {
   list-style: decimal;
-  padding-left: 1.5em;
+  padding-left: 1.4em;
+}
+.markdown li + li,
+.markdown li > :is(ul, ol) {
+  margin-top: 0.25em;
+}
+.markdown li::marker {
+  color: var(--muted-foreground);
 }
 .markdown .task-list-item {
   list-style: none;
 }
-.markdown blockquote {
-  border-left: 2px solid var(--border);
-  padding-left: 0.8em;
+/* Sits in the bullet gutter, so task text lines up with other list items. */
+.markdown-check {
+  /* Floated so the space before the text collapses and is not struck through. */
+  float: left;
+  position: relative;
+  width: 1em;
+  height: 1em;
+  margin: calc(0.5lh - 0.5em) 0.4em 0 -1.4em;
+  background: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--muted-foreground) 70%, var(--background));
+  border-radius: 3px;
+}
+.markdown-check[data-checked] {
+  background: color-mix(in srgb, var(--muted-foreground) 70%, var(--background));
+}
+.markdown-check[data-checked]::after {
+  content: "";
+  position: absolute;
+  inset: 0.08em 0.28em 0.2em;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+/* A done task is dimmed and struck through. A tight list marks the li, a loose one its paragraph. */
+.markdown :is(li, p):has(> .markdown-check[data-checked]) {
   color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+/* Only an inline-block stops the strikethrough from reaching nested items. */
+.markdown li:has(> .markdown-check[data-checked]) > :is(ul, ol) {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+  color: var(--foreground);
+}
+.markdown blockquote {
+  border-left: 3px solid var(--input);
+  padding-left: 0.9em;
+  color: var(--muted-foreground);
+}
+.markdown hr {
+  margin-block: 1.4em;
 }
 .markdown a {
   text-decoration: underline;
+  text-decoration-color: var(--muted-foreground);
+  text-underline-offset: 3px;
+}
+.markdown a:hover {
+  text-decoration-color: currentColor;
 }
 .markdown code {
   font-family: var(--font-mono);
   font-size: var(--text-ui-sm);
   background: var(--muted);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 0.1em 0.3em;
+  padding: 0.1em 0.35em;
 }
 .markdown pre {
   overflow-x: auto;
   white-space: pre;
   overflow-wrap: normal;
-  background: var(--muted);
-  border-radius: var(--radius-md);
-  padding: 0.7em 0.9em;
+  line-height: 1.6;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 0.85em 1em;
 }
 .markdown pre code {
   background: none;
+  border: 0;
   padding: 0;
 }
+.markdown-table {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
 .markdown table {
+  width: 100%;
   border-collapse: collapse;
   overflow-wrap: normal;
 }
 .markdown th,
 .markdown td {
-  border: 1px solid var(--border);
-  padding: 0.3em 0.7em;
+  padding: 0.5em 1em;
   text-align: left;
+  vertical-align: top;
+}
+.markdown th {
+  background: var(--muted);
+  font-size: var(--text-ui-sm);
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.markdown tbody tr {
+  border-top: 1px solid var(--border);
+}
+/* The app-wide thin scrollbar draws arrow buttons on Windows. Use a bare thumb inside blocks. */
+.markdown pre,
+.markdown-table {
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.markdown pre::-webkit-scrollbar,
+.markdown-table::-webkit-scrollbar {
+  height: 8px;
+}
+.markdown pre::-webkit-scrollbar-thumb,
+.markdown-table::-webkit-scrollbar-thumb {
+  background: var(--input);
+  border-radius: 4px;
 }
