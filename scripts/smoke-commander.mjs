@@ -1142,11 +1142,8 @@ try {
     shell.openExternal = async (url) => void globalThis.smokeOpened.push(url);
   });
   await page.locator("#new-task").click();
-  await page.locator("#task-title-input").fill("Markdown thread");
-  await page.locator("#task-submit").click();
-  await page.locator("#task-title").getByText("Markdown thread").waitFor();
-  await page.locator("#prompt").fill("Markdown fixture **as typed**");
-  await page.locator("#send-turn").click();
+  await newChat().fill("Markdown fixture **as typed**");
+  await newChat().press("Enter");
   const reply = page.locator(".message[data-role='assistant'] .message-content").last();
   await reply.locator("table td").filter({ hasText: "renamed" }).waitFor();
   await page.locator("#chat-tokens").getByText("2 tok", { exact: true }).waitFor();
