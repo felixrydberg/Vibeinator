@@ -14,6 +14,7 @@ pub const PROVIDER_IDS: &[ProviderId] = &[
 
 pub const PROVIDER_PERMISSION_PROFILES: &[ProviderPermissionProfile] = &[
     ProviderPermissionProfile::ReadOnly,
+    ProviderPermissionProfile::Auto,
     ProviderPermissionProfile::WorkspaceWrite,
 ];
 
@@ -66,6 +67,8 @@ impl FromStr for ProviderId {
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderPermissionProfile {
     ReadOnly,
+    /// Workspace write, with the provider's own reviewer deciding what needs the user.
+    Auto,
     WorkspaceWrite,
 }
 
@@ -73,6 +76,7 @@ impl ProviderPermissionProfile {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
+            Self::Auto => "auto",
             Self::WorkspaceWrite => "workspace-write",
         }
     }
@@ -90,8 +94,9 @@ impl FromStr for ProviderPermissionProfile {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "read-only" => Ok(Self::ReadOnly),
+            "auto" => Ok(Self::Auto),
             "workspace-write" => Ok(Self::WorkspaceWrite),
-            _ => Err("must be one of read-only, workspace-write"),
+            _ => Err("must be one of read-only, auto, workspace-write"),
         }
     }
 }
@@ -329,6 +334,8 @@ pub enum ActivityState {
 pub enum ApprovalState {
     Required,
     Denied,
+    Allowed,
+    Expired,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

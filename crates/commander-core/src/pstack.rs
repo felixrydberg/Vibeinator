@@ -39,6 +39,16 @@ pub fn resolve_user_home(explicit_home: Option<&str>) -> PathBuf {
     resolve_path(&candidate)
 }
 
+/// Where providers keep installed skills, relative to the user's home.
+pub const SKILL_FOLDERS: &[&str] = &[
+    ".agents/skills",
+    ".claude/plugins",
+    ".claude/skills",
+    ".codex/skills",
+    ".gemini/config/plugins",
+    ".gemini/config/skills",
+];
+
 fn candidate_paths_for_provider(provider: ProviderId, user_home: &Path) -> Vec<PathBuf> {
     match provider {
         ProviderId::Antigravity => vec![

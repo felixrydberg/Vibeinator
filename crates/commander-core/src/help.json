@@ -36,7 +36,7 @@
     {
       "name": "task create",
       "summary": "Create a task with its objective, finish condition, permission profile, kind, and optional pinned mode.",
-      "usage": "commander task create <project-id> <title...> [--objective <text>] [--finish-condition <text>] [--permission-profile <read-only|workspace-write>] [--kind <standard|seat>|--seat] [--pin <instruction>] [--pin-path <abs-path>]"
+      "usage": "commander task create <project-id> <title...> [--objective <text>] [--finish-condition <text>] [--permission-profile <read-only|auto|workspace-write>] [--kind <standard|seat>|--seat] [--pin <instruction>] [--pin-path <abs-path>]"
     },
     {
       "name": "task show",
@@ -61,7 +61,7 @@
     {
       "name": "task update",
       "summary": "Update a task title, objective, finish condition, status, permission profile, or pinned mode.",
-      "usage": "commander task update <task-id> [--title <title>] [--objective <text>] [--finish-condition <text>] [--status <status>] [--permission-profile <read-only|workspace-write>] [--pin <instruction>] [--pin-path <abs-path>|--clear-pin-path]"
+      "usage": "commander task update <task-id> [--title <title>] [--objective <text>] [--finish-condition <text>] [--status <status>] [--permission-profile <read-only|auto|workspace-write>] [--pin <instruction>] [--pin-path <abs-path>|--clear-pin-path]"
     },
     {
       "name": "task worktree create",
@@ -157,6 +157,21 @@
       "name": "stop",
       "summary": "Request stop for one active turn.",
       "usage": "commander stop <turn-id>"
+    },
+    {
+      "name": "approvals list",
+      "summary": "List permission requests waiting for an answer, or every request in one task.",
+      "usage": "commander approvals list [task-id] [--json]"
+    },
+    {
+      "name": "approvals allow",
+      "summary": "Allow one request once, or the same exact action for the rest of the thread.",
+      "usage": "commander approvals allow <approval-id> [--thread]"
+    },
+    {
+      "name": "approvals decline",
+      "summary": "Decline one permission request.",
+      "usage": "commander approvals decline <approval-id>"
     },
     {
       "name": "reconcile",

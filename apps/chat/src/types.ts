@@ -1,6 +1,8 @@
 import type { createStream } from "./liveStream.ts";
 import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import type {
+  CommanderApproval,
+  CommanderApprovalAnswer,
   CommanderResult,
   CommanderCommand,
   CommanderValue,
@@ -51,6 +53,9 @@ export type Workspace = {
   ) => Promise<void>;
   run: (command: CommanderCommand) => Promise<CommanderValue>;
   stop: () => void;
+  /** Pending requests in every thread, and the full list for the open one. */
+  approvals: readonly CommanderApproval[];
+  answerApproval: (id: string, answer: CommanderApprovalAnswer) => Promise<void>;
   busy: boolean;
   runningTasks: ReadonlyMap<string, CommanderTask>;
   unreadTasks: ReadonlyMap<string, CommanderTask>;

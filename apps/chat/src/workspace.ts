@@ -1,6 +1,8 @@
 import { createStream } from "./liveStream.ts";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type {
+  CommanderApproval,
+  CommanderApprovalAnswer,
   CommanderCommand,
   CommanderEvent,
   CommanderMessage,
@@ -105,6 +107,32 @@ export function useWorkspace() {
   const pending = useRef(new Map<string, Operation>());
   const [operations, setOperations] = useState<Operation[]>([]);
   const [unreadTasks, setUnreadTasks] = useState<ReadonlyMap<string, CommanderTask>>(new Map());
+  const [approvals, setApprovals] = useState<readonly CommanderApproval[]>([]);
+  const approvalsVersion = useRef(0);
+  // A workflow can run its turn in a planner's hidden task, so those are read too.
+  const openTasks = useRef<ReadonlySet<string>>(new Set());
+  const loadApprovals = useCallback(async () => {
+    const ticket = ++approvalsVersion.current;
+    try {
+      const lists = await Promise.all([
+        dispatch({ type: "approvals.list" }),
+        ...[...openTasks.current].map((taskId) => dispatch({ type: "approvals.list", taskId })),
+      ]);
+      if (ticket !== approvalsVersion.current) return;
+      const all = lists.flatMap((value) => ("approvals" in value ? value.approvals : []));
+      setApprovals([...new Map(all.map((item) => [item.id, item])).values()]);
+    } catch (error) {
+      if (ticket === approvalsVersion.current) notify(String(error));
+    }
+  }, []);
+  useEffect(() => {
+    const { task, workflow } = selection.current ?? {};
+    openTasks.current = new Set([
+      ...(task ? [task.id] : []),
+      ...(workflow?.plans.map((plan) => plan.taskId) ?? []),
+    ]);
+    void loadApprovals();
+  }, [loadApprovals, selection]);
   const setProvider = useCallback((id: CommanderProvider) => {
     choose(id);
     setModel("");
@@ -324,6 +352,13 @@ export function useWorkspace() {
     if (openingTaskId.current === selection.current?.task.id) openingTaskId.current = null;
   }, [selection]);
   const onCommanderEvent = useEffectEvent((event: CommanderEvent) => {
+    // Another client's turn can wait for an answer here too.
+    if (
+      event.type === "turn.approval" ||
+      event.type === "turn.finished" ||
+      event.type === "turn.recovered"
+    )
+      void loadApprovals();
     const request = pending.current.get(event.requestId);
     if (!request) return;
     if (event.type === "turn.text.delta" || event.type === "turn.text.part") {
@@ -537,6 +572,15 @@ export function useWorkspace() {
       throw Error("Install pstack for a provider, then turn Set up pstack off and on again.");
     await startThread({ projectId, title: "Set up pstack" }, { provider: route }, setupPrompt);
   }
+  async function answerApproval(approvalId: string, answer: CommanderApprovalAnswer) {
+    // Not run(): the turn that asked is still the active operation.
+    try {
+      await dispatch({ type: "approvals.answer", approvalId, answer });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    }
+    await loadApprovals();
+  }
   function stop() {
     const id = operation?.id;
     if (!id || !pending.current.has(id)) return;
@@ -554,6 +598,11 @@ export function useWorkspace() {
   for (const { origin } of operations) {
     if (origin) runningTasks.set(origin.task.id, origin.task);
   }
+  // A workflow can run its turn in a planner's hidden task. Show the request in its open thread.
+  const threads = [selection.current, ...operations.map((op) => op.origin)];
+  const threadOf = (id: string) =>
+    threads.find((thread) => thread?.workflow?.plans.some((plan) => plan.taskId === id))?.task.id ??
+    id;
   const app: Workspace = {
     ...selection,
     archivedOnly,
@@ -580,6 +629,8 @@ export function useWorkspace() {
     setupPstack,
     startThread,
     stop,
+    approvals: approvals.map((item) => Object.assign({}, item, { taskId: threadOf(item.taskId) })),
+    answerApproval,
     refresh,
     selectProject: async (id) => {
       if (!app.navigationLocked) {

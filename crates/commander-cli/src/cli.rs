@@ -104,6 +104,7 @@ fn option(name: &str, value: &str, command: &str) -> Result<(&'static str, Value
         "pstack" => ("pstack", json!(true)),
         "allow-workspace-write" | "workspace-write" => ("allowWorkspaceWrite", json!(true)),
         "turn" => ("turnId", json!(value)),
+        "thread" => ("answer", json!("allow-thread")),
         _ => return Err(format!("Unsupported option --{name}")),
     };
     Ok(pair)
@@ -236,6 +237,12 @@ pub fn parse(
             "",
         ),
         "stop" => ("turns.stop", "turnId", "", "", ""),
+        "approval" | "approvals" => match next() {
+            "list" => ("approvals.list", "", "taskId", "", ""),
+            "allow" => ("approvals.allow", "approvalId", "", "", "thread"),
+            "decline" => ("approvals.decline", "approvalId", "", "", ""),
+            _ => return Err("Unknown approvals command".into()),
+        },
         "reconcile" => ("turns.reconcile", "turnId resolution", "evidence", "", ""),
         "panel" | "panels" => match next() {
             "run" => (
@@ -332,7 +339,7 @@ pub fn parse(
         }
     } else if !words.is_empty() {
         raw[text] = json!(words.join(" "));
-    } else if command != "turns.continue" && command != "help" {
+    } else if !matches!(command, "turns.continue" | "help" | "approvals.list") {
         if !matches!(text, "prompt" | "currentRequest") {
             return Err(format!("Missing {text}"));
         }
@@ -364,6 +371,18 @@ pub fn parse(
                         .unwrap()
                         .entry("fallbacks")
                         .or_insert(json!([]));
+                }
+                "approvals.allow" | "approvals.decline" => {
+                    let default = if command == "approvals.allow" {
+                        "allow-once"
+                    } else {
+                        "decline"
+                    };
+                    raw["type"] = json!("approvals.answer");
+                    raw.as_object_mut()
+                        .unwrap()
+                        .entry("answer")
+                        .or_insert(json!(default));
                 }
                 "summaries.get" | "summaries.refresh" => {
                     raw = json!({"type":command,"scope":{"kind":raw["kind"],"id":raw["id"]}})
@@ -415,8 +434,28 @@ mod tests {
         );
     }
     #[test]
+    fn answers_approvals_and_never_widens_a_decline() {
+        for (args, answer) in [
+            ("approvals allow a", "allow-once"),
+            ("approvals allow a --thread", "allow-thread"),
+            ("approvals decline a", "decline"),
+        ] {
+            assert_eq!(
+                command(args).unwrap(),
+                json!({"type":"approvals.answer","approvalId":"a","answer":answer})
+            );
+        }
+        assert_eq!(
+            command("approvals list").unwrap(),
+            json!({"type":"approvals.list"})
+        );
+        assert_eq!(command("approvals list t").unwrap()["taskId"], "t");
+    }
+    #[test]
     fn rejects_invalid_and_conflicting_flags() {
         for args in [
+            "approvals decline a --thread",
+            "approvals allow",
             "task overview t --root .",
             "project list --json --json",
             "workflow implement t p --implementer codex",

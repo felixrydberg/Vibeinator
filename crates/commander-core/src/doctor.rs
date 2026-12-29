@@ -185,7 +185,7 @@ pub async fn run_project_doctor(
 
     let write_tasks = tasks
         .iter()
-        .filter(|t| t.permission_profile == CommanderPermissionProfile::WorkspaceWrite)
+        .filter(|t| t.permission_profile != CommanderPermissionProfile::ReadOnly)
         .count();
     let read_only_tasks = tasks.len() - write_tasks;
     checks.push(CommanderDoctorCheck {
@@ -196,10 +196,10 @@ pub async fn run_project_doctor(
             CommanderDoctorStatus::Warn
         },
         detail: format!(
-            "New tasks default to read-only. Current tasks: {write_tasks} workspace-write, {read_only_tasks} read-only."
+            "New tasks default to read-only. Current tasks: {write_tasks} auto or workspace-write, {read_only_tasks} read-only."
         ),
         fix: (write_tasks == 0).then(|| {
-            "Pass --permission-profile workspace-write on tasks that should edit files and run verification commands.".to_owned()
+            "Pass --permission-profile auto or workspace-write on tasks that should edit files and run verification commands.".to_owned()
         }),
     });
 

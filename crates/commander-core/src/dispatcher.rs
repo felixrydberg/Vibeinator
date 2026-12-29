@@ -27,6 +27,7 @@ use CommanderCommand as C;
 use CommanderSummaryScope as Scope;
 use CommanderValue as V;
 use ProviderPermissionProfile as Permission;
+mod approvals;
 mod history;
 mod ownership;
 mod panels;
@@ -164,6 +165,7 @@ pub struct Commander {
     context: Arc<dyn ContextApi>,
     quota: UsageCacheReader<FetchUsage>,
     publish: Publisher,
+    closing: AtomicBool,
 }
 pub fn open_commander(home: &Path, publish: Publisher) -> std::result::Result<Commander, String> {
     open_with_apis(
@@ -191,6 +193,7 @@ pub fn open_with_apis(
         context,
         quota,
         publish,
+        closing: AtomicBool::new(false),
     };
     commander
         .write(recover_dead_owners_on_open)
@@ -270,6 +273,11 @@ impl Commander {
             | C::TurnsHandoff { .. }
             | C::TurnsContinue { .. } => self.start_turn(req, cmd, cancel, None),
             C::TurnsStop { turn_id } => self.stop(req, &turn_id),
+            C::ApprovalsList { task_id } => self.approvals(task_id.as_deref()),
+            C::ApprovalsAnswer {
+                approval_id,
+                answer,
+            } => self.answer_approval(req, &approval_id, answer),
             C::TurnsReconcile {
                 turn_id,
                 resolution,
