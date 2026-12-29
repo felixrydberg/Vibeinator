@@ -116,6 +116,11 @@ not cover the same command outside it.
 Only a user answer, a stored thread rule or the skill-folder rule can allow a request. A database
 constraint enforces this. Provider "always allow" options are never used.
 
+Hidden planners and panel seats cannot ask. Reading their own project or
+`~/.agents/pstack-models.md` is answered without saving a request. Antigravity ends a turn when a
+command is declined, so these turns are told to use file tools, and one that stops at a refusal is
+failed. A plan with no reply is failed and carries the reason.
+
 A turn that asked for permission counts as delivered, because only a provider that received the prompt
 can ask. Stopping it while it waits therefore needs no reconciliation.
 
