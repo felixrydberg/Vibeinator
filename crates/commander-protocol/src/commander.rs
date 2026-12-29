@@ -1159,6 +1159,7 @@ pub enum CommanderApprovalAnswer {
 }
 
 /// Who closed a request. Only `user`, `thread-rule` and `skill-folder` can allow one.
+/// A hidden turn's reads of its own project are not saved as requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommanderApprovalDecider {

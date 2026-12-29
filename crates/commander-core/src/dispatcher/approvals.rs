@@ -94,8 +94,8 @@ fn inside(folder: &Path, cwd: &str, target: &str) -> bool {
     )
 }
 
-pub(super) fn hidden_may_read(home: &Path, cwd: &str, target: &str) -> bool {
-    inside(Path::new(cwd), cwd, target) || inside(&home.join(PSTACK_SETTINGS), cwd, target)
+pub(super) fn is_pstack_settings(home: &Path, cwd: &str, target: &str) -> bool {
+    inside(&home.join(PSTACK_SETTINGS), cwd, target)
 }
 
 pub(super) fn in_skill_folder(home: &Path, cwd: &str, target: &str) -> bool {
@@ -136,7 +136,10 @@ impl Broker<'_> {
         } else if self.read_only && ask.kind != Kind::FileRead {
             (State::Declined, Some(Decider::ReadOnly))
         } else if ask.kind == Kind::FileRead
-            && in_skill_folder(&resolve_user_home(None), self.cwd, target)
+            && (in_skill_folder(&resolve_user_home(None), self.cwd, target)
+                // pstack playbooks read it, and a hidden turn cannot ask.
+                || !self.interactive
+                    && is_pstack_settings(&resolve_user_home(None), self.cwd, target))
         {
             (State::Allowed, Some(Decider::SkillFolder))
         } else if !self.interactive || target.encode_utf16().count() > MAX_TARGET {
@@ -158,11 +161,12 @@ impl Broker<'_> {
         let target = redact(&ask.target);
         // A rule must match exactly, so text with a removed credential cannot carry one.
         let rule = ask.kind != Kind::Other && target == ask.target;
-        // A hidden turn may read its own project, as providers mostly do without asking,
-        // and the settings file pstack tells them to read. Neither is a permission request.
+        // A hidden turn may read its own project, as providers mostly do without asking.
+        // That is the one allow that is not saved as a request.
         if !self.interactive
             && ask.kind == Kind::FileRead
-            && hidden_may_read(&resolve_user_home(None), self.cwd, &ask.target)
+            && inside(Path::new(self.cwd), self.cwd, &ask.target)
+            && !stopped(&self.commander.db(), self.turn)?
         {
             return Ok((String::new(), Some(true)));
         }

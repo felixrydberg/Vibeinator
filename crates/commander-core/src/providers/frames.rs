@@ -622,7 +622,7 @@ impl Stream {
                     });
                     // A hidden turn that stops at a refusal has only announced what it would do.
                     let cut_off = self.declined && !input.interactive;
-                    let status = if r["stopReason"] == "end_turn" && !cut_off {
+                    let status = if r["stopReason"] == "end_turn" && !cut_off && !self.quota {
                         Success
                     } else {
                         Error
@@ -646,6 +646,10 @@ impl Stream {
             "agent_message_chunk" => {
                 if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
                     self.declined = false;
+                    // Antigravity reports a spent quota as reply text and then succeeds.
+                    self.quota |= text
+                        .trim_start()
+                        .starts_with("\u{26a0} Individual quota reached");
                     events.extend([
                         running(),
                         ProviderEvent::TextDelta {

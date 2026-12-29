@@ -113,13 +113,15 @@ and the end of a turn expire pending rows. The original request stays in the own
 the redacted command or path is stored, and a redacted request cannot become a thread rule. A rule given inside the provider's sandbox does
 not cover the same command outside it.
 
-Only a user answer, a stored thread rule or the skill-folder rule can allow a request. A database
-constraint enforces this. Provider "always allow" options are never used.
+Only a user answer, a stored thread rule or the skill-folder rule can allow a saved request. A
+database constraint enforces this. The one other allow is a hidden turn reading its own project,
+which is not saved. Provider "always allow" options are never used.
 
-Hidden planners and panel seats cannot ask. Reading their own project or
-`~/.agents/pstack-models.md` is answered without saving a request. Antigravity ends a turn when a
+Hidden planners and panel seats cannot ask. They may read their own project, ignored files such as
+`.env` included, and the skill-folder rule also covers `~/.agents/pstack-models.md` for them. Antigravity ends a turn when a
 command is declined, so these turns are told to use file tools, and one that stops at a refusal is
-failed. A plan with no reply is failed and carries the reason.
+failed. A plan with no reply is failed and carries the reason. Antigravity reports a spent quota as reply text
+and then succeeds, so that notice fails the turn too.
 
 A turn that asked for permission counts as delivered, because only a provider that received the prompt
 can ask. Stopping it while it waits therefore needs no reconciliation.

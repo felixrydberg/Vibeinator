@@ -770,3 +770,28 @@ fn a_hidden_antigravity_turn_cut_off_by_a_refusal_fails_and_is_told_to_skip_the_
         assert!(prompt.contains("shell"), "{prompt}");
     }
 }
+
+#[test]
+fn antigravity_quota_notice_sent_as_a_reply_fails_the_turn() {
+    let dir = duplex(
+        r#"
+        const reply=(m,result)=>emit({jsonrpc:"2.0",id:m.id,result});
+        function on(m){
+            if(m.method==="initialize")reply(m,{protocolVersion:1});
+            if(m.method==="session/new")reply(m,{sessionId:"s1"});
+            if(m.method==="session/set_mode")reply(m,{});
+            if(m.method==="session/prompt"){
+                const text="\n\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits.\n";
+                emit({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s1",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
+                reply(m,{stopReason:"end_turn"});
+            }
+        }"#,
+    );
+    let (r, events) = run(input(Antigravity, dir.path()), &mut Answers::default());
+    assert_eq!(
+        (r.outcome, r.quota_exhausted),
+        (Failed, Some(true)),
+        "{r:?}"
+    );
+    assert!(text(&events).contains("Individual quota reached"));
+}
