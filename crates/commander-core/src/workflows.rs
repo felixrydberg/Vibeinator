@@ -8,6 +8,8 @@ pub(super) struct WorkflowTurn<'a> {
     pub request: &'a str,
     pub root: &'a str,
     pub permission: Permission,
+    /// Set for fallbacks: host quota cannot authorize a guest turn.
+    pub host_only: bool,
     pub prepared: &'a mut Prepared<'a>,
     pub finished: &'a mut Finished<'a>,
 }
@@ -171,6 +173,7 @@ impl Commander {
                 request: req,
                 root: root(&task, &project),
                 permission: Permission::ReadOnly,
+                host_only: false,
                 prepared: &mut |db, turn, resumable| {
                     db.execute(
                         "UPDATE workflow_plans SET turn_id=? WHERE task_id=?",
@@ -520,6 +523,7 @@ impl Commander {
                 } else {
                     Permission::Auto
                 },
+                host_only: !first,
                 prepared: &mut |db, tid, _| {
                     if first {
                         receipt(db, req, &fingerprint, &entry.id)?

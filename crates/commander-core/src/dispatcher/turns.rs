@@ -352,6 +352,12 @@ impl Commander {
         let (_lease, guest) =
             crate::sandbox::turn_target(&self.home, &task_info, std::path::Path::new(&p.root_path))
                 .map_err(|e| fault("SANDBOX_UNAVAILABLE", e))?;
+        // Checked under the lease: a sandbox may have appeared since the quota check.
+        ensure(
+            guest.is_none() || hook.as_ref().is_none_or(|h| !h.host_only),
+            "SANDBOX_UNAVAILABLE",
+            "Sandboxed threads do not use host-quota fallbacks.",
+        )?;
         let sandbox_id = guest.as_ref().map(|vm| vm.id.to_string());
         if request.resume {
             ensure(

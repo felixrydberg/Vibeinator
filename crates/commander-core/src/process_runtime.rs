@@ -454,6 +454,11 @@ pub fn resolve_executable(command: &str, options: &ExecutableLookupOptions) -> O
         .iter()
         .map(|d| resolve_against(&cwd_norm, d))
         .collect();
+    // A link outside an excluded root may still lead into it.
+    let real_excluded: Vec<PathBuf> = excluded
+        .iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .collect();
 
     let names = executable_name_candidates(
         command,
@@ -500,7 +505,15 @@ pub fn resolve_executable(command: &str, options: &ExecutableLookupOptions) -> O
         for name in &names {
             let candidate = Path::new(&dir).join(name);
             let candidate_str = candidate.to_string_lossy().into_owned();
-            if is_executable_file_in(&candidate_str, platform, &cwd_norm, &path_exts) {
+            if is_executable_file_in(&candidate_str, platform, &cwd_norm, &path_exts)
+                && !std::fs::canonicalize(resolve_against(&cwd_norm, &candidate)).is_ok_and(
+                    |real| {
+                        real_excluded
+                            .iter()
+                            .any(|ex| is_same_or_inside(ex, &real, platform))
+                    },
+                )
+            {
                 return Some(candidate_str);
             }
         }
@@ -1414,6 +1427,47 @@ mod tests {
             pid
         };
         assert_eq!(inspect_process(dead_pid), ProcessPresence::Dead);
+    }
+
+    #[test]
+    fn rejects_a_linked_path_entry_leading_into_an_excluded_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, link) = (dir.path().join("root"), dir.path().join("link"));
+        std::fs::create_dir(&root).unwrap();
+        let name = if cfg!(windows) { "demo.exe" } else { "demo" };
+        std::fs::write(root.join(name), "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            std::fs::set_permissions(root.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+            symlink(&root, &link).unwrap();
+        }
+        // A junction needs no privilege, unlike a Windows symlink.
+        #[cfg(windows)]
+        assert!(StdCommand::new(resolve_windows_comspec(&current_env_map()))
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([&link, &root])
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .success());
+
+        let resolve = |excluded: PathBuf| {
+            resolve_executable(
+                "demo",
+                &ExecutableLookupOptions {
+                    env: Some(EnvMap::from([(
+                        "PATH".to_owned(),
+                        link.to_string_lossy().into_owned(),
+                    )])),
+                    excluded_directories: vec![excluded],
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(resolve(root.clone()), None);
+        // A link whose target is outside every excluded root still resolves.
+        assert!(resolve(dir.path().join("other")).is_some());
     }
 
     #[test]
