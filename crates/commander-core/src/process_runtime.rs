@@ -1249,11 +1249,12 @@ async fn wait_for_child_close(child: &mut Child, timeout: Duration) -> bool {
 }
 
 /// Handles to a root process and its descendants. An open handle keeps its PID from being reused,
-/// so a later scan cannot take a stranger for a member. `None` marks one that had already exited.
+/// so a later scan cannot take a stranger for a member. Each handle is paired with its process's
+/// creation time. `None` marks a process that had already exited.
 #[cfg(windows)]
 #[derive(Default)]
 struct ProcessTree {
-    members: std::collections::HashMap<u32, Option<std::os::windows::io::OwnedHandle>>,
+    members: std::collections::HashMap<u32, Option<(std::os::windows::io::OwnedHandle, u64)>>,
     unreadable: bool,
 }
 
@@ -1265,38 +1266,62 @@ impl ProcessTree {
             self.unreadable = true;
             return;
         };
-        self.add(root);
+        self.add(root, 0);
         let mut grew = true;
         while grew {
             grew = false;
             for &(pid, parent) in &processes {
-                if pid != 0
-                    && !self.members.contains_key(&pid)
-                    && self.members.contains_key(&parent)
-                {
-                    self.add(pid);
-                    grew = true;
+                if pid == 0 || self.members.contains_key(&pid) {
+                    continue;
+                }
+                match self.members.get(&parent) {
+                    Some(Some((_, created))) => {
+                        let created = *created;
+                        grew |= self.add(pid, created);
+                    }
+                    // Without the parent's creation time the link cannot be checked.
+                    Some(None) => self.unreadable = true,
+                    None => {}
                 }
             }
         }
     }
 
-    fn add(&mut self, pid: u32) {
-        use std::os::windows::io::{FromRawHandle, OwnedHandle};
-        use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_PARAMETER};
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+    /// Records `pid` unless it was created before `parent_created`. Windows keeps a dead parent's
+    /// PID on its children and reuses it, so an older process only looks like a child.
+    fn add(&mut self, pid: u32, parent_created: u64) -> bool {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_PARAMETER, FILETIME};
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
 
         if self.members.contains_key(&pid) {
-            return;
+            return false;
         }
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        let handle = if handle.is_null() {
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let handle = unsafe { OpenProcess(access, 0, pid) };
+        let member = if handle.is_null() {
             self.unreadable |= unsafe { GetLastError() } != ERROR_INVALID_PARAMETER;
             None
         } else {
-            Some(unsafe { OwnedHandle::from_raw_handle(handle) })
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            let mut times: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+            let [created, exit, kernel, user] = &mut times;
+            if unsafe { GetProcessTimes(handle.as_raw_handle(), created, exit, kernel, user) } == 0
+            {
+                self.unreadable = true;
+                return false;
+            }
+            let created =
+                u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+            if created < parent_created {
+                return false;
+            }
+            Some((handle, created))
         };
-        self.members.insert(pid, handle);
+        self.members.insert(pid, member);
+        true
     }
 
     fn exited(&self) -> bool {
@@ -1305,7 +1330,7 @@ impl ProcessTree {
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
         !self.unreadable
-            && self.members.values().flatten().all(|handle| unsafe {
+            && self.members.values().flatten().all(|(handle, _)| unsafe {
                 WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0
             })
     }
@@ -1567,7 +1592,11 @@ mod tests {
         shell.wait().unwrap();
         tree.scan(root);
         let survived = !tree.exited();
-        for pid in tree.members.keys().filter(|pid| **pid != root) {
+        for (pid, _) in tree
+            .members
+            .iter()
+            .filter(|(pid, member)| **pid != root && member.is_some())
+        {
             let (taskkill, args) = taskkill_command_for_pid(*pid, &env);
             let _ = StdCommand::new(taskkill).args(args).output();
         }
