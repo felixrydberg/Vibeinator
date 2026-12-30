@@ -43,6 +43,15 @@ describe("links in messages", () => {
     ]);
   });
 
+  it("keeps balanced square brackets and drops unmatched ones", () => {
+    expect(found("http://[::1] [http://[::1]] https://example.com/?a=[1].")).toEqual([
+      "http://[::1]",
+      "http://[::1]",
+      "https://example.com/?a=[1]",
+    ]);
+    expect(found("[see https://example.com/e]")).toEqual(["https://example.com/e"]);
+  });
+
   it("marks only github.com itself as GitHub", () => {
     const github = (text: string) => findLinks(text).map((link) => link.github);
     expect(github("https://github.com/a/b https://GitHub.com")).toEqual([true, true]);
