@@ -42,11 +42,11 @@ fn lookup(db: &Connection, t: &str) -> Result<Option<Entry>> {
  let mut outcome=row.get::<_,Option<String>>("error")?.or(row.get("outcome")?).unwrap_or_else(||"pending".into());
  let text=redact(&row.get::<_,Option<String>>("content")?.unwrap_or_default());
  // A turn that ends normally with nothing said is not a plan.
- let empty=outcome=="completed"&&text.trim().is_empty();
- if empty{outcome="failed".into()}
+ let blank=text.trim().is_empty();
+ if blank&&outcome=="completed"{outcome="failed".into()}
  let reason=match row.get::<_,Option<String>>("declined")?{
   Some(target) if outcome=="failed"=>Some(format!("Declined: {}",trim_limit(&target,300))),
-  _=>empty.then(||"The provider returned no reply.".into()),
+  _=>(blank&&outcome=="failed"&&row.get::<_,Option<String>>("turn_id")?.is_some()).then(||"The provider returned no reply.".into()),
  };
  let can_resume=outcome=="completed"&&row.get::<_,Option<bool>>("resumable")?==Some(true)&&row.get::<_,bool>("latest")?&&row.get::<_,String>("delivery_state")?=="delivered"&&row.get::<_,String>("root")?==row.get::<_,Option<String>>("execution_root")?.unwrap_or_default();
  Ok(CommanderPlan{task_id:row.get("task_id")?,turn_id:row.get("turn_id")?,provider:enum_col(row,"provider")?,model:row.get("model")?,text,outcome,reason,can_resume,total_tokens:tokens(row.get("total")?),cached_input_tokens:tokens(row.get("cached")?)})

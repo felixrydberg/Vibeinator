@@ -121,7 +121,7 @@ Hidden planners and panel seats cannot ask. They may read their own project, ign
 `.env` included, and the skill-folder rule also covers `~/.agents/pstack-models.md` for them. Antigravity ends a turn when a
 command is declined, so these turns are told to use file tools, and one that stops at a refusal is
 failed. A plan with no reply is failed and carries the reason. Antigravity reports a spent quota as reply text
-and then succeeds, so that notice fails the turn too.
+and then succeeds, so a reply that ends with that notice fails the turn too.
 
 A turn that asked for permission counts as delivered, because only a provider that received the prompt
 can ask. Stopping it while it waits therefore needs no reconciliation.

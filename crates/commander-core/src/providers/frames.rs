@@ -10,6 +10,8 @@ pub(super) struct Stream {
     pub session: Option<String>,
     pub terminal: Option<(TurnResultStatus, Option<ProviderUsageTotals>)>,
     pub quota: bool,
+    /// The last line of an Antigravity reply that is not blank.
+    last_line: String,
     pub approval: Option<String>,
     /// Lines for the provider's stdin.
     pub out: Vec<Value>,
@@ -620,6 +622,11 @@ impl Stream {
                             "totalTokens": r["usage"]["totalTokens"],
                         })
                     });
+                    // Antigravity ends a reply with its spent-quota notice and then succeeds.
+                    self.quota |= self
+                        .last_line
+                        .trim_start()
+                        .starts_with("\u{26a0} Individual quota reached");
                     // A hidden turn that stops at a refusal has only announced what it would do.
                     let cut_off = self.declined && !input.interactive;
                     let status = if r["stopReason"] == "end_turn" && !cut_off && !self.quota {
@@ -646,10 +653,10 @@ impl Stream {
             "agent_message_chunk" => {
                 if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
                     self.declined = false;
-                    // Antigravity reports a spent quota as reply text and then succeeds.
-                    self.quota |= text
-                        .trim_start()
-                        .starts_with("\u{26a0} Individual quota reached");
+                    self.last_line.push_str(text);
+                    if let Some(end) = self.last_line.trim_end().rfind('\n') {
+                        self.last_line.drain(..=end);
+                    }
                     events.extend([
                         running(),
                         ProviderEvent::TextDelta {

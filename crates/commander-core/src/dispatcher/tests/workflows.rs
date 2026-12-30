@@ -494,9 +494,11 @@ fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
 
 #[test]
 fn a_planner_that_returns_nothing_is_failed_with_the_reason() {
-    for (asks, reason) in [
-        (false, "The provider returned no reply."),
-        (true, "Declined: dir"),
+    for (asks, ends, reason) in [
+        (false, "completed", "The provider returned no reply."),
+        (false, "failed", "The provider returned no reply."),
+        (true, "completed", "Declined: dir"),
+        (true, "failed", "Declined: dir"),
     ] {
         let api = Arc::new(Fixture {
             asks: asks
@@ -508,9 +510,11 @@ fn a_planner_that_returns_nothing_is_failed_with_the_reason() {
                 })
                 .into_iter()
                 .collect(),
-            ..Fixture::with(|c, _, e| {
-                emit(e, json!({"type":"result","status":"success"})).unwrap();
-                completed(c)
+            ..Fixture::with(move |c, _, _| {
+                finished(
+                    c,
+                    json!({"outcome":ends,"exitCode":0,"evidence":"provider_result"}),
+                )
             })
         });
         let (home, root) = (tempdir().unwrap(), tempdir().unwrap());

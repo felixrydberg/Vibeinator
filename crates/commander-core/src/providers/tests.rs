@@ -781,17 +781,32 @@ fn antigravity_quota_notice_sent_as_a_reply_fails_the_turn() {
             if(m.method==="session/new")reply(m,{sessionId:"s1"});
             if(m.method==="session/set_mode")reply(m,{});
             if(m.method==="session/prompt"){
-                const text="\n\u26a0 Individual quota reached. Please upgrade your subscription to increase your limits.\n";
-                emit({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s1",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
+                for(const text of JSON.parse(m.params.prompt[0].text))
+                    emit({jsonrpc:"2.0",method:"session/update",params:{sessionId:"s1",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
                 reply(m,{stopReason:"end_turn"});
             }
         }"#,
     );
-    let (r, events) = run(input(Antigravity, dir.path()), &mut Answers::default());
-    assert_eq!(
-        (r.outcome, r.quota_exhausted),
-        (Failed, Some(true)),
-        "{r:?}"
-    );
-    assert!(text(&events).contains("Individual quota reached"));
+    let notice = "\n\u{26a0} Individual quota reached. Resets in 1h.\n";
+    let spent = (Failed, Some(true));
+    for (chunks, expected) in [
+        (vec![notice], spent),
+        (vec!["Checking the files.", notice], spent),
+        (vec!["\n\u{26a0} Individual ", "quota reached.\n"], spent),
+        // A plan that quotes the notice carries on after it.
+        (
+            vec![
+                "The adapter matches:\n",
+                notice,
+                "## Verification\nTest it.",
+            ],
+            (Completed, None),
+        ),
+    ] {
+        let mut i = input(Antigravity, dir.path());
+        i.prompt = serde_json::to_string(&chunks).unwrap();
+        let (r, events) = run(i, &mut Answers::default());
+        assert_eq!((r.outcome, r.quota_exhausted), expected, "{chunks:?}");
+        assert_eq!(text(&events), chunks.concat());
+    }
 }
