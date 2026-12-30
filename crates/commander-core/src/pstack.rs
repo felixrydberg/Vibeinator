@@ -39,6 +39,9 @@ pub fn resolve_user_home(explicit_home: Option<&str>) -> PathBuf {
     resolve_path(&candidate)
 }
 
+/// Antigravity's pstack model settings, which its playbooks read before planning.
+pub const PSTACK_SETTINGS: &str = ".agents/pstack-models.md";
+
 /// Where providers keep installed skills, relative to the user's home.
 pub const SKILL_FOLDERS: &[&str] = &[
     ".agents/skills",

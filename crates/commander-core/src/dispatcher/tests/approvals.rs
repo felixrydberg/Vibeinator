@@ -416,3 +416,51 @@ fn a_refused_turn_completes_only_when_it_replied_or_changed_something() {
         });
     }
 }
+
+#[test]
+fn only_the_pstack_settings_file_itself_is_matched() {
+    let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
+    std::fs::create_dir(home.path().join(".agents")).unwrap();
+    for file in ["pstack-models.md", "other.md"] {
+        std::fs::write(home.path().join(".agents").join(file), "").unwrap();
+    }
+    let may = |file: &str| {
+        let target = home.path().join(".agents").join(file);
+        crate::dispatcher::approvals::is_pstack_settings(
+            home.path(),
+            &root.path().to_string_lossy(),
+            &target.to_string_lossy(),
+        )
+    };
+    assert!(may("pstack-models.md"));
+    assert!(!may("other.md"));
+    assert!(!may("pstack-models.md/../other.md"));
+}
+
+#[test]
+fn hidden_turns_read_the_project_without_asking_and_nothing_outside_it() {
+    let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
+    let outside = tempdir().unwrap();
+    std::fs::write(root.path().join("add.js"), "").unwrap();
+    std::fs::write(outside.path().join("secret"), "").unwrap();
+    let secret = outside.path().join("secret").to_string_lossy().into_owned();
+    let api = asking(
+        vec![
+            ask(Kind::FileRead, "add.js"),
+            ask(Kind::FileRead, &secret),
+            ask(Kind::FileChange, "add.js"),
+        ],
+        "Plan",
+    );
+    let c = open(home.path(), &api);
+    let (project, _) = project_task(&c, root.path());
+    let seat = ok(send(
+        &c,
+        json!({"type":"tasks.create","projectId":project,"title":"Seat","kind":"seat"}),
+    ))["task"]["id"]
+        .clone();
+    let seat = seat.as_str().unwrap();
+    ok(send(&c, start(seat, "antigravity", "Plan")));
+    assert_eq!(api.answers(), [Some(true), Some(false), Some(false)]);
+    assert_eq!(list(&c, Some(seat)).len(), 2);
+}

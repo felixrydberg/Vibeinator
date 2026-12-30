@@ -247,6 +247,8 @@ pub struct CommanderPlan {
     pub turn_id: Option<String>,
     pub text: String,
     pub outcome: String,
+    /// Why a plan failed.
+    pub reason: Option<String>,
     pub can_resume: bool,
     pub total_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
@@ -1157,6 +1159,7 @@ pub enum CommanderApprovalAnswer {
 }
 
 /// Who closed a request. Only `user`, `thread-rule` and `skill-folder` can allow one.
+/// A hidden turn's reads of its own project are not saved as requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommanderApprovalDecider {

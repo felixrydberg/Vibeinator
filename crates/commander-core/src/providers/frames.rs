@@ -10,6 +10,8 @@ pub(super) struct Stream {
     pub session: Option<String>,
     pub terminal: Option<(TurnResultStatus, Option<ProviderUsageTotals>)>,
     pub quota: bool,
+    /// The last line of an Antigravity reply that is not blank.
+    last_line: String,
     pub approval: Option<String>,
     /// Lines for the provider's stdin.
     pub out: Vec<Value>,
@@ -21,6 +23,8 @@ pub(super) struct Stream {
     pub prompted: bool,
     /// The provider refused the session, model, or prompt before starting a turn.
     pub rejected: bool,
+    /// Commander declined a request and the provider has said nothing since.
+    pub declined: bool,
     turn: String,
     usage_base: Option<[u64; 4]>,
     usage: Option<ProviderUsageTotals>,
@@ -594,10 +598,15 @@ impl Stream {
                 ),
                 Some(3 | 4) => {
                     self.prompted = true;
+                    let mut prompt = input.prompt.clone();
+                    // A declined command ends Antigravity's turn, and nobody can allow one here.
+                    if !input.interactive {
+                        prompt.push_str("\n\nDo not run shell or terminal commands: they are declined and end your turn. Read, list and search files with your file tools.");
+                    }
                     (
                         5,
                         "session/prompt",
-                        json!({"sessionId":session,"prompt":[{"type":"text","text":input.prompt}]}),
+                        json!({"sessionId":session,"prompt":[{"type":"text","text":prompt}]}),
                     )
                 }
                 Some(5) => {
@@ -613,7 +622,14 @@ impl Stream {
                             "totalTokens": r["usage"]["totalTokens"],
                         })
                     });
-                    let status = if r["stopReason"] == "end_turn" {
+                    // Antigravity ends a reply with its spent-quota notice and then succeeds.
+                    self.quota |= self
+                        .last_line
+                        .trim_start()
+                        .starts_with("\u{26a0} Individual quota reached");
+                    // A hidden turn that stops at a refusal has only announced what it would do.
+                    let cut_off = self.declined && !input.interactive;
+                    let status = if r["stopReason"] == "end_turn" && !cut_off && !self.quota {
                         Success
                     } else {
                         Error
@@ -636,6 +652,11 @@ impl Stream {
         match string(&update["sessionUpdate"]) {
             "agent_message_chunk" => {
                 if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
+                    self.declined = false;
+                    self.last_line.push_str(text);
+                    if let Some(end) = self.last_line.trim_end().rfind('\n') {
+                        self.last_line.drain(..=end);
+                    }
                     events.extend([
                         running(),
                         ProviderEvent::TextDelta {

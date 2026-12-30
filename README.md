@@ -157,7 +157,7 @@ When a provider asks for permission, the turn waits. The desktop thread shows th
 
 - **Allow for this thread** covers only the same provider, action kind and exact command or path, and never extends to running outside the sandbox if the first request did not. A rule given in a task's Docker Sandbox applies only in that sandbox, and a rebuilt sandbox asks again. Rules given on your machine do not apply inside one. It is unavailable when Commander removed a credential from the request, or when the request is not a plain command or path.
 - The first answer counts. A request never times out, and a waiting turn keeps its folder's writer slot. Stop declines the request and ends the turn. After a crash or restart the request expires and the turn needs review.
-- A `read-only` task stays read-only. Commander declines writes and commands without asking. Reads inside installed skill folders are allowed without asking. Hidden planners and panel seats never ask.
+- A `read-only` task stays read-only. Commander declines writes and commands without asking. Reads inside installed skill folders are allowed without asking. Hidden planners and panel seats never ask. They may also read their project and `~/.agents/pstack-models.md`. A plan with no reply is marked failed.
 - An approved Codex action may run outside its sandbox. The card says so.
 - The thread lists every action that was refused. A turn that was refused an action, changed nothing and sent no reply counts as failed.
 
