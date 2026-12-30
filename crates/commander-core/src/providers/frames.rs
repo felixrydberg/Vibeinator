@@ -149,12 +149,7 @@ fn agy_effort(model: &Value, options: &Value) -> ReportedEffort {
 
 impl Stream {
     /// Reports the route when the provider says it changed. Unsaid parts keep their last value.
-    fn using(
-        &mut self,
-        model: &Value,
-        effort: ReportedEffort,
-        events: &mut Vec<ProviderEvent>,
-    ) {
+    fn using(&mut self, model: &Value, effort: ReportedEffort, events: &mut Vec<ProviderEvent>) {
         let model = model
             .as_str()
             .filter(|m| is_provider_model_id(m) && redact(m) == *m)
