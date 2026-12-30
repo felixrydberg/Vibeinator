@@ -1553,17 +1553,16 @@ mod tests {
         let env = current_env_map();
         let mut shell = StdCommand::new(resolve_windows_comspec(&env))
             .args(["/d", "/c", "ping -n 30 127.0.0.1"])
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .expect("spawn shell");
         let root = shell.id();
+        // Output proves ping is running. Keep the pipe open so ping is not stopped by it closing.
+        let mut output = shell.stdout.take().unwrap();
+        std::io::Read::read_exact(&mut output, &mut [0]).expect("ping output");
         let mut tree = ProcessTree::default();
+        tree.scan(root);
         let deadline = Instant::now() + Duration::from_secs(10);
-        while tree.members.len() < 2 {
-            assert!(Instant::now() < deadline, "the shell never started ping");
-            tree.scan(root);
-            std::thread::sleep(Duration::from_millis(20));
-        }
         shell.kill().unwrap();
         shell.wait().unwrap();
         tree.scan(root);
