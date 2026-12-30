@@ -52,6 +52,17 @@ describe("links in messages", () => {
     expect(found("[see https://example.com/e]")).toEqual(["https://example.com/e"]);
   });
 
+  it("ends a link at an unmatched closing delimiter and finds the next one", () => {
+    for (const path of ["", "/x"]) {
+      const a = "https://a.test" + path;
+      const b = "https://b.test" + path;
+      expect(found(`[a](${a})[b](${b})`)).toEqual([a, b]);
+      expect(found(`[${a}][${b}]`)).toEqual([a, b]);
+    }
+    const archived = "https://web.archive.test/web/2020/https://example.com/a";
+    expect(found(archived)).toEqual([archived]);
+  });
+
   it("marks only github.com itself as GitHub", () => {
     const github = (text: string) => findLinks(text).map((link) => link.github);
     expect(github("https://github.com/a/b https://GitHub.com")).toEqual([true, true]);
