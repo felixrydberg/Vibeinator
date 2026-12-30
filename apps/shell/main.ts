@@ -111,7 +111,11 @@ function createWindow(): void {
     },
   });
   windowRef = win;
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Links in agent replies are untrusted: only web links leave the app, in the user's browser.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url).catch(console.error);
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (event, url) => {
     if (url !== rendererUrl) event.preventDefault();
   });
