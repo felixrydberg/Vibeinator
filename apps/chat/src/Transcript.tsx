@@ -1,6 +1,7 @@
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { Fragment, memo, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { findLinks } from "./links.ts";
 import type { StreamPart } from "./liveStream.ts";
 import type { Snapshot, Workspace } from "./types.ts";
 import { visible } from "./Approval.tsx";
@@ -12,6 +13,26 @@ import type {
   CommanderEvent,
 } from "../../../packages/contracts/src/commander.ts";
 
+function linked(text: string) {
+  const nodes: ReactNode[] = [];
+  let end = 0;
+  for (const { from, to, url, github } of findLinks(text)) {
+    nodes.push(
+      text.slice(end, from),
+      <a
+        key={from}
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        className={github ? "link github" : "link"}
+      >
+        {text.slice(from, to)}
+      </a>,
+    );
+    end = to;
+  }
+  return [...nodes, text.slice(end)];
+}
 function Message({
   role,
   author,
@@ -27,7 +48,13 @@ function Message({
 }) {
   const visibleParts = parts?.filter((part) => part.text.length > 0);
   const body = (value: string) =>
-    role === "assistant" ? <Markdown text={value} streaming={streaming} /> : value;
+    role === "assistant" ? (
+      <Markdown text={value} streaming={streaming} />
+    ) : role === "user" ? (
+      linked(value)
+    ) : (
+      value
+    );
   return (
     <article
       data-role={role}

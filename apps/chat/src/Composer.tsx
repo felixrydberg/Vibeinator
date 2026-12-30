@@ -7,9 +7,11 @@ import {
   IconDots,
   IconX,
 } from "@tabler/icons-react";
+import type { EditorView } from "@codemirror/view";
+import { PromptEditor } from "./PromptEditor.tsx";
 import { dispatch, providerNames, type Workspace } from "./types.ts";
 import { recoveryTarget } from "./Recovery.tsx";
-import { Button, Hint, Modal, Select, Textarea } from "./components/ui/controls.tsx";
+import { Button, Hint, Modal, Select } from "./components/ui/controls.tsx";
 import type {
   CommanderCommand,
   CommanderPermissionProfile,
@@ -34,7 +36,7 @@ export function Composer({
   const [pendingModel, setPendingModel] = useState<ModelChoice | null>(null);
   const [pendingSend, setPendingSend] = useState(false);
   const [confirmedHandoffKey, setConfirmedHandoffKey] = useState("");
-  const prompt = useRef<HTMLTextAreaElement>(null);
+  const prompt = useRef<EditorView>(null);
   const route = app.route;
   const provider = app.providers.get(route.provider);
   const { activeEffort } = resolveModelChoice(app, route);
@@ -176,31 +178,29 @@ export function Composer({
           </Button>
         )}
         <div className="rounded-2xl border border-input bg-card p-2 shadow-xs focus-within:border-ring/60">
-          <Textarea
+          <PromptEditor
             ref={prompt}
             id="prompt"
-            aria-label="Message"
+            label="Message"
             value={text}
-            onChange={(e) => {
-              const value = e.target.value;
+            onChange={(value) => {
               if (value) app.drafts.set(current.task.id, value);
               else app.drafts.delete(current.task.id);
               setText(value);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
                 e.preventDefault();
                 void send();
               }
             }}
             disabled={readOnly}
-            rows={2}
             placeholder={
               current.task.status === "completed"
                 ? "Thread complete"
                 : "Message " + providerNames[route.provider] + "…"
             }
-            className="field-sizing-content max-h-40 min-h-14 resize-none border-0 bg-transparent text-chat shadow-none focus-visible:ring-0"
+            className="max-h-40 min-h-14"
           />
           <div className="flex items-center justify-between gap-1 px-1">
             <Menu.Root>

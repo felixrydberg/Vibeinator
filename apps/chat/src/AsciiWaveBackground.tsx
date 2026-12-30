@@ -544,7 +544,8 @@ export function AsciiWaveBackground() {
     const onPointerDown = (event: PointerEvent) => {
       press = null;
       if (reduceMotion || event.button !== 0 || !event.isPrimary) return;
-      if (event.target instanceof Element && event.target.closest(INTERACTIVE_SELECTOR)) return;
+      const [target] = event.composedPath();
+      if (target instanceof Element && target.closest(INTERACTIVE_SELECTOR)) return;
       press = { id: event.pointerId, x: event.clientX, y: event.clientY };
     };
     const onPointerUp = (event: PointerEvent) => {

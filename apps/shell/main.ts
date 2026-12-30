@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  externalUrl,
   parseDesktopDispatchRequest,
   parseDesktopRequestId,
 } from "../../packages/contracts/src/desktop.ts";
@@ -111,9 +112,10 @@ function createWindow(): void {
     },
   });
   windowRef = win;
-  // Links in agent replies are untrusted: only web links leave the app, in the user's browser.
+  // Links in messages are untrusted: only web links leave the app, in the user's browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url).catch(console.error);
+    const target = externalUrl(url);
+    if (target) void shell.openExternal(target).catch(console.error);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {

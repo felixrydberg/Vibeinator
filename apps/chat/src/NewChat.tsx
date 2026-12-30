@@ -8,6 +8,7 @@ import {
   IconStarFilled,
   IconX,
 } from "@tabler/icons-react";
+import type { EditorView } from "@codemirror/view";
 import type { GitHubIssue } from "../../../packages/contracts/src/commander.ts";
 import { ActivityMark } from "./ActivityMark.tsx";
 import { AsciiWaveBackground } from "./AsciiWaveBackground.tsx";
@@ -23,8 +24,9 @@ import {
   withSource,
 } from "./newChat.ts";
 import { Planning } from "./Planning.tsx";
+import { PromptEditor } from "./PromptEditor.tsx";
 import { dispatch, providerIds, providerNames, type Workspace } from "./types.ts";
-import { Button, Checkbox, Hint, Input, Select, Textarea, cn } from "./components/ui/controls.tsx";
+import { Button, Checkbox, Hint, Input, Select, cn } from "./components/ui/controls.tsx";
 
 const modes = [
   ["chat", "Chat", IconMessage, "Reads the project, changes nothing"],
@@ -34,7 +36,7 @@ const modes = [
 export function NewChat({ app }: { app: Workspace }) {
   const project = app.project!;
   const draftKey = "new:" + project.id;
-  const prompt = useRef<HTMLTextAreaElement>(null);
+  const prompt = useRef<EditorView>(null);
   const list = useRef<HTMLDivElement>(null);
   const [text, setText] = useState(() => app.drafts.get(draftKey) ?? "");
   const [mode, setMode] = useState<"chat" | "build">("chat");
@@ -234,17 +236,16 @@ export function NewChat({ app }: { app: Workspace }) {
                   </Button>
                 </div>
               )}
-              <Textarea
+              <PromptEditor
                 ref={prompt}
                 id="new-chat-prompt"
-                aria-label="First message"
+                label="First message"
                 autoFocus
-                rows={2}
                 maxLength={issue ? 10_000 : 20_000}
                 value={text}
-                onChange={(e) => edit(e.target.value)}
+                onChange={edit}
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
+                  if (e.isComposing) return;
                   const complete = reference !== null && shownIssues[0];
                   if (complete && (e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
                     e.preventDefault();
@@ -254,7 +255,7 @@ export function NewChat({ app }: { app: Workspace }) {
                     void start();
                   } else if (
                     e.key === "ArrowDown" &&
-                    e.currentTarget.selectionEnd === text.length &&
+                    prompt.current?.state.selection.main.to === text.length &&
                     list.current
                   ) {
                     e.preventDefault();
@@ -268,7 +269,7 @@ export function NewChat({ app }: { app: Workspace }) {
                       ? "Ask " + providerNames[route.provider] + " anything, or type # for an issue"
                       : "Describe the change, or type # for an issue"
                 }
-                className="field-sizing-content max-h-60 min-h-16 resize-none border-0 bg-transparent text-chat shadow-none focus-visible:ring-0"
+                className="max-h-60 min-h-16"
               />
               <div className="flex items-center gap-1 px-1">
                 <div role="group" aria-label="Mode" className="flex rounded-lg bg-muted p-0.5">
