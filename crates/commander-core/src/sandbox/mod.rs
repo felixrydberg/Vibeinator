@@ -157,7 +157,11 @@ impl Slot {
         Ok(Self {
             lock,
             record,
-            root: home.join("worktrees").join(relative_root(task)),
+            // The stored spelling, so short and long Windows paths name one workspace.
+            root: task.worktree_path.as_ref().map_or_else(
+                || home.join("worktrees").join(relative_root(task)),
+                PathBuf::from,
+            ),
         })
     }
 
@@ -187,7 +191,7 @@ impl Slot {
                 .join("worktrees")
                 .join(relative_root(task));
             if task.archived_at.is_some()
-                || task.worktree_path.as_deref().map(Path::new) != Some(&self.root)
+                || task.worktree_path.is_none()
                 || self.root.canonicalize().ok().as_ref() != Some(&expected)
                 || !self
                     .root
