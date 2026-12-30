@@ -294,7 +294,7 @@ export function Composer({
             onModelChange={chooseModel}
             onEffortChange={applyModelChoice}
           />
-          <Hint label="Read-only can inspect the project. Workspace write also allows edits.">
+          <Hint label="Read-only can inspect the project. Auto can edit, and the provider reviews its own actions. Workspace write can edit, and asks you.">
             <Select
               id="permission-profile-select"
               aria-label="Permission profile"
@@ -307,7 +307,7 @@ export function Composer({
               className="w-auto border-transparent bg-transparent text-muted-foreground hover:bg-muted"
               value={
                 app.active?.type === "workflows.implement"
-                  ? "workspace-write"
+                  ? "auto"
                   : app.active?.type === "workflows.verify"
                     ? "read-only"
                     : current.task.permissionProfile
@@ -320,6 +320,7 @@ export function Composer({
               }}
             >
               <option value="read-only">Read-only</option>
+              <option value="auto">Auto</option>
               <option value="workspace-write">Workspace write</option>
             </Select>
           </Hint>

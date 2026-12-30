@@ -178,7 +178,7 @@ export function NewChat({ app }: { app: Workspace }) {
       } else {
         app.drafts.delete(draftKey);
         await app.startThread(
-          { ...task, permissionProfile: mode === "chat" ? "read-only" : "workspace-write" },
+          { ...task, permissionProfile: mode === "chat" ? "read-only" : "auto" },
           {
             provider: route.provider,
             ...(route.model ? { model: route.model } : {}),

@@ -31,6 +31,11 @@ VARIABLES
   stoppedWhileNotStarted, \* Ghost history: turn.stop-requested committed while turn was still "not-started"
   finishedEvent,          \* [1..MaxTurns -> BOOLEAN] (turn.finished)
 
+  \* SQLite approvals rows, at most one per turn here — crates/commander-core/src/dispatcher/approvals.rs
+  approval,        \* [1..MaxTurns -> {"none", "pending", "allowed", "declined", "expired"}]
+  approvalBy,      \* [1..MaxTurns -> {"none", "user", "rule", "stop", "commander"}] (rule = thread rule or skill folder)
+  approvalReply,   \* Ghost history: the decision written to the provider, {"none", "allowed", "declined"}
+
   \* Per-client in-memory execution state — apps/commander/src/dispatcher.ts:114-124, withRootOwner (1291), startTurn (1418)
   \* Single-task projection of one reservation under withRootOwner: idle -> leased -> ... -> releasing -> idle
   pc,              \* [Clients -> {"idle", "leased", "prepared", "submitting", "provider_running", "releasing"}]
@@ -40,14 +45,18 @@ vars == <<
   ownerPid, stopRequested, procState,
   turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched,
   reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent,
+  approval, approvalBy, approvalReply,
   pc, clientTurn
 >>
+approvalVars == <<approval, approvalBy, approvalReply>>
 
 TurnIds == 1..MaxTurns
 Deliveries == {"none", "not-started", "submitting", "delivered", "uncertain", "not-delivered"}
 Outcomes == {"none", "completed", "failed", "cancelled", "uncertain"}
 Kinds == {"none", "start", "continue"}
 Resolutions == {"none", "not-delivered", "delivered", "resolved"}
+Approvals == {"none", "pending", "allowed", "declined", "expired"}
+Deciders == {"none", "user", "rule", "stop", "commander"}
 Pcs == {"idle", "leased", "prepared", "submitting", "provider_running", "releasing"}
 
 \* packages/shared/src/commanderProcessTree.ts:20-31 & apps/commander/src/dispatcher.ts:isDeadOwner (339)
@@ -82,6 +91,12 @@ RecoveredOutcome(t) ==
     IF turnDelivery[t] = "not-started" THEN "cancelled" ELSE "uncertain"
   ELSE turnOutcome[t]
 
+\* approvals.rs:close. Closes every request still pending in the turns \in ts; answered ones keep their decision.
+CloseApprovals(ts, state, by) ==
+  /\ approval' = [t \in TurnIds |-> IF t \in ts /\ approval[t] = "pending" THEN state ELSE approval[t]]
+  /\ approvalBy' = [t \in TurnIds |-> IF t \in ts /\ approval[t] = "pending" THEN by ELSE approvalBy[t]]
+  /\ UNCHANGED approvalReply
+
 \* apps/commander/src/dispatcher.ts:requestStopForTurn (active-turn lookup within the target task)
 IsStoppableActiveTurn(t) ==
   /\ t \in 1..turnCount
@@ -107,6 +122,9 @@ Init ==
   /\ stopEvent = [t \in TurnIds |-> FALSE]
   /\ stoppedWhileNotStarted = [t \in TurnIds |-> FALSE]
   /\ finishedEvent = [t \in TurnIds |-> FALSE]
+  /\ approval = [t \in TurnIds |-> "none"]
+  /\ approvalBy = [t \in TurnIds |-> "none"]
+  /\ approvalReply = [t \in TurnIds |-> "none"]
   /\ pc = [c \in Clients |-> "idle"]
   /\ clientTurn = [c \in Clients |-> 0]
 
@@ -119,6 +137,7 @@ RecoverDeadOwnerOnOpen(c) ==
   /\ turnOutcome' = [t \in TurnIds |-> RecoveredOutcome(t)]
   /\ ownerPid' = "none"
   /\ stopRequested' = FALSE
+  /\ CloseApprovals(TurnIds, "expired", "commander")
   /\ UNCHANGED <<procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, pc, clientTurn>>
 
 \* apps/commander/src/dispatcher.ts:acquireRootOwner (1161)
@@ -129,8 +148,9 @@ AcquireLease(c) ==
   /\ IF IsDeadOwner(ownerPid) THEN
        /\ turnDelivery' = [t \in TurnIds |-> RecoveredDelivery(t)]
        /\ turnOutcome' = [t \in TurnIds |-> RecoveredOutcome(t)]
+       /\ CloseApprovals(TurnIds, "expired", "commander")
      ELSE
-       UNCHANGED <<turnDelivery, turnOutcome>>
+       UNCHANGED <<turnDelivery, turnOutcome, approvalVars>>
   /\ ownerPid' = c
   /\ stopRequested' = FALSE
   /\ pc' = [pc EXCEPT ![c] = "leased"]
@@ -148,7 +168,7 @@ ReleaseLease(c) ==
        UNCHANGED <<ownerPid, stopRequested>>
   /\ pc' = [pc EXCEPT ![c] = "idle"]
   /\ clientTurn' = [clientTurn EXCEPT ![c] = 0]
-  /\ UNCHANGED <<procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent>>
+  /\ UNCHANGED <<procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, approvalVars>>
 
 \* apps/commander/src/dispatcher.ts:startTurn (1418) and insertTurnStart (714)
 PrepareTurn(c, kind) ==
@@ -166,7 +186,7 @@ PrepareTurn(c, kind) ==
        /\ turnDispatched' = [turnDispatched EXCEPT ![newT] = FALSE]
        /\ pc' = [pc EXCEPT ![c] = "prepared"]
        /\ clientTurn' = [clientTurn EXCEPT ![c] = newT]
-  /\ UNCHANGED <<ownerPid, stopRequested, procState, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent>>
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, approvalVars>>
 
 \* apps/commander/src/dispatcher.ts:startTurn stop-before-submission path (1564) and terminal commit (1662)
 StopBeforeSubmit(c) ==
@@ -179,7 +199,7 @@ StopBeforeSubmit(c) ==
        /\ finishedEvent' = [finishedEvent EXCEPT ![t] = TRUE]
   /\ pc' = [pc EXCEPT ![c] = "releasing"]
   /\ clientTurn' = [clientTurn EXCEPT ![c] = 0]
-  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted>>
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, approvalVars>>
 
 \* apps/commander/src/dispatcher.ts:startTurn transition not-started -> submitting (1564)
 BeginSubmitting(c) ==
@@ -190,7 +210,7 @@ BeginSubmitting(c) ==
        /\ turnDelivery[t] = "not-started"
        /\ turnDelivery' = [turnDelivery EXCEPT ![t] = "submitting"]
   /\ pc' = [pc EXCEPT ![c] = "submitting"]
-  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn>>
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn, approvalVars>>
 
 \* apps/commander/src/dispatcher.ts:startTurn providerApi.runProvider invocation (1598)
 DispatchProvider(c) ==
@@ -199,7 +219,7 @@ DispatchProvider(c) ==
   /\ LET t == clientTurn[c] IN
        turnDispatched' = [turnDispatched EXCEPT ![t] = TRUE]
   /\ pc' = [pc EXCEPT ![c] = "provider_running"]
-  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnDelivery, turnOutcome, turnKind, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn>>
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnDelivery, turnOutcome, turnKind, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn, approvalVars>>
 
 \* apps/commander/src/dispatcher.ts:startTurn terminal evidence classification + final SQLite commit (1636)
 FinishProvider(c, resultMode) ==
@@ -221,7 +241,50 @@ FinishProvider(c, resultMode) ==
        /\ finishedEvent' = [finishedEvent EXCEPT ![t] = TRUE]
   /\ pc' = [pc EXCEPT ![c] = "releasing"]
   /\ clientTurn' = [clientTurn EXCEPT ![c] = 0]
+  /\ CloseApprovals({clientTurn[c]}, "expired", "commander")
   /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted>>
+
+\* approvals.rs:Broker::request. The stop check and the insert share one transaction, so a request that
+\* arrives after Stop is already declined. Rules allow, read-only and hidden runs decline, the rest wait.
+AskApproval(c, state) ==
+  /\ procState[c] /= "dead"
+  /\ pc[c] = "provider_running"
+  /\ LET t == clientTurn[c] IN
+       /\ approval[t] = "none"
+       /\ (stopEvent[t] => state = "stopped")
+       /\ (state = "stopped" => stopEvent[t])
+       /\ approval' = [approval EXCEPT ![t] =
+            CASE state = "wait" -> "pending"
+              [] state = "rule" -> "allowed"
+              [] OTHER -> "declined"]
+       /\ approvalBy' = [approvalBy EXCEPT ![t] =
+            CASE state = "wait" -> "none"
+              [] state = "rule" -> "rule"
+              [] state = "stopped" -> "stop"
+              [] OTHER -> "commander"]
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, approvalReply, pc, clientTurn>>
+
+\* approvals.rs:answer_approval (any client, no lease required). A dead owner is recovered first, which
+\* closes the request, so an answer only commits while the owner is not known to be dead.
+AnswerApproval(c, t, state) ==
+  /\ procState[c] /= "dead"
+  /\ ~IsDeadOwner(ownerPid)
+  /\ approval[t] = "pending"
+  /\ approval' = [approval EXCEPT ![t] = state]
+  /\ approvalBy' = [approvalBy EXCEPT ![t] = "user"]
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, approvalReply, pc, clientTurn>>
+
+\* providers/mod.rs:converse. The owner reads the stored decision and writes it to the provider once.
+\* After Stop the provider hears nothing; its process tree is terminated instead.
+ReplyToProvider(c) ==
+  /\ procState[c] /= "dead"
+  /\ pc[c] = "provider_running"
+  /\ LET t == clientTurn[c] IN
+       /\ approval[t] \in {"allowed", "declined"}
+       /\ approvalBy[t] /= "stop"
+       /\ approvalReply[t] = "none"
+       /\ approvalReply' = [approvalReply EXCEPT ![t] = approval[t]]
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, approval, approvalBy, pc, clientTurn>>
 
 \* apps/commander/src/dispatcher.ts:requestStopForTurn (992; cross-client, no owner lease required)
 RequestStop(c, t) ==
@@ -235,6 +298,7 @@ RequestStop(c, t) ==
        IF turnDelivery[t] = "not-started" THEN
          [stoppedWhileNotStarted EXCEPT ![t] = TRUE]
        ELSE stoppedWhileNotStarted
+  /\ CloseApprovals({t}, "declined", "stop")
   /\ UNCHANGED <<ownerPid, procState, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, finishedEvent, pc, clientTurn>>
 
 \* apps/commander/src/dispatcher.ts:reconcileTurn (1895)
@@ -255,21 +319,21 @@ ReconcileTurn(c, t, res) ==
        /\ turnOutcome' = [turnOutcome EXCEPT ![t] = newOutcome]
        /\ reconciled' = [reconciled EXCEPT ![t] = res]
   /\ pc' = [pc EXCEPT ![c] = "releasing"]
-  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnKind, turnDispatched, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn>>
+  /\ UNCHANGED <<ownerPid, stopRequested, procState, turnCount, turnKind, turnDispatched, stopEvent, stoppedWhileNotStarted, finishedEvent, clientTurn, approvalVars>>
 
 \* Process becomes unreadable to inspectProcess (e.g. EPERM) while still running
 BecomeUnreadable(c) ==
   /\ procState[c] = "alive"
   /\ pc[c] /= "idle"
   /\ procState' = [procState EXCEPT ![c] = "unknown"]
-  /\ UNCHANGED <<ownerPid, stopRequested, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, pc, clientTurn>>
+  /\ UNCHANGED <<ownerPid, stopRequested, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, pc, clientTurn, approvalVars>>
 
 \* Sudden crash / SIGKILL while holding an execution root lease
 CrashClient(c) ==
   /\ procState[c] /= "dead"
   /\ pc[c] /= "idle"
   /\ procState' = [procState EXCEPT ![c] = "dead"]
-  /\ UNCHANGED <<ownerPid, stopRequested, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, pc, clientTurn>>
+  /\ UNCHANGED <<ownerPid, stopRequested, turnCount, turnDelivery, turnOutcome, turnKind, turnDispatched, reconciled, stopEvent, stoppedWhileNotStarted, finishedEvent, pc, clientTurn, approvalVars>>
 
 \* Terminal stuttering when every modeled client has crashed (keeps TLC's deadlock check focused on live clients)
 AllClientsCrashed ==
@@ -285,6 +349,9 @@ Next ==
   \/ \E c \in Clients : BeginSubmitting(c)
   \/ \E c \in Clients : DispatchProvider(c)
   \/ \E c \in Clients, m \in {"completed", "spawn_error", "uncertain"} : FinishProvider(c, m)
+  \/ \E c \in Clients, state \in {"wait", "rule", "refuse", "stopped"} : AskApproval(c, state)
+  \/ \E c \in Clients, t \in TurnIds, state \in {"allowed", "declined"} : AnswerApproval(c, t, state)
+  \/ \E c \in Clients : ReplyToProvider(c)
   \/ \E c \in Clients, t \in TurnIds : RequestStop(c, t)
   \/ \E c \in Clients, t \in TurnIds, res \in {"not-delivered", "delivered", "resolved"} : ReconcileTurn(c, t, res)
   \/ \E c \in Clients : BecomeUnreadable(c)
@@ -308,6 +375,9 @@ TypeOK ==
   /\ stopEvent \in [TurnIds -> BOOLEAN]
   /\ stoppedWhileNotStarted \in [TurnIds -> BOOLEAN]
   /\ finishedEvent \in [TurnIds -> BOOLEAN]
+  /\ approval \in [TurnIds -> Approvals]
+  /\ approvalBy \in [TurnIds -> Deciders]
+  /\ approvalReply \in [TurnIds -> {"none", "allowed", "declined"}]
   /\ pc \in [Clients -> Pcs]
   /\ clientTurn \in [Clients -> 0..MaxTurns]
 
@@ -362,5 +432,25 @@ CompletedContinuationUnblocksFreshStart ==
     /\ turnOutcome[turnCount] = "completed"
     /\ \A t \in 1..(turnCount - 1) : IsUnresolved(t) => reconciled[t] /= "none"
   ) => EnsureNoUnresolvedTurn("start")
+
+\* Promise 8: A provider is allowed to act only after a stored allow from the user or a rule.
+AllowNeedsStoredDecision ==
+  \A t \in TurnIds :
+    /\ approval[t] = "allowed" => approvalBy[t] \in {"user", "rule"}
+    /\ approvalReply[t] /= "none" => approvalReply[t] = approval[t]
+
+\* Promise 9: A request waits only inside its running turn. Stop, recovery and the turn's end all close it.
+PendingOnlyWhileRunning ==
+  \A t \in TurnIds :
+    approval[t] = "pending" =>
+      /\ ~stopEvent[t]
+      /\ turnOutcome[t] = "none"
+      /\ \E c \in Clients : pc[c] = "provider_running" /\ clientTurn[c] = t
+
+\* Promise 10: The first decision stands. No later answer, Stop, recovery or restart changes it.
+ClosedApprovalsNeverChange ==
+  [][\A t \in TurnIds :
+       approval[t] \notin {"none", "pending"} =>
+         approval'[t] = approval[t] /\ approvalBy'[t] = approvalBy[t]]_vars
 
 ====

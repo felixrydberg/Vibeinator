@@ -17,6 +17,7 @@ import { Details } from "./Details.tsx";
 import { Workflow } from "./Workflow.tsx";
 import { Composer } from "./Composer.tsx";
 import { Transcript } from "./Transcript.tsx";
+import { Approval } from "./Approval.tsx";
 import { Recovery, recoveryTarget } from "./Recovery.tsx";
 import { Button, Hint, cn } from "./components/ui/controls.tsx";
 import { providerIds, type Workspace } from "./types.ts";
@@ -142,6 +143,7 @@ function Thread({ app, showNavigation }: { app: Workspace; showNavigation: () =>
         />
       )}
       <Transcript app={app} hidden={showing} />
+      <Approval app={app} />
       {current.task.archivedAt ? (
         <div className="mx-auto w-full max-w-[820px] px-6 pb-5 pt-2">
           <div
