@@ -122,24 +122,28 @@ fn codex_usage(v: &Value) -> [u64; 4] {
     ]
     .map(|k| v[k].as_u64().unwrap_or(0))
 }
-/// A provider may report an effort Commander has no name for. It is then left unsaid.
-fn reported_effort(v: &Value) -> Option<ProviderReasoningEffort> {
-    v.as_str()?.parse().ok()
+/// An effort a provider reported. `None` inside means none, or one Commander has no name for.
+type ReportedEffort = Option<Option<ProviderReasoningEffort>>;
+
+/// A field the provider left out says nothing, so it is not the same as a null one.
+fn reported_effort(field: Option<&Value>) -> ReportedEffort {
+    field.map(|v| v.as_str().and_then(|s| s.parse().ok()))
 }
 
 /// The current value of one Antigravity session option.
-fn option<'a>(update: &'a Value, id: &str) -> &'a Value {
+fn option<'a>(update: &'a Value, id: &str) -> Option<&'a Value> {
     array(&update["configOptions"])
         .iter()
         .find(|o| o["id"] == id)
-        .map_or(&Value::Null, |o| &o["currentValue"])
+        .map(|o| &o["currentValue"])
 }
 
 /// Antigravity's effort is usually part of the model's name, else its own option.
-fn agy_effort(model: &Value, options: &Value) -> Option<ProviderReasoningEffort> {
+fn agy_effort(model: &Value, options: &Value) -> ReportedEffort {
     model
         .as_str()
         .and_then(|m| effort_model(m).1)
+        .map(Some)
         .or_else(|| reported_effort(option(options, "thought_level")))
 }
 
@@ -148,7 +152,7 @@ impl Stream {
     fn using(
         &mut self,
         model: &Value,
-        effort: Option<ProviderReasoningEffort>,
+        effort: ReportedEffort,
         events: &mut Vec<ProviderEvent>,
     ) {
         let model = model
@@ -156,7 +160,7 @@ impl Stream {
             .filter(|m| is_provider_model_id(m) && redact(m) == *m)
             .map(str::to_owned)
             .or_else(|| self.route.0.clone());
-        let route = (model, effort.or(self.route.1));
+        let route = (model, effort.unwrap_or(self.route.1));
         if route != self.route {
             self.route = route;
             events.push(ProviderEvent::Route {
@@ -377,7 +381,7 @@ impl Stream {
                 Some(2) => {
                     let r = &v["result"];
                     // The thread's default says nothing about a turn that asks for its own.
-                    let effort = reported_effort(&r["reasoningEffort"])
+                    let effort = reported_effort(r.get("reasoningEffort"))
                         .filter(|_| input.reasoning_effort.is_none());
                     self.using(&r["model"], effort, events);
                     let mut params = json!({"threadId":self.session,"input":[{"type":"text","text":input.prompt}]});
@@ -422,7 +426,7 @@ impl Stream {
                 let settings = &p["threadSettings"];
                 self.using(
                     &settings["model"],
-                    reported_effort(&settings["effort"]),
+                    reported_effort(settings.get("effort")),
                     events,
                 )
             }
@@ -525,7 +529,7 @@ impl Stream {
                 let applied = &v["response"]["response"]["applied"];
                 self.using(
                     &applied["model"],
-                    reported_effort(&applied["effort"]),
+                    reported_effort(applied.get("effort")),
                     events,
                 )
             }
@@ -716,7 +720,7 @@ impl Stream {
         }
         match string(&update["sessionUpdate"]) {
             "config_option_update" => {
-                let model = option(update, "model");
+                let model = option(update, "model").unwrap_or(&Value::Null);
                 self.using(model, agy_effort(model, update), events)
             }
             "agent_message_chunk" => {

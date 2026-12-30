@@ -537,9 +537,11 @@ export function useWorkspace() {
         try {
           const thread = await snapshot(origin.task.id);
           const originId = origin.task.id;
-          // The thread's latest turn now holds what was picked. A failed refresh keeps the pick.
+          // Only turns.* sends the composer's route. Its recorded turn now holds what was picked.
+          // A failed refresh keeps the pick.
           const sent = pending.current.get(id)?.turns;
-          if (thread.turns.some((turn) => sent?.has(turn.id))) pick(originId, null);
+          if (command.type.startsWith("turns.") && thread.turns.some((turn) => sent?.has(turn.id)))
+            pick(originId, null);
           if (originId !== thread.task.id && saved("taskId") === originId) {
             localStorage.setItem("commander.taskId", thread.task.id);
           }

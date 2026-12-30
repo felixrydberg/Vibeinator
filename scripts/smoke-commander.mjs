@@ -939,6 +939,9 @@ try {
   await runningAs("Claude");
   await writeFile(join(fakeBin, "finish-plan"), "");
   await page.locator("#workflow-phase").getByText("implemented", { exact: true }).waitFor();
+  await page.locator("#model-menu-trigger").click();
+  await page.getByRole("menuitemradio", { name: "High", exact: true }).click();
+  await page.getByRole("menu").waitFor({ state: "hidden" });
   if ((await page.locator("#workflow-toggle").getAttribute("aria-expanded")) === "false")
     await page.locator("#workflow-toggle").click();
   await page.locator("#workflow-verify").waitFor();
@@ -953,6 +956,7 @@ try {
   await runningAs("Codex");
   await rm(join(fakeBin, "hold-turn"));
   await page.locator("#chat-tokens").getByText("36 tok", { exact: true }).waitFor();
+  assert.match(await page.locator("#model-menu-trigger").textContent(), /^Claude.*High$/);
   await gracefulQuit();
   await launch();
   page = await electronApp.firstWindow();

@@ -770,9 +770,19 @@ fn every_provider_reports_the_route_it_used_and_never_guesses() {
             codex(
                 r#"result:{thread:{id:thread},model:"gpt-a",reasoningEffort:"medium"}"#,
                 r#"emit({method:"model/rerouted",params:{threadId:"child",toModel:"gpt-child"}});
-                   emit({method:"model/rerouted",params:{threadId:thread,toModel:"gpt-b"}});"#,
+                   emit({method:"model/rerouted",params:{threadId:thread,toModel:"gpt-b"}});
+                   const settings=threadSettings=>emit({method:"thread/settings/updated",params:{threadId:thread,threadSettings}});
+                   settings({model:"gpt-c",effort:null});
+                   settings({model:"gpt-c",effort:"low"});
+                   settings({model:"gpt-d",effort:"unheard-of"});"#,
             ),
-            vec![("gpt-a", "medium"), ("gpt-b", "medium")],
+            vec![
+                ("gpt-a", "medium"),
+                ("gpt-b", "medium"),
+                ("gpt-c", ""),
+                ("gpt-c", "low"),
+                ("gpt-d", ""),
+            ],
         ),
         (
             Claude,
@@ -787,12 +797,16 @@ fn every_provider_reports_the_route_it_used_and_never_guesses() {
             agy(
                 r#"{sessionId:"s1",models:{currentModelId:"fixture-high"}}"#,
                 r#"update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other"},{id:"thought_level",currentValue:"low"}]});
-                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other-medium"},{id:"thought_level",currentValue:"low"}]});"#,
+                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other-medium"},{id:"thought_level",currentValue:"low"}]});
+                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"plain"}]});
+                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"plain"},{id:"thought_level",currentValue:null}]});"#,
             ),
             vec![
                 ("fixture-high", "high"),
                 ("other", "low"),
                 ("other-medium", "medium"),
+                ("plain", "medium"),
+                ("plain", ""),
             ],
         ),
     ];
