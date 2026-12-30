@@ -4,6 +4,20 @@ The starting point is Vibeinator at `38a6e2bb12562feda662b274b9731705b0e3c7a6`.
 The change carries a high risk of data loss or duplicate sends. Keep the old product until
 a populated offline import, recovery tests, and both new entry points work in disposable homes.
 
+## Local Docker Sandboxes
+
+The CLI asks the server for a task worktree. It calls the standalone `sbx` CLI through the Rust process runtime. Standalone `task sandbox exec` commands and output stay outside the desktop RPC interface and chat history. Commander passes the task worktree as the only workspace. It does not import provider credentials or mount the Commander data directory.
+
+Commander core owns lifecycle decisions and validates the worktree and settings. The internal `SandboxRuntime` interface separates those decisions from the commands used to manage a VM. The only installed adapter is `SbxRuntime`. Older records without a runtime ID belong to `sbx`. Commander refuses to operate on a record assigned to another runtime.
+
+Each sandbox uses a random name. Commander saves that identity, runtime ID, template and ports under `VIBEINATOR_HOME/sandboxes` before launch. A file lock excludes rebuilds and removal during commands. Other clients can still check status and stop the sandbox. Archive checks every related worktree before removing any. If a VM disappears, `status` reports `missing` and the user can request `rebuild`. Commander never replays a command on restart.
+
+The dispatcher holds a shared sandbox lock for each turn. The guest adapter uses the existing provider protocol, permission flags, event committer and cancellation monitor through `sbx exec -i`. Only the current dispatch payload and permission replies travel over stdin. SQLite, credentials and the rest of the Commander home stay on the host. Native session files stay in the VM. Resume checks the inspected VM UUID against the source turn. A rebuilt VM needs a handoff even if its name is unchanged.
+
+Built-in agent kits require matching Docker proxy secret metadata. Custom images must supply the guest CLI and pass its authentication check. Commander never installs packages from repository instructions. Automatic workflow quota fallback is unavailable in a sandbox because host quota does not establish guest quota. Stop terminates the transport and verifies VM shutdown. Unconfirmed delivery still requires reconciliation.
+
+See [local sandbox commands](../README.md#run-a-thread-in-a-local-docker-sandbox).
+
 ## Ownership
 
 Each project has a local root and tasks. A task owns an objective, a status, ordered messages,
@@ -111,7 +125,8 @@ the pending row makes the first answer final. Stop closes pending rows in the sa
 its stop event, so a request that arrives afterwards is already declined. Recovery, server shutdown
 and the end of a turn expire pending rows. The original request stays in the owner's memory. Only
 the redacted command or path is stored, and a redacted request cannot become a thread rule. A rule given inside the provider's sandbox does
-not cover the same command outside it.
+not cover the same command outside it. A rule also applies only to turns with the same task sandbox
+identity as the turn that granted it, or to host turns if it was granted on the host.
 
 Only a user answer, a stored thread rule or the skill-folder rule can allow a request. A database
 constraint enforces this. Provider "always allow" options are never used.

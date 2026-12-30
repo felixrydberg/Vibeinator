@@ -112,9 +112,10 @@ function createWindow(): void {
     },
   });
   windowRef = win;
+  // Links in messages are untrusted: only web links leave the app, in the user's browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
     const target = externalUrl(url);
-    if (target) shell.openExternal(target).catch(console.error);
+    if (target) void shell.openExternal(target).catch(console.error);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {

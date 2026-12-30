@@ -301,7 +301,7 @@ async fn windows(provider: ProviderId, cli: &str, cwd: &Path) -> Result<Vec<Wind
     if provider == Codex {
         return codex_usage(cli, cwd).await.ok_or(UNAVAILABLE);
     }
-    let out = command(cli, &["--version"], cwd, 65536).await;
+    let out = command(None, cli, &["--version"], cwd, 65536).await;
     if out.error.is_some() || out.status != Some(0) {
         return Err("Could not verify the provider CLI version.");
     }
@@ -324,7 +324,7 @@ async fn windows(provider: ProviderId, cli: &str, cwd: &Path) -> Result<Vec<Wind
     } else {
         &["usage", "--json"]
     };
-    let out = command(cli, args, cwd, 1048576).await;
+    let out = command(None, cli, args, cwd, 1048576).await;
     if out.error.is_some() || out.status != Some(0) {
         return Err(UNAVAILABLE);
     }

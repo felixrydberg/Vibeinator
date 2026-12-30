@@ -1,4 +1,5 @@
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
+import { Markdown } from "./Markdown.tsx";
 import { Fragment, memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { findLinks } from "./links.ts";
 import type { StreamPart } from "./liveStream.ts";
@@ -41,14 +42,23 @@ function Message({
   author,
   text,
   parts,
+  streaming,
 }: {
   role: string;
   author: string;
   text: string;
   parts?: readonly StreamPart[];
+  streaming?: boolean;
 }) {
   const visibleParts = parts?.filter((part) => part.text.length > 0);
-  const content = (raw: string) => (role === "user" ? linked(raw) : raw);
+  const body = (value: string) =>
+    role === "assistant" ? (
+      <Markdown text={value} streaming={streaming} />
+    ) : role === "user" ? (
+      linked(value)
+    ) : (
+      value
+    );
   return (
     <article
       data-role={role}
@@ -68,11 +78,11 @@ function Message({
         {visibleParts?.length ? (
           <div className="space-y-2">
             {visibleParts.map((part) => (
-              <div key={part.id ?? "unsegmented"}>{content(part.text)}</div>
+              <div key={part.id ?? "unsegmented"}>{body(part.text)}</div>
             ))}
           </div>
         ) : (
-          content(text)
+          body(text)
         )}
       </div>
     </article>
@@ -224,6 +234,7 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
                 <Message
                   key={id}
                   role="assistant"
+                  streaming
                   text={parts.map((part) => part.text).join("")}
                   parts={parts}
                   author={

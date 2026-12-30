@@ -289,6 +289,15 @@ impl Stream<'_> {
     }
 }
 
+/// The task sandbox a turn ran in, or `None` for the host.
+pub(super) fn sandbox_of(db: &Connection, turn: Option<&str>) -> Result<Option<String>> {
+    Ok(db.query_row(
+        "SELECT json_extract(metadata_json,'$.sandboxId') FROM turns WHERE id=?",
+        [turn],
+        |r| r.get(0),
+    )?)
+}
+
 impl Commander {
     pub(super) fn start_turn(
         &self,
@@ -340,10 +349,47 @@ impl Commander {
             "Task workspace changed. Review the plan before continuing.",
         )?;
         let provider = request.provider;
-        let executable = self.executable(provider)?;
-        let probe = self
-            .providers
-            .probe_provider(provider, executable.as_deref());
+        let (_lease, guest) =
+            crate::sandbox::turn_target(&self.home, &task_info, std::path::Path::new(&p.root_path))
+                .map_err(|e| fault("SANDBOX_UNAVAILABLE", e))?;
+        // Checked under the lease: a sandbox may have appeared since the quota check.
+        ensure(
+            guest.is_none() || hook.as_ref().is_none_or(|h| !h.host_only),
+            "SANDBOX_UNAVAILABLE",
+            "Sandboxed threads do not use host-quota fallbacks.",
+        )?;
+        let sandbox_id = guest.as_ref().map(|vm| vm.id.to_string());
+        if request.resume {
+            ensure(
+                sandbox_of(&self.db(), request.source.as_deref())? == sandbox_id,
+                "SESSION_NOT_RESUMABLE",
+                "The execution environment changed. Use a fresh handoff.",
+            )?;
+        }
+        let (providers, executable): (&dyn crate::providers::ProviderApi, Option<String>) =
+            match &guest {
+                Some(vm) => (vm, None),
+                None => (self.providers.as_ref(), self.executable(provider)?),
+            };
+        let probe = providers.probe_provider(provider, executable.as_deref());
+        if let Some(vm) = &guest {
+            ensure(
+                probe.installed,
+                "PROVIDER_NOT_INSTALLED",
+                format!(
+                    "Install {provider} inside sandbox {} or select a suitable sandbox kit.",
+                    vm.name()
+                ),
+            )?;
+            ensure(
+                probe.authentication == ProviderAuthenticationStatus::Authenticated,
+                "PROVIDER_UNAUTHENTICATED",
+                format!(
+                    "Verify {provider} authentication through the sbx secret proxy for {}.",
+                    vm.name()
+                ),
+            )?;
+        }
         request.validate_probe(&probe)?;
         let tid = id();
         let message = id();
@@ -410,7 +456,7 @@ impl Commander {
  let project=project(db,&current.project_id)?;
  ensure(root(&current,&project)==cwd&&current.permission_profile==task_info.permission_profile&&current.status!=CommanderTaskStatus::Completed,"WORKSPACE_CHANGED","Task workspace changed. Review the plan before continuing.")?;
  request.validate_source(db)?;
- let meta=json!({"requestFingerprint":fingerprint,"reasoningEffort":request.effort,"workflow":hook.is_some()});
+ let meta=json!({"requestFingerprint":fingerprint,"reasoningEffort":request.effort,"workflow":hook.is_some(),"sandboxId":sandbox_id});
  db.execute("INSERT INTO turns(id,task_id,ordinal,request_id,provider,model,permission_profile,pinned_instruction,pinned_path,execution_root,dispatch_text,delivery_state,metadata_json)
  SELECT ?,?,COALESCE(MAX(ordinal),0)+1,?,?,?,?,?,?,?,?,'not-started',? FROM turns WHERE task_id=?",params![tid,request.task,req,provider.as_str(),request.model,permit.as_str(),pinned.preamble,pinned.resolved_path,cwd,pinned.dispatch_text,meta.to_string(),request.task])?;
  let at=now();
@@ -515,8 +561,7 @@ impl Commander {
                     }
                     Ok(())
                 };
-                self.providers
-                    .run_provider(input, signal, &mut record, &mut broker)
+                providers.run_provider(input, signal, &mut record, &mut broker)
             });
             if let Ok(v) = run {
                 if !commit_failed && v.provider == provider && is_provider_run_result(&json!(v)) {
