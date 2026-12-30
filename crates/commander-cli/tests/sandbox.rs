@@ -48,6 +48,11 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
     }
+    // An `sbx` that a project puts on PATH must never run on the host.
+    let planted = project.join(sbx.file_name().unwrap());
+    fs::copy(&sbx, &planted).unwrap();
+    let path =
+        env::join_paths([project.clone()].into_iter().chain(env::split_paths(&path))).unwrap();
     let cli = |args: &[&str], code: i32| {
         let sep = args.iter().position(|a| *a == "--").unwrap_or(args.len());
         let out = Command::new(env!("CARGO_BIN_EXE_commander"))
@@ -224,15 +229,27 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
         0,
     );
     assert_eq!(resumed["value"]["turn"]["outcome"], "completed");
+    let approval = cli(&["chat", b, "codex", "approval"], 1);
+    assert_eq!(approval["value"]["turn"]["outcome"], "failed");
+    // Another sandbox's turn leaves this session resumable, until the VM changes.
+    let latest = cli(
+        &[
+            "resume",
+            a,
+            resumed["value"]["turn"]["id"].as_str().unwrap(),
+            "codex",
+            "again",
+        ],
+        0,
+    );
+    assert_eq!(latest["value"]["turn"]["outcome"], "completed");
     let resume = [
         "resume",
         a,
-        resumed["value"]["turn"]["id"].as_str().unwrap(),
+        latest["value"]["turn"]["id"].as_str().unwrap(),
         "codex",
         "again",
     ];
-    let approval = cli(&["chat", b, "codex", "approval"], 1);
-    assert_eq!(approval["value"]["turn"]["outcome"], "failed");
     let signed_out = bin.join("signed-out");
     fs::write(&signed_out, "").unwrap();
     cli(&["task", "sandbox", "remove", a], 1);
@@ -262,6 +279,7 @@ fn isolated_sandboxes_survive_cli_restarts_and_keep_worktrees() {
     );
     sandbox("remove", a);
     cli(&["task", "worktree", "remove", b], 0);
+    assert!(!project.join("runs").exists(), "the project's sbx ran");
     assert!(!fs::read_dir(bin)
         .unwrap()
         .flatten()

@@ -85,7 +85,7 @@ impl SbxRuntime {
 impl SandboxRuntime for SbxRuntime {
     const ID: &'static str = "sbx";
 
-    fn new(root: &Path, name: &str) -> Result<Self, String> {
+    fn new(root: &Path, project: &Path, name: &str) -> Result<Self, String> {
         // No implicit current-directory mount or executable lookup in project content.
         let cwd = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut env = current_env_map();
@@ -125,7 +125,7 @@ impl SandboxRuntime for SbxRuntime {
             max_stderr_bytes: 65536,
             fail_on_overflow: false,
             own_process_group: true,
-            excluded_directories: vec![root.into()],
+            excluded_directories: vec![root.into(), project.into()],
             stdin_bytes: None,
         };
         Ok(Self {
@@ -242,11 +242,7 @@ impl Guest {
         name: &str,
         agent: Option<String>,
     ) -> Result<Self, String> {
-        let mut runtime = SbxRuntime::new(root, name)?;
-        runtime
-            .options
-            .excluded_directories
-            .push(project.to_owned());
+        let runtime = SbxRuntime::new(root, project, name)?;
         let opts = &runtime.options;
         let exe = resolve_provider_executable(
             if cfg!(windows) { "sbx.exe" } else { "sbx" },

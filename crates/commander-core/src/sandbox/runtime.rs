@@ -32,7 +32,7 @@ impl State {
 /// and distinguish confirmed absence from an unavailable runtime.
 pub(super) trait SandboxRuntime: Sized {
     const ID: &'static str;
-    fn new(root: &Path, name: &str) -> Result<Self, String>;
+    fn new(root: &Path, project: &Path, name: &str) -> Result<Self, String>;
     async fn inspect(&self) -> Result<State, String>;
     async fn launch(&mut self, config: &Config) -> Result<(), String>;
     async fn start(&mut self) -> Result<(), String>;
@@ -126,7 +126,7 @@ mod tests {
     impl SandboxRuntime for MemoryRuntime {
         const ID: &'static str = "memory";
 
-        fn new(_: &Path, _: &str) -> Result<Self, String> {
+        fn new(_: &Path, _: &Path, _: &str) -> Result<Self, String> {
             Ok(Self(State::Missing))
         }
 
@@ -175,7 +175,8 @@ mod tests {
 
     #[tokio::test]
     async fn lifecycle_and_command_results_are_independent_of_sbx() {
-        let mut runtime = MemoryRuntime::new(Path::new("unused"), "test").unwrap();
+        let mut runtime =
+            MemoryRuntime::new(Path::new("unused"), Path::new("unused"), "test").unwrap();
         let config = Config {
             ports: vec![80],
             ..Config::default()

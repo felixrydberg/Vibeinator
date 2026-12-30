@@ -269,15 +269,17 @@ pub(crate) fn guard_removal(home: &Path, task: &CommanderTask) -> Result<File, S
 pub async fn run(
     home: &Path,
     task: &CommanderTask,
+    project: &Path,
     action: Action,
     config: Option<Config>,
 ) -> Result<Report, String> {
-    run_with::<sbx::SbxRuntime>(home, task, action, config).await
+    run_with::<sbx::SbxRuntime>(home, task, project, action, config).await
 }
 
 async fn run_with<R: SandboxRuntime>(
     home: &Path,
     task: &CommanderTask,
+    project: &Path,
     action: Action,
     config: Option<Config>,
 ) -> Result<Report, String> {
@@ -320,7 +322,7 @@ async fn run_with<R: SandboxRuntime>(
     if fresh {
         slot.save(&record)?;
     }
-    let mut runtime = R::new(&slot.root, &name)?;
+    let mut runtime = R::new(&slot.root, project, &name)?;
     let state = runtime.inspect().await?;
     if fresh && state != State::Missing {
         return Err("Sandbox name already in use.".into());

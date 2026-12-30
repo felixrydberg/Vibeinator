@@ -94,6 +94,8 @@ Use a template with the tools your project needs. For shared defaults, commit a 
 
 Review the template before you create the sandbox. It can write to the worktree. Supplying `--agent`, `--template` or `--port 8080,5432` replaces the file's defaults for that sandbox. The default is the built-in shell template with no published ports. Each published TCP port gets an available loopback port. Check `status` after each restart.
 
+- Only the worktree is mounted. Its `.git` file points to the project's repository outside the sandbox, so expect Git commands inside it to fail. Commit from your machine.
+- Pressing Ctrl+C during `create`, `restart` or `rebuild` waits for `sbx` to finish, so the sandbox is not left half made.
 - `task sandbox stop <task-id>` stops processes. `restart` retains the filesystem. Start services again after a restart.
 - `task sandbox rebuild <task-id>` replaces the sandbox using the saved settings. `remove` deletes it. Both discard VM-only data and preserve the worktree, including uncommitted changes. Remove and create again to change settings.
 - Remove the sandbox before archiving the thread or removing its worktree. Stopping a turn or closing Commander leaves the sandbox in place.

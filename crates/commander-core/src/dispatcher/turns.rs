@@ -289,6 +289,15 @@ impl Stream<'_> {
     }
 }
 
+/// The task sandbox a turn ran in, or `None` for the host.
+pub(super) fn sandbox_of(db: &Connection, turn: Option<&str>) -> Result<Option<String>> {
+    Ok(db.query_row(
+        "SELECT json_extract(metadata_json,'$.sandboxId') FROM turns WHERE id=?",
+        [turn],
+        |r| r.get(0),
+    )?)
+}
+
 impl Commander {
     pub(super) fn start_turn(
         &self,
@@ -345,13 +354,8 @@ impl Commander {
                 .map_err(|e| fault("SANDBOX_UNAVAILABLE", e))?;
         let sandbox_id = guest.as_ref().map(|vm| vm.id.to_string());
         if request.resume {
-            let original: Option<String> = self.db().query_row(
-                "SELECT json_extract(metadata_json,'$.sandboxId') FROM turns WHERE id=?",
-                [&request.source],
-                |r| r.get(0),
-            )?;
             ensure(
-                original == sandbox_id,
+                sandbox_of(&self.db(), request.source.as_deref())? == sandbox_id,
                 "SESSION_NOT_RESUMABLE",
                 "The execution environment changed. Use a fresh handoff.",
             )?;

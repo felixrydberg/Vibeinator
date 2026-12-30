@@ -190,8 +190,23 @@ async fn execute_sandbox(
         .await
         .map_err(|e| failure(e.message))?;
     }
+    // `sbx` must not be resolved from the project, so the runtime needs its root.
+    let lookup = CommanderCommand::ProjectsGet {
+        project_id: task.project_id.clone(),
+    };
+    let project = match client
+        .dispatch(lookup, |_| {}, std::future::pending())
+        .await?
+    {
+        CommanderResult::Ok {
+            value: CommanderValue::ProjectWithTasks { project, .. },
+            ..
+        } => project,
+        CommanderResult::Err { error, .. } => return Err(failure(error.message)),
+        _ => return Err(failure("Expected a project".into())),
+    };
     let _ = client.shutdown(true).await;
-    let report = sandbox::run(home, &task, action, config)
+    let report = sandbox::run(home, &task, Path::new(&project.root_path), action, config)
         .await
         .map_err(failure)?;
     let code = report.exit_code.unwrap_or(0);
@@ -271,15 +286,24 @@ async fn execute(input: Input) -> Result<u8, ServerProtocolError> {
             action,
             config,
         } => {
-            let exec = matches!(action, commander_core::sandbox::Action::Exec { .. });
+            use commander_core::sandbox::Action as Verb;
+            let exec = matches!(action, Verb::Exec { .. });
+            // Killing `sbx` may not stop its daemon from starting the VM, so hold the lock.
+            let finish = matches!(action, Verb::Create | Verb::Rebuild | Verb::Restart);
+            let run = execute_sandbox(&home, command, action, config, json);
+            tokio::pin!(run);
             return tokio::select! {
                 _=tokio::signal::ctrl_c()=>{
                     if exec {
                         eprintln!("The command may still be running. Use commander task sandbox stop <task-id> to stop the container.");
                     }
+                    if finish {
+                        eprintln!("Waiting for sbx to finish so the sandbox stays locked.");
+                        run.await?;
+                    }
                     Ok(130)
                 },
-                result=execute_sandbox(&home,command,action,config,json)=>result,
+                result=&mut run=>result,
             };
         }
         Action::Migrate(path) => {

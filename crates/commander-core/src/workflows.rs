@@ -468,12 +468,19 @@ impl Commander {
                     continue;
                 }
             }
-            let resume = first
+            let mut resume = first
                 && !verify
                 && selected.can_resume
                 && selected.provider == route.provider
                 && selected.model == route.model
                 && (sandboxed || self.status(route.provider)?.capabilities.resume);
+            // A session stays where it ran: a changed sandbox needs a handoff.
+            if resume {
+                let (_, vm) =
+                    crate::sandbox::turn_target(&self.home, &task, Path::new(&p.root_path))
+                        .map_err(|e| fault("SANDBOX_UNAVAILABLE", e))?;
+                resume = sandbox_of(&self.db(), Some(&source))? == vm.map(|vm| vm.id);
+            }
             let mut lines = Vec::new();
             if w.pstack {
                 lines.push(format!(

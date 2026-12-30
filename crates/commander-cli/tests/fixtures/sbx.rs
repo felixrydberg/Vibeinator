@@ -120,7 +120,7 @@ fn main() {
                 .unwrap()
                 .starts_with("running"));
             assert_eq!(args[4..], ["codex", "app-server", "--listen", "stdio://"]);
-            app_server();
+            app_server(&format!("session-{}", args[3]));
         }
         "exec" => {
             assert!(fs::read_to_string(record(&args[1]))
@@ -154,10 +154,9 @@ fn main() {
 }
 
 /// The part of the Codex app-server protocol that a sandboxed turn uses.
-fn app_server() {
+fn app_server(session: &str) {
     let mut lines = std::io::stdin().lines().map(Result::unwrap);
     let send = |line: &str| println!("{line}");
-    let session = "guest-session";
     while let Some(line) = lines.next() {
         let is = |method: &str| line.contains(&format!(r#""method":"{method}""#));
         let text = |text: &str| line.contains(&format!(r#""text":"{text}""#));
@@ -167,9 +166,11 @@ fn app_server() {
             assert!(line.contains(r#""cwd":"/guest/workspace""#));
             assert!(line.contains(r#""sandbox":"read-only""#));
             if is("thread/resume") {
-                assert!(line.contains(r#""threadId":"guest-session""#));
+                assert!(line.contains(&format!(r#""threadId":"{session}""#)));
             }
-            send(r#"{"id":2,"result":{"thread":{"id":"guest-session"}}}"#);
+            send(&format!(
+                r#"{{"id":2,"result":{{"thread":{{"id":"{session}"}}}}}}"#
+            ));
         } else if is("turn/start") {
             send(r#"{"id":3,"result":{"turn":{"id":"t"}}}"#);
             if text("approval") {

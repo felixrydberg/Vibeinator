@@ -248,6 +248,22 @@ fn keeps_the_original_github_issue_for_planners_and_synthesis_after_restart_and_
 }
 
 #[test]
+fn hands_off_instead_of_resuming_a_planner_that_ran_in_another_environment() {
+    let case = setup("success", 2, false);
+    sql(case.home.path())
+        .execute(
+            "UPDATE turns SET metadata_json=json_set(metadata_json,'$.sandboxId','gone') WHERE id=?",
+            [case.win["turnId"].as_str().unwrap()],
+        )
+        .unwrap();
+    let result = ok(case.send(case.implement.clone()));
+    assert_eq!(result["workflow"]["phase"], "implemented");
+    let calls = case.calls();
+    assert_eq!(calls[2].session_id, None);
+    assert!(calls[2].prompt.contains(case.win["text"].as_str().unwrap()));
+}
+
+#[test]
 fn resumes_the_winning_planner_across_restart_without_resending_the_plan_or_promoting_permissions()
 {
     let mut case = setup("success", 2, false);
