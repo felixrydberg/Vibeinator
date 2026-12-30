@@ -125,7 +125,8 @@ the pending row makes the first answer final. Stop closes pending rows in the sa
 its stop event, so a request that arrives afterwards is already declined. Recovery, server shutdown
 and the end of a turn expire pending rows. The original request stays in the owner's memory. Only
 the redacted command or path is stored, and a redacted request cannot become a thread rule. A rule given inside the provider's sandbox does
-not cover the same command outside it.
+not cover the same command outside it. A rule also applies only to turns with the same task sandbox
+identity as the turn that granted it, or to host turns if it was granted on the host.
 
 Only a user answer, a stored thread rule or the skill-folder rule can allow a request. A database
 constraint enforces this. Provider "always allow" options are never used.
