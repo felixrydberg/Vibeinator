@@ -37,6 +37,8 @@ const screens = [
   "pstack-setup-thread",
   "pstack-already-set-up",
   "clone-project",
+  "approval-request",
+  "approval-declined",
 ];
 const { values } = parseArgs({
   options: {
@@ -138,14 +140,6 @@ if (provider === "agy" && args[0] === "usage" && args[1] === "--json") {
   process.exit(0);
 }
 
-if (provider==="codex" && args[0]==="app-server"){
-  for await (const line of createInterface({input:process.stdin})){
-    const packet=JSON.parse(line);
-    if(packet.method==="initialize") emit({id:packet.id,result:{userAgent:"fixture"}});
-    if(packet.method==="account/rateLimits/read") emit({id:packet.id,result:{rateLimits:{primary:{windowDurationMins:300,usedPercent:22,resetsAt:Math.floor(Date.now()/1000)+1800}}}});
-  }
-  process.exit(0);
-}
 if(provider==="claude" && args.includes("/usage")){
   if(existsSync(new URL("./offline",import.meta.url))) process.exit(1);
   emit({type:"assistant",usage_report:{rate_limits:{limits:[
@@ -155,8 +149,44 @@ if(provider==="claude" && args.includes("/usage")){
   emit({type:"result",subtype:"success"});
   process.exit(0);
 }
-let prompt = "";
-for await (const chunk of process.stdin) prompt += chunk.toString();
+// Each provider keeps stdin open, so read the handshake and the prompt line by line.
+const lines = createInterface({input:process.stdin})[Symbol.asyncIterator]();
+const next = async () => {
+  const line = await lines.next();
+  if (line.done) process.exit(0);
+  return JSON.parse(line.value);
+};
+let prompt;
+let promptId;
+let threadId;
+let resume = args.includes("--resume");
+if (provider === "claude") {
+  const content = (await next()).message.content;
+  prompt = typeof content === "string" ? content : content.map((part) => part.text).join("");
+}
+while (prompt === undefined) {
+  const {id,method,params} = await next();
+  const reply = (result) => emit({jsonrpc:"2.0",id,result});
+  if (method === "account/rateLimits/read") reply({rateLimits:{primary:{windowDurationMins:300,usedPercent:22,resetsAt:Math.floor(Date.now()/1000)+1800}}});
+  else if (method === "thread/start" || method === "thread/resume") {
+    resume = method === "thread/resume";
+    threadId = params.threadId ?? "smoke-codex-" + process.pid;
+    reply({thread:{id:threadId}});
+  } else if (method === "turn/start") {
+    prompt = params.input[0].text;
+    reply({turn:{id:"turn"}});
+  } else if (method === "session/prompt") {
+    prompt = params.prompt.map((part) => part.text).join("");
+    promptId = id;
+  } else if (id !== undefined) reply({protocolVersion:1,sessionId:"smoke-agy-session"});
+}
+const item = (value) => emit({method:"item/completed",params:{threadId,turnId:"turn",item:value}});
+const say = (delta) => emit({method:"item/agentMessage/delta",params:{threadId,turnId:"turn",itemId:"message",delta}});
+const finish = (inputTokens,outputTokens) => {
+  const last = {inputTokens,outputTokens,cachedInputTokens:0,totalTokens:inputTokens+outputTokens};
+  emit({method:"thread/tokenUsage/updated",params:{threadId,turnId:"turn",tokenUsage:{last,total:last}}});
+  emit({method:"turn/completed",params:{threadId,turn:{id:"turn",status:"completed"}}});
+};
 const normalizedPrompt = prompt.toLowerCase();
 if (normalizedPrompt.includes("read-only planning")) {
   if (normalizedPrompt.includes("compare audit designs") && !prompt.includes("https://github.com/example/demo/issues/42")) process.exit(2);
@@ -164,12 +194,16 @@ if (normalizedPrompt.includes("read-only planning")) {
 }
 const hold = normalizedPrompt.includes("hold generation");
 const follow = normalizedPrompt.includes("follow behavior");
-const resume = args.includes("resume") || args.includes("--resume");
 const label = provider === "codex" ? "Codex" : "Claude";
 
 if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
- emit({type:"thread.started",thread_id:"uncertain-smoke"});
- emit({type:"item.updated",item:{type:"agent_message",id:"missing-end",text:"Partial response without terminal evidence"}});
+ say("Partial response without terminal evidence");
+ process.exit(0);
+}else if(provider==="codex"&&normalizedPrompt.includes("permission fixture")){
+ emit({id:"ask",method:"item/commandExecution/requestApproval",params:{threadId,turnId:"turn",itemId:"command",command:"npm test",reason:"Check the fix"}});
+ const {result} = await next();
+ if(result.decision==="accept") say("Fake Codex ran the approved command.");
+ finish(1,1);
 }else if(!args.includes("quota-fixture") && normalizedPrompt.includes("missing audit record") && normalizedPrompt.includes("read-only planning") && provider!=="agy"){
   const codex=provider==="codex";
   const plan=codex?[
@@ -185,39 +219,35 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
   ];
   const text=plan.join(String.fromCharCode(10));
   if(codex){
-    emit({type:"thread.started",thread_id:"smoke-bug-codex"});
-    emit({type:"item.updated",item:{type:"agent_message",id:"bug",text}});
-    emit({type:"turn.completed",usage:{input_tokens:40,output_tokens:120,total_tokens:160}});
+    say(text);
+    finish(40,120);
   }else{
     emit({type:"system",subtype:"init",session_id:"smoke-bug-claude"});
     emit({type:"stream_event",event:{type:"content_block_delta",delta:{type:"text_delta",text}}});
     emit({type:"result",subtype:"success",usage:{input_tokens:60,output_tokens:112,total_tokens:172}});
   }
 }else if(provider==="agy"){
- emit({event:"init",conversation_id:"smoke-agy-session"});
  const plan=["Approach","Trace the missing audit record through the write path.","","Files","src/audit.ts and tests/audit.test.ts","","Risks","Retries could duplicate an entry.","","Verification","Replay the failing request and assert one entry.","","Assumptions","The store supports transactions.","",...Array.from({length:24},(_,i)=>"Phase "+(i+1)+": Reproduce the failure on fixture "+(i+1)+". Check the persisted audit trail before continuing.")].join(String.fromCharCode(10));
- emit({event:"step_update",step_update:{state:"ACTIVE",step_type:"agent_response",text_delta:plan}});
- emit({event:"result",result:{status:"SUCCESS",usage:{input_tokens:8,output_tokens:2}}});
+ emit({jsonrpc:"2.0",method:"session/update",params:{sessionId:"smoke-agy-session",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:plan}}}});
+ emit({jsonrpc:"2.0",id:promptId,result:{stopReason:"end_turn",usage:{inputTokens:8,outputTokens:2,totalTokens:10}}});
 }else if (provider === "codex") {
-  emit({ type: "thread.started", thread_id: hold ? "parallel-codex-session" : "smoke-codex-session" });
   if (!hold && !resume) {
-    const item = { id:"call-1", type:"collab_tool_call", tool:"spawn_agent", sender_thread_id:"smoke-codex-session",
-      receiver_thread_ids:["smoke-child"], prompt:"Check the fixture", status:"completed" };
-    emit({type:"item.completed",item:{...item,agents_states:{"smoke-child":{status:"running",message:null}}}});
-    emit({type:"item.completed",item:{...item,id:"call-2",tool:"wait",prompt:null,
-      agents_states:{"smoke-child":{status:"completed",message:"Fixture checked"}}}});
+    const call = { id:"call-1", type:"collabAgentToolCall", tool:"spawnAgent", senderThreadId:threadId,
+      receiverThreadIds:["smoke-child"], prompt:"Check the fixture", status:"completed" };
+    item({...call,agentsStates:{"smoke-child":{status:"running",message:null}}});
+    item({...call,id:"call-2",tool:"wait",prompt:null,
+      agentsStates:{"smoke-child":{status:"completed",message:"Fixture checked"}}});
   }
-  const responseStart = "Fake " + label + (resume ? " resumed " : " first ");
-  emit({ type: "item.updated", item: { type: "agent_message", id: "smoke-agent-message", text: hold ? "Cancellation target " : responseStart } });
+  say(hold ? "Cancellation target " : "Fake " + label + (resume ? " resumed " : " first "));
   if (hold) {
     setInterval(() => {}, 1000);
   } else {
     if (normalizedPrompt.includes("first codex turn")) {
       while (!existsSync(new URL("./finish-first", import.meta.url))) await delay(25);
     } else await delay(600);
-    emit({ type: "item.updated", item: { type: "agent_message", id: "smoke-agent-message", text: responseStart + "response." } });
+    say("response.");
     await delay(100);
-    emit({ type: "turn.completed", usage: { input_tokens: 3, output_tokens: 5, total_tokens: 8 } });
+    finish(3,5);
   }
 } else if (provider === "claude") {
   emit({ type: "system", subtype: "init", session_id: "smoke-claude-session" });
@@ -252,6 +282,8 @@ if(provider==="codex"&&normalizedPrompt.includes("uncertain delivery fixture")){
   } else {
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: resume && normalizedPrompt.includes("approved multiphase") ? "Fake Claude resumed " : "Fake Claude " } } });
     if (resume && normalizedPrompt.includes("approved multiphase")) {
+      emit({type:"control_request",request_id:"ask",request:{subtype:"can_use_tool",tool_name:"Bash",input:{command:"npm publish"}}});
+      await next();
       while (!existsSync(new URL("./finish-plan", import.meta.url))) await delay(25);
     } else await delay(250);
     emit({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "response." } } });
@@ -396,7 +428,9 @@ try {
     .filter({ hasText: "Commander smoke project" })
     .waitFor();
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
-  await page.locator("#welcome-new-project").getByText("New thread").waitFor();
+  const newChat = () => page.locator("#new-chat-prompt");
+  await newChat().waitFor();
+  assert.ok(await newChat().evaluate((field) => field === document.activeElement));
   await capture(page, "project-home");
   const secondRoot = join(tempRoot, "second-project");
   await mkdir(secondRoot);
@@ -406,6 +440,18 @@ try {
   await page.locator("#project-form button[type=submit]").click();
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
   const project = page.locator("#projects button").filter({ hasText: "Commander smoke project" });
+  // Empty threads come from the CLI. The new chat screen always sends a first message.
+  for (const title of ["Other thread", "Streaming and recovery smoke"])
+    await page.evaluate(async (title) => {
+      const list = await window.commander.dispatch(crypto.randomUUID(), { type: "projects.list" });
+      const { id } = list.value.projects.find((p) => p.name === "Commander smoke project");
+      const created = await window.commander.dispatch(crypto.randomUUID(), {
+        type: "tasks.create",
+        projectId: id,
+        title,
+      });
+      if (!created.ok) throw new Error(created.error.message);
+    }, title);
   await project.click();
   await page
     .locator("#projects [aria-expanded=true]")
@@ -421,8 +467,12 @@ try {
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
   });
-  await agyRow.hover();
   const tip = page.getByRole("tooltip");
+  // Moving the real mouse during the run can end a hover before the tooltip opens.
+  for (let tries = 0; tries < 5 && !(await tip.isVisible()); tries += 1) {
+    await agyRow.hover();
+    await tip.waitFor({ timeout: 2_000 }).catch(() => {});
+  }
   await tip.getByText("Gemini · Weekly").waitFor();
   await tip.getByText("Gemini · 5h").waitFor();
   await tip.getByText(/Updated/).waitFor();
@@ -444,26 +494,19 @@ try {
   await page.locator("#usage-result").getByText("78% left").waitFor();
   await capture(page, "provider-usage");
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  await page.locator("#new-task").click();
-  await page.locator("#task-title-input").fill("Other thread");
-  await page.locator("#task-form button[type=submit]").click();
-  await page.locator("#task-title").getByText("Other thread").waitFor();
   const other = () => page.locator("#tasks button").filter({ hasText: "Other thread" });
   const origin = page
     .locator("#projects button")
     .filter({ hasText: "Streaming and recovery smoke" });
-  await page.locator("#new-task").click();
-  await page.locator("#task-dialog").waitFor({ state: "visible" });
-  await page.locator("#task-title-input").fill("Streaming and recovery smoke");
+  await page.locator("#quick-options").getByText("Other thread").waitFor();
   await capture(page, "new-thread");
-  await page.locator("#task-form button[type=submit]").click();
+  await origin.click();
   await page.locator("#task-title").getByText("Streaming and recovery smoke").waitFor();
 
   await page.locator("#chat-tokens").getByText("0 tok", { exact: true }).waitFor();
   if ((await page.locator("#toggle-summary").getAttribute("aria-expanded")) !== "true")
     await page.locator("#toggle-summary").click();
   await page.getByText("Send a message to start this thread.").waitFor();
-  await page.locator("#task-dialog").waitFor({ state: "hidden" });
   await capture(page, "empty-thread");
   await page.getByRole("button", { name: "View diff for summary.txt" }).click();
   await page.locator("#summary-diff pre").filter({ hasText: "+tracked change" }).waitFor();
@@ -504,14 +547,14 @@ try {
   assert.equal(await page.locator("#stop-turn, #messages .message-content").count(), 0);
   await page.locator("#prompt").fill("Draft in the other thread");
   await page.locator("#new-task").click();
-  await page.locator("#task-title-input").fill("Parallel thread");
-  await page.locator("#task-form button[type=submit]").click();
-  await page.locator("#task-title").getByText("Parallel thread").waitFor();
-  assert.equal(await page.locator("#prompt").inputValue(), "");
-  await page.locator("#prompt").fill("Hold generation in parallel");
-  await page.locator("#send-turn").click();
-  const parallel = page.locator("#tasks button").filter({ hasText: "Parallel thread" });
+  await newChat().fill("Hold generation in parallel");
+  await newChat().press("Enter");
+  await page.locator("#task-title").getByText("Hold generation in parallel").waitFor();
+  const parallel = page.locator("#tasks button").filter({ hasText: "Hold generation in parallel" });
   await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
+  assert.equal(await page.locator('.message[data-role="user"]').count(), 1);
+  assert.equal(await page.locator("#permission-profile-select").inputValue(), "read-only");
+  assert.equal(await page.locator("#prompt").inputValue(), "");
   assert.equal(await page.locator("#tasks .activity-mark").count(), 2);
   await origin.click();
   await page.locator("#messages").getByText("Fake Codex first", { exact: true }).waitFor();
@@ -537,7 +580,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
   );
-  assert.equal(await page.locator("#chat-tokens").textContent(), "8 tok");
+  assert.equal(await page.locator("#chat-tokens").textContent(), "8 tok · Cache hit 0%");
   const agentThread = (provider) =>
     page.locator("#summary-agents button").filter({ hasText: provider });
   const childChat = page.locator("#task-summary #summary-chat");
@@ -652,7 +695,7 @@ try {
   await page.locator("#stop-turn").waitFor();
   await capture(page, "generating");
   await page.locator("#projects button").filter({ hasText: "Second project" }).click();
-  await page.locator("#welcome").waitFor();
+  await page.locator("#new-chat").waitFor();
   await origin.locator(".activity-mark").waitFor();
   await writeFile(join(fakeBin, "continue-offscreen"), "");
   await page.waitForFunction(() =>
@@ -801,25 +844,36 @@ try {
     .waitFor();
   await page.locator("#usage-result").getByText("55% left").waitFor();
   await page.getByRole("button", { name: "Close", exact: true }).click();
-  await page.locator("#new-task").click();
-  await page.locator('.creation-segment[data-value="feature"]').click();
-  await page.getByRole("button", { name: "Link GitHub repository" }).click();
   await page
-    .getByLabel("GitHub repository", { exact: true })
-    .fill("https://github.com/example/demo.git");
-  await page.locator("#task-form").getByRole("button", { name: "Save", exact: true }).click();
-  const search = page.getByLabel("Search open issues");
-  await search.fill("record an audit");
-  assert.equal(await page.getByText("Other work", { exact: true }).count(), 0);
-  await page.getByText("Compare audit designs", { exact: true }).click();
-  assert.equal(await page.locator("#task-title-input").inputValue(), "Compare audit designs");
-  assert.equal(await page.locator("#task-objective-input").inputValue(), "Record an audit log");
-  const guidance = () => page.getByRole("checkbox", { name: "Use pstack guidance", exact: true });
+    .locator("#projects button")
+    .filter({ hasText: "Commander smoke project" })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Configure project" }).click();
+  await page.locator('input[name="githubRepo"]').fill("https://github.com/example/demo.git");
+  await page.locator("#project-submit").click();
+  await page.locator("#project-dialog").waitFor({ state: "hidden" });
+  await page.locator("#new-task").click();
+  const guidance = () => page.getByRole("checkbox", { name: /Use pstack guidance/ });
+  await newChat().fill("#record");
+  await page
+    .locator("#quick-options")
+    .getByText("Compare audit designs", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.locator("#quick-options").getByText("Other work", { exact: true }).count(),
+    0,
+  );
+  await newChat().press("Enter");
+  await page.locator("#linked-issue").getByText("Compare audit designs").waitFor();
+  assert.equal(await newChat().inputValue(), "");
+  assert.equal((await page.locator("#new-chat-send").innerText()).trim(), "Build");
+  await page.locator("#thread-settings").click();
+  await page.locator("#thread-settings-panel input[type=range]").fill("2");
   assert.equal(await guidance().isChecked(), true);
   await page.getByRole("checkbox", { name: "Codex planner", exact: true }).check();
   await page.getByRole("checkbox", { name: "Claude planner", exact: true }).check();
   await capture(page, "feature-setup");
-  await page.locator("#task-form button[type=submit]").click();
+  await page.locator("#new-chat-send").getByText("Start planning").click();
   await page
     .locator(".workflow-plan-select")
     .filter({ hasText: "Fake Claude response." })
@@ -844,6 +898,10 @@ try {
   assert.match(await page.locator("#workflow-reuse-note").textContent(), /reus|resum/i);
   await page.locator("#workflow-implement-button").click();
   await page.locator("#messages").getByText("Fake Claude resumed", { exact: true }).waitFor();
+  // Claude planned in its own hidden thread. Its refusal shows here while the turn still runs.
+  await page.locator("#approval-card").getByRole("button", { name: "Decline" }).click();
+  await page.locator(".approval-refused").getByText("npm publish").waitFor();
+  assert.ok(await page.locator("#stop-turn").isVisible());
   await other().click();
   await page.locator("#task-title").getByText("Other thread").waitFor();
   const implementation = page.locator("#tasks button").filter({ hasText: "Compare audit designs" });
@@ -892,19 +950,19 @@ try {
   await page.keyboard.press("Escape");
   await page.locator("#provider-dialog").waitFor({ state: "hidden" });
   await page.locator("#new-task").click();
-  await page.locator('.creation-segment[data-value="bug"]').click();
-  await page.getByLabel("Search open issues").fill("#21");
-  await page.locator("#task-form").getByText("Other work", { exact: true }).click();
-  assert.equal(await page.locator("#task-title-input").inputValue(), "Other work");
-  assert.equal(await page.locator("#task-objective-input").inputValue(), "");
-  await page.locator("#task-title-input").fill("");
+  await newChat().fill("#21");
+  await page.locator("#quick-options").getByText("Other work", { exact: true }).waitFor();
+  await newChat().press("Enter");
+  await page.locator("#linked-issue").getByText("Other work").waitFor();
+  await newChat().fill("Fix the missing audit record after retry");
+  await page.locator("#thread-settings").click();
+  await page.locator("#thread-settings-panel input[type=range]").fill("2");
   assert.equal(await guidance().isChecked(), true);
   await guidance().uncheck();
   assert.equal(await guidance().isChecked(), false);
-  await page.locator("#task-objective-input").fill("Missing audit record after retry");
   await page.getByRole("checkbox", { name: "Antigravity planner", exact: true }).check();
   await capture(page, "bug-setup");
-  await page.locator("#task-submit").click();
+  await page.locator("#new-chat-send").click();
   await page.locator(".workflow-plan-select").filter({ hasText: "Phase 24" }).waitFor();
   await page.locator("#expand-plans").click();
   assert.equal(await page.locator("#plan-reader-content article").count(), 3);
@@ -937,11 +995,8 @@ try {
   assert.match(checkpoint, /codex · completed/);
   assert.equal(await page.evaluate(() => localStorage.getItem("commander.provider")), "codex");
   await page.keyboard.press("Control+n");
-  await page.locator("#task-title-input").fill("Delivery recovery fixture");
-  await page.locator("#task-submit").click();
-  await page.locator("#task-title").getByText("Delivery recovery fixture").waitFor();
-  await page.locator("#prompt").fill("Uncertain delivery fixture");
-  await page.locator("#send-turn").click();
+  await newChat().fill("Uncertain delivery fixture");
+  await newChat().press("Enter");
   await page.locator("#recovery-panel").waitFor();
   assert.ok(await page.locator("#send-turn").isDisabled());
   await gracefulQuit();
@@ -976,19 +1031,110 @@ try {
   await page.getByRole("button", { name: "Archive thread Other thread" }).click();
   await otherRow.waitFor({ state: "detached" });
   assert.equal(await page.locator("#task-title").innerText(), openTitle);
-  // A direct Feature thread writes without a plan phase.
-  await page.locator("#new-task").click();
-  await page.locator('#task-dialog [data-value="feature"]').click();
-  await page.locator("#task-tier-input").selectOption("direct");
-  await page.locator("#task-objective-input").fill("Direct scope fixture");
-  await page.locator("#task-submit").click();
-  await page.locator("#task-title").getByText("Direct scope fixture").waitFor();
+  // Build writes without a plan phase.
+  const build = async (text) => {
+    await page.locator("#new-task").click();
+    await page
+      .locator("#new-chat")
+      .getByRole("button", { name: "Build", exact: true })
+      .first()
+      .click();
+    await newChat().fill(text);
+    await newChat().press("Enter");
+    await page.locator("#task-title").getByText(text).waitFor();
+  };
+  await build("Direct scope fixture");
   await page
     .locator(".message-content")
     .filter({ hasText: "Do not write a plan first." })
     .waitFor();
-  await capture(page, "direct-thread");
+  assert.equal(await page.locator("#permission-profile-select").inputValue(), "auto");
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Codex first response." })
+    .waitFor();
   await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
+  // A provider waits for the user's answer, from the card or from another client.
+  const directRow = page.locator("#tasks .item-button").filter({ hasText: "Direct scope fixture" });
+  const approvalCard = page.locator("#approval-card");
+  const ask = async () => {
+    await page.locator("#prompt").fill("Permission fixture");
+    await page.locator("#send-turn").click();
+    await approvalCard.getByText("Codex wants to run a command").waitFor();
+    await directRow.getByText("Needs approval").waitFor();
+    assert.equal(await approvalCard.locator("pre").textContent(), "npm test");
+  };
+  await ask();
+  await approvalCard.getByText("outside the provider's sandbox").waitFor();
+  await capture(page, "approval-request");
+  await approvalCard.getByRole("button", { name: "Allow once" }).click();
+  await page
+    .locator(".message-content")
+    .filter({ hasText: "Fake Codex ran the approved command." })
+    .waitFor();
+  assert.equal(await approvalCard.count(), 0);
+  await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
+  await ask();
+  const [waiting] = cli("approvals", "list").value.approvals;
+  assert.equal(cli("approvals", "decline", waiting.id).value.approval.state, "declined");
+  await approvalCard.waitFor({ state: "detached" });
+  await page.locator(".approval-refused").getByText("You declined").waitFor();
+  await directRow.getByText("Needs approval").waitFor({ state: "detached" });
+  await page.waitForFunction(() => !document.querySelector("#send-turn")?.disabled);
+  await page.locator(".approval-refused").getByText("npm test").waitFor();
+  await capture(page, "approval-declined");
+  await ask();
+  await page.locator("#stop-turn").click();
+  await approvalCard.waitFor({ state: "detached" });
+  await page.locator(".approval-refused").getByText("Declined by Stop").waitFor();
+  // The turn holds the folder until its provider is gone, and the next step needs to write there.
+  await page.locator("#stop-turn").waitFor({ state: "hidden" });
+  // A turn that this window did not start has no local stream. Its refusal still shows here.
+  const refusals = await page.locator(".approval-refused li").count();
+  const elsewhere = page.evaluate(() =>
+    window.commander.dispatch(crypto.randomUUID(), {
+      type: "turns.start",
+      taskId: localStorage.getItem("commander.taskId"),
+      provider: "codex",
+      prompt: "Permission fixture",
+    }),
+  );
+  await approvalCard.getByRole("button", { name: "Decline" }).click();
+  await page.waitForFunction(
+    (count) => document.querySelectorAll(".approval-refused li").length === count + 1,
+    refusals,
+  );
+  assert.ok((await elsewhere).ok);
+  // A second writer in the same folder is refused, and its text waits in the new thread.
+  await build("Hold generation as the first writer");
+  await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
+  await build("Second writer fixture");
+  await page.waitForFunction(() =>
+    document.querySelector("#prompt")?.value.includes("Second writer fixture"),
+  );
+  assert.equal(await page.locator(".message-content").count(), 0);
+  await page
+    .locator("#tasks button")
+    .filter({ hasText: "Hold generation as the first writer" })
+    .click();
+  await page.locator("#stop-turn").click();
+  await page.locator("#stop-turn").waitFor({ state: "hidden" });
+  // This repository has no commits, so the worktree fails. The text must still be kept.
+  await page.locator("#new-task").click();
+  await newChat().fill("Isolated fixture");
+  await page.locator("#thread-settings").click();
+  await page.getByRole("checkbox", { name: /isolated Git worktree/ }).check();
+  await newChat().press("Enter");
+  await page.waitForFunction(() => document.querySelector("#prompt")?.value === "Isolated fixture");
+  assert.equal(await page.locator(".message-content").count(), 0);
+  // Unsent text survives opening another thread.
+  await page.locator("#new-task").click();
+  await newChat().fill("Half a thought");
+  await page.locator("#tasks button").filter({ hasText: "Direct scope fixture" }).click();
+  await page.locator("#prompt").waitFor();
+  await page.keyboard.press("Control+n");
+  assert.equal(await newChat().inputValue(), "Half a thought");
+  await newChat().fill("");
   // Project creation runs pstack setup in its own thread, unless the repository is already set up.
   await mkdir(join(tempRoot, ".agents", "skills", "poteto-mode"), { recursive: true });
   await gracefulQuit();
@@ -1043,7 +1189,7 @@ try {
   assert.deepEqual(pageErrors, [], "the renderer should not throw during startup or recovery");
   assert.deepEqual([...pendingScreens], [], "the smoke flow should capture every requested screen");
   console.log(
-    "Commander Electron smoke passed: Git diff, subagent chat, streaming, resume, handoff, exact cancellation, usage, comparison, session reuse, verification, completion, three-way bug planning, quota fallback, keyboard focus, uncertain delivery, reconciliation and state roundtrip.",
+    "Commander Electron smoke passed: Git diff, subagent chat, streaming, resume, handoff, exact cancellation, usage, comparison, session reuse, verification, completion, three-way bug planning, quota fallback, keyboard focus, uncertain delivery, reconciliation, permission requests and state roundtrip.",
   );
 } finally {
   if (electronApp) {

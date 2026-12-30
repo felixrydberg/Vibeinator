@@ -116,7 +116,7 @@ export function Details({ app }: { app: Workspace }) {
                 void update({ type: "tasks.update", taskId: task.id, permissionProfile: next });
               }}
             >
-              {["read-only", "workspace-write"].map((item) => (
+              {["read-only", "auto", "workspace-write"].map((item) => (
                 <option key={item}>{item}</option>
               ))}
             </Select>

@@ -79,8 +79,8 @@ impl Tracker {
         }
     }
     pub(super) fn codex(&mut self, item: &Value, events: &mut Vec<ProviderEvent>) {
-        let states = &item["agents_states"];
-        let mut receivers: Vec<_> = array(&item["receiver_thread_ids"])
+        let states = &item["agentsStates"];
+        let mut receivers: Vec<_> = array(&item["receiverThreadIds"])
             .iter()
             .filter_map(Value::as_str)
             .collect();
@@ -92,23 +92,23 @@ impl Tracker {
             }
         }
         for &id in &receivers {
-            if !identifier(id) || item["sender_thread_id"] == id {
+            if !identifier(id) || item["senderThreadId"] == id {
                 continue;
             }
             let status = string(&states[id]["status"]);
             let tool = string(&item["tool"]);
-            if status == "not_found" {
+            if status == "notFound" {
                 continue;
             }
-            if matches!(status, "running" | "pending_init")
-                || (status.is_empty() && tool == "spawn_agent")
+            if matches!(status, "running" | "pendingInit")
+                || (status.is_empty() && tool == "spawnAgent")
             {
                 self.update(events, id, ActivityState::Started, &Value::Null)
             }
             if receivers.len() == 1
                 && matches!(
                     tool,
-                    "spawn_agent" | "send_input" | "send_message" | "followup_task"
+                    "spawnAgent" | "sendInput" | "sendMessage" | "followupTask"
                 )
             {
                 self.message(events, id, User, string(&item["prompt"]), &item["id"])
@@ -125,6 +125,37 @@ impl Tracker {
             } else if matches!(status, "errored" | "interrupted") {
                 self.update(events, id, ActivityState::Failed, &Value::Null)
             }
+        }
+    }
+
+    /// Newer Codex versions report a child by its thread instead of the parent's tool call.
+    pub(super) fn codex_activity(&mut self, item: &Value, events: &mut Vec<ProviderEvent>) {
+        let id = string(&item["agentThreadId"]);
+        if !identifier(id) {
+            return;
+        }
+        let state = match string(&item["kind"]) {
+            "completed" => ActivityState::Completed,
+            "interrupted" => ActivityState::Failed,
+            _ => ActivityState::Started,
+        };
+        let name = string(&item["agentPath"]).rsplit('/').next();
+        self.update(events, id, state, &json!(name))
+    }
+    pub(super) fn codex_reply(
+        &mut self,
+        thread: &str,
+        item: &Value,
+        events: &mut Vec<ProviderEvent>,
+    ) {
+        if self.states.contains_key(thread) {
+            self.message(
+                events,
+                thread,
+                Assistant,
+                string(&item["text"]),
+                &item["id"],
+            )
         }
     }
 

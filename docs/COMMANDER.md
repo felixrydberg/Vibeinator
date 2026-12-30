@@ -12,7 +12,7 @@ Commander core owns lifecycle decisions and validates the worktree and settings.
 
 Each sandbox uses a random name. Commander saves that identity, runtime ID, template and ports under `VIBEINATOR_HOME/sandboxes` before launch. A file lock excludes rebuilds and removal during commands. Other clients can still check status and stop the sandbox. Archive checks every related worktree before removing any. If a VM disappears, `status` reports `missing` and the user can request `rebuild`. Commander never replays a command on restart.
 
-The dispatcher holds a shared sandbox lock for each turn. The guest adapter uses the existing provider protocol, permission flags, event committer and cancellation monitor through `sbx exec -i`. Only the current dispatch payload travels over stdin. SQLite, credentials and the rest of the Commander home stay on the host. Native session files stay in the VM. Resume checks the inspected VM UUID against the source turn. A rebuilt VM needs a handoff even if its name is unchanged.
+The dispatcher holds a shared sandbox lock for each turn. The guest adapter uses the existing provider protocol, permission flags, event committer and cancellation monitor through `sbx exec -i`. Only the current dispatch payload and permission replies travel over stdin. SQLite, credentials and the rest of the Commander home stay on the host. Native session files stay in the VM. Resume checks the inspected VM UUID against the source turn. A rebuilt VM needs a handoff even if its name is unchanged.
 
 Built-in agent kits require matching Docker proxy secret metadata. Custom images must supply the guest CLI and pass its authentication check. Commander never installs packages from repository instructions. Automatic workflow quota fallback is unavailable in a sandbox because host quota does not establish guest quota. Stop terminates the transport and verifies VM shutdown. Unconfirmed delivery still requires reconciliation.
 
@@ -48,8 +48,8 @@ by ID. Stop targets a specific turn. Reopening a task reads committed history.
 SQLite transactions (`owner_leases`) admit one owner
 per `(project_id, execution_root)` — either the project root or a task's isolated worktree under
 `VIBEINATOR_HOME/worktrees/<project-id>/<task-id>`. Within one Commander instance, regular
-chats on distinct tasks can share that lease. Only one chat per root can use workspace write
-access. Use separate worktrees for simultaneous writers. Workflow runs retain exclusive
+chats on distinct tasks can share that lease. Only one chat per root can have write
+access (`auto` or `workspace-write`). Use separate worktrees for simultaneous writers. Workflow runs retain exclusive
 access to their execution root. Hold the lease until the last chat exits.
 Persist stop requests by turn ID for that owner to observe
 across clients. Never signal a PID from storage. Detect abandoned owners conservatively. Do not
@@ -112,6 +112,31 @@ requires a new provider report before Commander can show replenishment.
 Chat totals use the existing per-turn token records, independently of quota snapshots or
 native session IDs. Schema 9 adds a partial index on task, turn and metric for token reads.
 The migration leaves earlier token rows intact, including imported Vibeinator totals.
+
+## Permission requests
+
+Each adapter keeps a two-way connection for the turn: `codex app-server`, `agy acp`, and Claude's
+`--permission-prompt-tool stdio`. It translates the provider's request and answer. The dispatcher
+owns every decision in `dispatcher/approvals.rs`.
+
+Schema 17 adds the `approvals` table. The turn owner saves a request before publishing it and reads
+the stored decision before replying to the provider. Any client can answer. A conditional update on
+the pending row makes the first answer final. Stop closes pending rows in the same transaction as
+its stop event, so a request that arrives afterwards is already declined. Recovery, server shutdown
+and the end of a turn expire pending rows. The original request stays in the owner's memory. Only
+the redacted command or path is stored, and a redacted request cannot become a thread rule. A rule given inside the provider's sandbox does
+not cover the same command outside it.
+
+Only a user answer, a stored thread rule or the skill-folder rule can allow a request. A database
+constraint enforces this. Provider "always allow" options are never used.
+
+A turn that asked for permission counts as delivered, because only a provider that received the prompt
+can ask. Stopping it while it waits therefore needs no reconciliation.
+
+In the `auto` profile the provider reviews its own actions, so most of them never become a Commander
+request. The requests it does pass on follow the rules above. **Build** threads and workflow
+implementation turns use `auto`. Schema 18 adds it to the allowed profiles. The profile is sent with
+every turn, so a change between messages also applies to a resumed provider session.
 
 ## Guided workflows
 

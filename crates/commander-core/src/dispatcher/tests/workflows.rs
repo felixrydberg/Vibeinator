@@ -33,7 +33,7 @@ fn providers(mode: &'static str) -> Arc<Fixture> {
                     .unwrap_or_else(|| format!("session-{}", c.n))
             });
             let fail = !matches!(mode, "success" | "no-session")
-                && c.permission == Permission::WorkspaceWrite
+                && c.permission == Permission::Auto
                 && c.provider == ProviderId::Claude;
             if fail && mode == "uncertain" {
                 return finished(
@@ -260,7 +260,7 @@ fn resumes_the_winning_planner_across_restart_without_resending_the_plan_or_prom
     assert_eq!(result["task"]["permissionProfile"], "read-only");
     let calls = case.calls();
     assert_eq!(calls[2].session_id.as_deref(), Some("session-2"));
-    assert_eq!(calls[2].permission, Permission::WorkspaceWrite);
+    assert_eq!(calls[2].permission, Permission::Auto);
     assert_eq!(calls[2].model.as_deref(), Some("alpha"));
     assert_eq!(calls[2].cwd, calls[1].cwd);
     assert!(!calls[2].prompt.contains(&text));
@@ -369,7 +369,7 @@ fn hands_off_only_an_explicit_quota_failure_to_a_live_preauthorized_target_with_
     let fallback = &calls[3];
     assert_eq!(fallback.provider, ProviderId::Antigravity);
     assert_eq!(fallback.model.as_deref(), Some("other"));
-    assert_eq!(fallback.permission, Permission::WorkspaceWrite);
+    assert_eq!(fallback.permission, Permission::Auto);
     assert_eq!(fallback.session_id, None);
     assert!(fallback.prompt.contains(case.win["text"].as_str().unwrap()));
     assert!(fallback.prompt.contains("Remaining: tests"));

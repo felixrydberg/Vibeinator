@@ -302,15 +302,30 @@ impl Guest {
             .collect::<Vec<_>>();
         run_async_command(&self.exe, &argv, &opts, None).await
     }
+    async fn running(&self) -> Result<(), String> {
+        let info = self.runtime.inspection().await?;
+        if info.id != self.id || info.state != "running" {
+            return Err("Sandbox changed before dispatch.".into());
+        }
+        Ok(())
+    }
+    /// `sbx exec` starts in the primary workspace, under the guest's name for it.
+    pub async fn workdir(&self) -> Result<String, String> {
+        // `exec` starts a stopped sandbox, so check before it.
+        self.running().await?;
+        let out = self.probe("pwd", &[], 4096).await;
+        let path = out.stdout.trim();
+        if out.error.is_some() || out.status != Some(0) || !path.starts_with('/') {
+            return Err("Cannot read the sandbox working directory.".into());
+        }
+        Ok(path.into())
+    }
     pub async fn launch(
         &self,
         cli: &str,
         args: Vec<String>,
     ) -> Result<(String, Vec<String>, AsyncSpawnOptions), String> {
-        let info = self.runtime.inspection().await?;
-        if info.id != self.id || info.state != "running" {
-            return Err("Sandbox changed before dispatch.".into());
-        }
+        self.running().await?;
         let mut argv = vec!["--no-input", "exec", "-i", "--no-progress"];
         if cli == "claude" {
             argv.extend(["-e", "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1"])

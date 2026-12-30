@@ -1,4 +1,8 @@
 import {
+  commanderApprovalAnswers,
+  commanderApprovalDeciders,
+  commanderApprovalKinds,
+  commanderApprovalStates,
   commanderArtifactKinds,
   commanderFinishVerdicts,
   commanderPermissionProfiles,
@@ -228,6 +232,22 @@ const agentState = one("started", "completed", "failed");
 const agentRole = one("user", "assistant");
 const agent = exact({ id: string, state: agentState, name: optional(string) });
 const message = exact({ id: string, state: one("message"), role: agentRole, text: string });
+const approval = exact({
+  id: string,
+  taskId: string,
+  turnId: string,
+  provider,
+  kind: one(...commanderApprovalKinds),
+  target: string,
+  reason: nullable(string),
+  outsideSandbox: bool,
+  canAllowThread: bool,
+  state: one(...commanderApprovalStates),
+  answer: nullable(one(...commanderApprovalAnswers)),
+  decidedBy: nullable(one(...commanderApprovalDeciders)),
+  requestedAt: string,
+  answeredAt: nullable(string),
+});
 const eventFields = { requestId: id, eventSeq: count, at: string };
 const projectFields = { ...eventFields, projectId: string };
 const taskFields = { ...projectFields, taskId: string };
@@ -258,9 +278,10 @@ const event = tagged<CommanderEvent>({
   },
   "turn.approval": {
     ...turnFields,
-    state: one("required", "denied"),
+    state: one("required", "denied", "allowed", "expired"),
     message: string,
     tool: nullable(string),
+    approval: optional(approval),
   },
   "turn.result": { ...turnFields, status: one("success", "error"), usage: nullable(totals) },
   "turn.usage": { ...turnFields, usage: totals },
@@ -590,6 +611,8 @@ const variants = [
     summaryRefresh: optional(exact({ task: refreshed, project: refreshed })),
   }),
   exact({ turn, stopRequested: bool }),
+  exact({ approvals: list(approval) }),
+  exact({ approval }),
   exact({ turn, reconciliation: json }),
   exact({
     task,

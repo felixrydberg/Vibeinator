@@ -78,7 +78,7 @@ export function Plans({ app, selected, choose, reader, close }: Props) {
               {active && <IconCheck size={14} />}
               {title}
             </strong>
-            <span className="text-[11px] text-muted-foreground">{p.outcome}</span>
+            <span className="text-[11px] text-muted-foreground capitalize">{p.outcome}</span>
           </div>
         );
         const content = (

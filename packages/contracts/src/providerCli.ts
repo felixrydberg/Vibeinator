@@ -1,7 +1,7 @@
 export const PROVIDER_IDS = ["codex", "claude", "antigravity"] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
-export const PROVIDER_PERMISSION_PROFILES = ["read-only", "workspace-write"] as const;
+export const PROVIDER_PERMISSION_PROFILES = ["read-only", "auto", "workspace-write"] as const;
 export type ProviderPermissionProfile = (typeof PROVIDER_PERMISSION_PROFILES)[number];
 
 export const PROVIDER_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;

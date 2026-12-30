@@ -129,7 +129,7 @@ Git shows staged and unstaged changes together against HEAD in the task worktree
 
 The count covers distinct subagents reported in the task's latest 256 subagent events. Older turns without these events have no subagent history. The JSON field `value.overview.subagents` includes the read-only messages, each limited to 4,096 characters. A subagent with no reported final state shows as unknown after its parent turn ends.
 
-- [Codex](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs) can report child thread IDs, requests and final replies.
+- [Codex](https://learn.chatgpt.com/docs/app-server) can report child thread IDs, requests and final replies.
 - [Claude Code](https://code.claude.com/docs/en/headless#follow-subagent-messages) can forward child messages. Commander sets `CLAUDE_CODE_FORWARD_SUBAGENT_TEXT=1` for Claude turns unless you already set it. Commander ignores thinking blocks.
 
 ## Providers, models, and usage
@@ -138,15 +138,40 @@ Provider probes report installation, version, authentication state, supported se
 
 Configure a provider executable with `provider configure <provider> --executable <path>`. Use a bare command name resolved through PATH, such as `codex`, or an absolute executable path. Absolute paths can contain spaces. Do not append shell arguments. Use `--clear-executable` to restore the provider default.
 
-New tasks default to the `read-only` permission profile (Codex `--sandbox read-only`, Claude `--permission-mode plan`, Antigravity [`--mode plan`](https://antigravity.google/docs/cli/modes/)). Tasks can opt into `--permission-profile workspace-write` (Codex `--sandbox workspace-write`, Claude `--permission-mode acceptEdits`, Antigravity `--mode accept-edits`). The provider CLI enforces its own mode and approvals. An approval request in headless mode can result in a `turn.approval` event and an `approval_required` failure.
+New tasks default to the `read-only` permission profile (Codex sandbox `read-only`, Claude `--permission-mode plan`, Antigravity [`plan` mode](https://antigravity.google/docs/cli/modes/)). Tasks can opt into two profiles that can edit files:
+
+- `auto` is the default for **Build** in the desktop app, including the implementation turn of a planned build. The provider reviews its own actions (Codex sandbox `workspace-write` with its `auto_review` reviewer, Claude `--permission-mode auto`, Antigravity `auto` mode). Claude and Antigravity can still pass a request on to you. Codex's reviewer decides by itself.
+- `workspace-write` allows file edits and asks you about other actions (Codex sandbox `workspace-write`, Claude `--permission-mode acceptEdits`, Antigravity `accept-edits` mode).
+
+You can change a thread's profile between messages. The next message uses it, also when it resumes the provider's session. It cannot change while a reply is running. The provider CLI enforces its own mode and decides when to ask.
+
+### Answer permission requests
+
+When a provider asks for permission, the turn waits. The desktop thread shows the exact command or path with **Allow once**, **Allow for this thread** and **Decline**, and the sidebar shows "Needs approval". From the CLI:
+
+    bun run commander approvals list [task-id] --json
+    bun run commander approvals allow <approval-id> [--thread]
+    bun run commander approvals decline <approval-id>
+
+- **Allow for this thread** covers only the same provider, action kind and exact command or path, and never extends to running outside the sandbox if the first request did not. It is unavailable when Commander removed a credential from the request, or when the request is not a plain command or path.
+- The first answer counts. A request never times out, and a waiting turn keeps its folder's writer slot. Stop declines the request and ends the turn. After a crash or restart the request expires and the turn needs review.
+- A `read-only` task stays read-only. Commander declines writes and commands without asking. Reads inside installed skill folders are allowed without asking. Hidden planners and panel seats never ask.
+- An approved Codex action may run outside its sandbox. The card says so.
+- The thread lists every action that was refused. A turn that was refused an action, changed nothing and sent no reply counts as failed.
+
+## Start a thread
+
+**New thread** (Ctrl+N) opens the new chat screen. Type a message and press Enter. Commander creates the thread, names it from the first line and sends the text as its first message. **Chat** is read-only. **Build** gives the thread `auto` permissions and starts without a plan. The project, provider, model and effort are shown under the message box. **Thread settings** holds the name, pinned instruction, finish condition, isolated worktree and planning options.
+
+If the first message cannot be sent, the text stays in the new thread's message box. Unsent text on the new chat screen stays in memory for each project while the app is open.
 
 ## Compare plans and implement a feature or bug fix
 
-To start from a GitHub issue, sign in with `gh auth login` and enter `owner/repository` or a GitHub.com repository URL when creating the project. For an existing project, open **New thread**, choose **Feature** or **Bug**, then **Link GitHub repository**. Use **Change** to edit or unlink it. The CLI accepts `--github owner/repository` on `project create` and `project update`, and `--github -` on `project update` to unlink.
+To start from a GitHub issue, sign in with `gh auth login` and enter `owner/repository` or a GitHub.com repository URL when creating the project. For an existing project, right-click it in the sidebar, choose **Configure project** and edit or clear the GitHub repository. The CLI accepts `--github owner/repository` on `project create` and `project update`, and `--github -` on `project update` to unlink.
 
-Commander loads up to 200 recent open issues through the GitHub CLI. Search locally by number, title or description. Selecting a result replaces the thread name and description. Review the copied text before choosing **Start planning**. Commander saves the original repository and issue number with the workflow. Each planner, including the one combining proposals, receives the issue URL and your edited text. With pstack enabled, the same prompt requests the appropriate pstack playbook. Comments and labels are not fetched automatically. Manual entry remains available offline.
+Commander loads up to 200 recent open issues through the GitHub CLI. On the new chat screen, type `#` and part of a number, title or description to pick one. Picking an issue switches to **Build** and links it. Your own text is added to the issue as a note. Long issues are shortened to fit, and the linked issue says so. Commander saves the original repository and issue number with the workflow. Each planner, including the one combining proposals, receives the issue URL, the issue text and your note. With pstack enabled, the same prompt requests the appropriate pstack playbook. Comments and labels are not fetched automatically. You can always describe the work yourself, also offline.
 
-In **New thread** (Ctrl+N), choose **Feature** or **Bug**. Chat keeps the ordinary conversation flow. Auto suggests T1 through T4 from the title and description locally. Override it to control planning depth. T4 requires manual handoffs. Select one or more planners, optional model IDs, pstack guidance, and whether to isolate each proposal in its own Git worktree. Planning is read-only. Worktrees run in parallel from the Git base and exclude uncommitted changes from the original directory. Shared-root plans run in sequence.
+To plan first, choose **Build**, open **Thread settings** and set **Planning** to T1 through T4. Commander offers a tier when the text looks risky or large. The check runs locally on keywords and length. Commander also words the request as a feature or a bug fix, going by the issue title or your text. T4 requires manual handoffs. Select one or more planners, optional model IDs, pstack guidance, and whether to isolate each proposal in its own Git worktree. Planning is read-only. Worktrees run in parallel from the Git base and exclude uncommitted changes from the original directory. Shared-root plans run in sequence.
 
 Use **Full comparison** for a larger reader. Topic filters show matching passages from each proposal. You can ask a judge for a combined proposal. Selecting a plan sets the implementer to its author. Change the provider or model independently, then authorize workspace writes. This grants write access for that implementation and its selected fallback turns only. Verify separately to get a read-only review. Open **Review & verify** to inspect the result, request revisions or explicitly mark the thread complete. **Details** holds permissions, instructions, worktrees, summaries, evidence and decisions. Ctrl+B toggles the sidebar.
 
@@ -165,8 +190,8 @@ CLI examples use explicit routes. Substitute the current task ID returned by eac
 
 Commander supports developing external repositories with pstack skills across Codex, Claude, and Antigravity:
 
-- **Permission profiles & pinned mode:** Pass `--permission-profile workspace-write`, `--pin "<instruction>"`, `--pin-path <abs-path>`, and `--finish-condition "<text>"` on `task create` or `task update`. Every turn records its profile, exact pinned preamble, and resolved path. `provider probe` reports pstack installation per provider.
-- **Parallel chats**. In the desktop app, open or create another chat and send a message while the first chat runs. Stop affects only the selected chat. Unsent drafts stay in memory while you switch chats. In one folder, separate chats can run together with at most one using workspace write access.
+- **Permission profiles & pinned mode:** Pass `--permission-profile <read-only|auto|workspace-write>`, `--pin "<instruction>"`, `--pin-path <abs-path>`, and `--finish-condition "<text>"` on `task create` or `task update`. Every turn records its profile, exact pinned preamble, and resolved path. `provider probe` reports pstack installation per provider.
+- **Parallel chats**. In the desktop app, open or create another chat and send a message while the first chat runs. Stop affects only the selected chat. Unsent drafts stay in memory while you switch chats. In one folder, separate chats can run together with at most one that can edit files.
 - **Parallel writers**. Give each writer a separate worktree. Use `task worktree create <task-id> [--base <branch>]`, `task worktree status <task-id>`, and `task worktree remove <task-id> [--dry-run]`. Worktrees live under `VIBEINATOR_HOME/worktrees/<project-id>/<task-id>` outside every project root. Removal refuses when the worktree is dirty.
 - **Cross-vendor panels & seat tasks:** Run `panel run <project-id> <prompt...> --providers codex,claude,antigravity --judge claude [--worktrees] [--base <branch>]` to fan out across sibling read-only `seat` tasks and hand results to a judge on another vendor. Create standalone seats with `task create <project-id> "<title>" --seat` and consume `chat ... --json` (which includes `assistantText`, `turn`, and `task`).
 - **Bounded recall:** Prepare a redacted, bounded recall packet with `recall <task-id> [--scope task|project] [--days <N>] [--query <text>]` and attach it to the next turn with `chat ... --recall <handoff-id>` or `continue ... --recall <handoff-id>`. Providers never read SQLite directly.

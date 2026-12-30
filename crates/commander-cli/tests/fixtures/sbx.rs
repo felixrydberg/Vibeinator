@@ -101,6 +101,10 @@ fn main() {
             assert!(fs::read_to_string(record(&args[2]))
                 .unwrap()
                 .starts_with("running"));
+            if args[3] == "pwd" {
+                println!("/guest/workspace");
+                return;
+            }
             assert_eq!(args[3], "codex");
             match args[4].as_str() {
                 "--version" => println!("codex-cli 0.135.0"),
@@ -115,29 +119,8 @@ fn main() {
             assert!(fs::read_to_string(record(&args[3]))
                 .unwrap()
                 .starts_with("running"));
-            assert_eq!(args[4..8], ["codex", "exec", "--sandbox", "read-only"]);
-            let text = std::io::read_to_string(std::io::stdin()).unwrap();
-            assert!(!args.iter().any(|a| a.contains(text.trim())));
-            if text.trim() == "again" {
-                assert!(args.contains(&"resume".to_string()));
-                assert!(args.contains(&"guest-session".to_string()));
-            }
-            let session = if text.trim() == "kit" {
-                "kit-session"
-            } else if text.trim() == "approval" {
-                "other-session"
-            } else {
-                "guest-session"
-            };
-            println!(r#"{{"type":"thread.started","thread_id":"{session}"}}"#);
-            if text.trim() == "approval" {
-                eprintln!("approval required");
-                std::process::exit(1)
-            }
-            println!(
-                r#"{{"type":"item.completed","item":{{"type":"agent_message","text":"guest smoke passed"}}}}"#
-            );
-            println!(r#"{{"type":"turn.completed"}}"#);
+            assert_eq!(args[4..], ["codex", "app-server", "--listen", "stdio://"]);
+            app_server();
         }
         "exec" => {
             assert!(fs::read_to_string(record(&args[1]))
@@ -167,5 +150,41 @@ fn main() {
             }
         }
         other => panic!("unexpected sbx verb {other}"),
+    }
+}
+
+/// The part of the Codex app-server protocol that a sandboxed turn uses.
+fn app_server() {
+    let mut lines = std::io::stdin().lines().map(Result::unwrap);
+    let send = |line: &str| println!("{line}");
+    let session = "guest-session";
+    while let Some(line) = lines.next() {
+        let is = |method: &str| line.contains(&format!(r#""method":"{method}""#));
+        let text = |text: &str| line.contains(&format!(r#""text":"{text}""#));
+        if is("initialize") {
+            send(r#"{"id":1,"result":{}}"#);
+        } else if is("thread/start") || is("thread/resume") {
+            assert!(line.contains(r#""cwd":"/guest/workspace""#));
+            assert!(line.contains(r#""sandbox":"read-only""#));
+            if is("thread/resume") {
+                assert!(line.contains(r#""threadId":"guest-session""#));
+            }
+            send(r#"{"id":2,"result":{"thread":{"id":"guest-session"}}}"#);
+        } else if is("turn/start") {
+            send(r#"{"id":3,"result":{"turn":{"id":"t"}}}"#);
+            if text("approval") {
+                send(
+                    r#"{"id":9,"method":"item/commandExecution/requestApproval","params":{"command":"ls"}}"#,
+                );
+                assert!(lines.next().unwrap().contains(r#""decision":"decline""#));
+            } else {
+                send(&format!(
+                    r#"{{"method":"item/completed","params":{{"threadId":"{session}","item":{{"type":"agentMessage","id":"a","text":"guest smoke passed"}}}}}}"#
+                ));
+            }
+            send(&format!(
+                r#"{{"method":"turn/completed","params":{{"threadId":"{session}","turn":{{"id":"t","status":"completed"}}}}}}"#
+            ));
+        }
     }
 }

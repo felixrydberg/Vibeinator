@@ -1,6 +1,8 @@
 import { createStream } from "./liveStream.ts";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import type {
+  CommanderApproval,
+  CommanderApprovalAnswer,
   CommanderCommand,
   CommanderEvent,
   CommanderMessage,
@@ -11,6 +13,7 @@ import type {
   CommanderTask,
   CommanderValue,
 } from "../../../packages/contracts/src/commander.ts";
+import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import { chatTokenSummary } from "../../../packages/shared/src/usageDisplay.ts";
 import { dispatch, providerIds, type Snapshot, type Workspace } from "./types.ts";
 
@@ -104,6 +107,32 @@ export function useWorkspace() {
   const pending = useRef(new Map<string, Operation>());
   const [operations, setOperations] = useState<Operation[]>([]);
   const [unreadTasks, setUnreadTasks] = useState<ReadonlyMap<string, CommanderTask>>(new Map());
+  const [approvals, setApprovals] = useState<readonly CommanderApproval[]>([]);
+  const approvalsVersion = useRef(0);
+  // A workflow can run its turn in a planner's hidden task, so those are read too.
+  const openTasks = useRef<ReadonlySet<string>>(new Set());
+  const loadApprovals = useCallback(async () => {
+    const ticket = ++approvalsVersion.current;
+    try {
+      const lists = await Promise.all([
+        dispatch({ type: "approvals.list" }),
+        ...[...openTasks.current].map((taskId) => dispatch({ type: "approvals.list", taskId })),
+      ]);
+      if (ticket !== approvalsVersion.current) return;
+      const all = lists.flatMap((value) => ("approvals" in value ? value.approvals : []));
+      setApprovals([...new Map(all.map((item) => [item.id, item])).values()]);
+    } catch (error) {
+      if (ticket === approvalsVersion.current) notify(String(error));
+    }
+  }, []);
+  useEffect(() => {
+    const { task, workflow } = selection.current ?? {};
+    openTasks.current = new Set([
+      ...(task ? [task.id] : []),
+      ...(workflow?.plans.map((plan) => plan.taskId) ?? []),
+    ]);
+    void loadApprovals();
+  }, [loadApprovals, selection]);
   const setProvider = useCallback((id: CommanderProvider) => {
     choose(id);
     setModel("");
@@ -323,6 +352,13 @@ export function useWorkspace() {
     if (openingTaskId.current === selection.current?.task.id) openingTaskId.current = null;
   }, [selection]);
   const onCommanderEvent = useEffectEvent((event: CommanderEvent) => {
+    // Another client's turn can wait for an answer here too.
+    if (
+      event.type === "turn.approval" ||
+      event.type === "turn.finished" ||
+      event.type === "turn.recovered"
+    )
+      void loadApprovals();
     const request = pending.current.get(event.requestId);
     if (!request) return;
     if (event.type === "turn.text.delta" || event.type === "turn.text.part") {
@@ -369,7 +405,8 @@ export function useWorkspace() {
     return window.commander.onEvent(onCommanderEvent);
   }, [load, refreshProviders]);
   const refresh = async () => {
-    await load(selection.project?.id ?? "", selection.current?.task.id ?? "");
+    // A multi-step command may have opened another thread since this render.
+    await load(saved("projectId"), saved("taskId"));
   };
   const openArchivedTask = async (id: string) => {
     if (pending.current.size) return false;
@@ -488,30 +525,40 @@ export function useWorkspace() {
       setOperations([...pending.current.values()]);
     }
   }
-  /** Creates a workspace-write thread and sends its first turn without planning. */
+  /** Creates a thread, workspace-write by default, and sends its first turn without planning. */
   async function startThread(
-    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type" | "permissionProfile">,
-    route: CommanderRoute,
+    task: Omit<Extract<CommanderCommand, { type: "tasks.create" }>, "type">,
+    route: CommanderRoute & { reasoningEffort?: ProviderReasoningEffort },
     prompt: string,
     worktree = false,
   ) {
     const created = await run({
       type: "tasks.create",
-      ...task,
       permissionProfile: "workspace-write",
+      ...task,
     });
     if (!("task" in created)) return;
     let taskId = created.task.id;
-    if (worktree) {
-      const isolated = await run({ type: "tasks.worktree.create", taskId });
-      if ("task" in isolated) taskId = isolated.task.id;
+    try {
+      if (worktree) {
+        const isolated = await run({ type: "tasks.worktree.create", taskId });
+        if ("task" in isolated) taskId = isolated.task.id;
+      }
+      setProvider(route.provider);
+      setModel(route.model ?? "");
+      await run({ type: "turns.start", taskId, ...route, prompt }, await snapshot(taskId));
+    } catch (error) {
+      // Keep the text only when no turn was recorded, so nothing is offered for resending.
+      if (!(await snapshot(taskId)).turns.length) {
+        drafts.set(taskId, prompt);
+        if (saved("taskId") === taskId) {
+          // Reopen the thread so its composer picks up the draft.
+          setSelection((selected) => ({ ...selected, current: null }));
+          await load(created.task.projectId, taskId);
+        }
+      }
+      throw error;
     }
-    setProvider(route.provider);
-    setModel(route.model ?? "");
-    await run(
-      { type: "turns.start", taskId, provider: route.provider, model: route.model, prompt },
-      await snapshot(taskId),
-    );
   }
   /** Starts a visible, stoppable thread that sets pstack up in a new project's repository. */
   async function setupPstack(projectId: string) {
@@ -524,6 +571,15 @@ export function useWorkspace() {
     if (!route)
       throw Error("Install pstack for a provider, then turn Set up pstack off and on again.");
     await startThread({ projectId, title: "Set up pstack" }, { provider: route }, setupPrompt);
+  }
+  async function answerApproval(approvalId: string, answer: CommanderApprovalAnswer) {
+    // Not run(): the turn that asked is still the active operation.
+    try {
+      await dispatch({ type: "approvals.answer", approvalId, answer });
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    }
+    await loadApprovals();
   }
   function stop() {
     const id = operation?.id;
@@ -542,6 +598,11 @@ export function useWorkspace() {
   for (const { origin } of operations) {
     if (origin) runningTasks.set(origin.task.id, origin.task);
   }
+  // A workflow can run its turn in a planner's hidden task. Show the request in its open thread.
+  const threads = [selection.current, ...operations.map((op) => op.origin)];
+  const threadOf = (id: string) =>
+    threads.find((thread) => thread?.workflow?.plans.some((plan) => plan.taskId === id))?.task.id ??
+    id;
   const app: Workspace = {
     ...selection,
     archivedOnly,
@@ -568,6 +629,8 @@ export function useWorkspace() {
     setupPstack,
     startThread,
     stop,
+    approvals: approvals.map((item) => Object.assign({}, item, { taskId: threadOf(item.taskId) })),
+    answerApproval,
     refresh,
     selectProject: async (id) => {
       if (!app.navigationLocked) {
