@@ -989,10 +989,11 @@ try {
   assert.ok(await card.locator("pre").evaluate((node) => node.scrollWidth > node.clientWidth));
   assert.equal(await card.locator("a, input").count(), 0, "a button cannot contain controls");
   assert.match(await card.innerText(), /notes \(https:\/\/example\.com\/notes\)/);
-  assert.ok(
-    await page.locator("#workflow-plans").evaluate((node) => node.scrollWidth <= node.clientWidth),
-    "a wide plan must not widen the cards",
-  );
+  // A narrow window scrolls the row whatever the plans hold, so compare the cards with each other.
+  const widths = await page
+    .locator(".workflow-plan-card")
+    .evaluateAll((cards) => cards.map((node) => node.getBoundingClientRect().width));
+  assert.ok(Math.max(...widths) - Math.min(...widths) < 1, "a wide plan must not widen its card");
   await card.locator("li code").click();
   assert.equal(await card.getAttribute("aria-pressed"), "true");
   await capture(page, "plan-cards");
