@@ -21,6 +21,14 @@ import { dispatch, providerIds, type Snapshot, type Workspace } from "./types.ts
 function saved(key: string) {
   return localStorage.getItem("commander." + key) ?? "";
 }
+function savedPicks() {
+  try {
+    const entries = JSON.parse(saved("picks") || "[]") as [string, ModelChoice][];
+    return new Map(entries.filter(([, choice]) => providerIds.includes(choice.provider)));
+  } catch {
+    return new Map<string, ModelChoice>();
+  }
+}
 async function snapshot(id: string): Promise<Snapshot> {
   let result = await dispatch({ type: "tasks.get", taskId: id });
   if ("workflow" in result && result.workflow && result.workflow.activeTaskId !== id) {
@@ -102,7 +110,10 @@ export function useWorkspace() {
     () => providerIds.find((id) => id === saved("provider")) ?? "codex",
   );
   // Picked and not yet sent, by thread. "" holds the choice for new threads.
-  const [picks, setPicks] = useState<ReadonlyMap<string, ModelChoice>>(new Map());
+  const [picks, setPicks] = useState<ReadonlyMap<string, ModelChoice>>(savedPicks);
+  useEffect(() => {
+    localStorage.setItem("commander.picks", JSON.stringify([...picks]));
+  }, [picks]);
   const pick = useCallback((id: string, route: ModelChoice | null) => {
     setPicks((old) => {
       if (!route && !old.has(id)) return old;
@@ -408,8 +419,6 @@ export function useWorkspace() {
         model: event.model,
         reasoningEffort: "reasoningEffort" in command ? command.reasoningEffort : undefined,
       });
-      // The turn is recorded, so the thread's latest turn now holds what was picked.
-      pick(event.taskId, null);
     } else if (event.type === "turn.route") {
       const turn = turns.get(event.turnId);
       if (turn)
@@ -528,6 +537,9 @@ export function useWorkspace() {
         try {
           const thread = await snapshot(origin.task.id);
           const originId = origin.task.id;
+          // The thread's latest turn now holds what was picked. A failed refresh keeps the pick.
+          const sent = pending.current.get(id)?.turns;
+          if (thread.turns.some((turn) => sent?.has(turn.id))) pick(originId, null);
           if (originId !== thread.task.id && saved("taskId") === originId) {
             localStorage.setItem("commander.taskId", thread.task.id);
           }

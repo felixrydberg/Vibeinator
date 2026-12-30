@@ -759,7 +759,7 @@ fn every_provider_reports_the_route_it_used_and_never_guesses() {
             function on(m){{
                 if(m.method==="initialize")reply(m,{{protocolVersion:1}});
                 if(m.method==="session/new")reply(m,{session});
-                if(m.method==="session/set_mode")reply(m,{{}});
+                if(m.method==="session/set_mode"||m.method==="session/set_model")reply(m,{{}});
                 if(m.method==="session/prompt"){{{turn}reply(m,{{stopReason:"end_turn"}})}}
             }}"#
         )
@@ -786,9 +786,14 @@ fn every_provider_reports_the_route_it_used_and_never_guesses() {
             Antigravity,
             agy(
                 r#"{sessionId:"s1",models:{currentModelId:"fixture-high"}}"#,
-                r#"update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other"},{id:"thought_level",currentValue:"low"}]});"#,
+                r#"update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other"},{id:"thought_level",currentValue:"low"}]});
+                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other-medium"},{id:"thought_level",currentValue:"low"}]});"#,
             ),
-            vec![("fixture-high", "high"), ("other", "low")],
+            vec![
+                ("fixture-high", "high"),
+                ("other", "low"),
+                ("other-medium", "medium"),
+            ],
         ),
     ];
     let silent = [
@@ -803,9 +808,38 @@ fn every_provider_reports_the_route_it_used_and_never_guesses() {
         ),
         (Antigravity, agy(r#"{sessionId:"s1"}"#, ""), vec![]),
     ];
-    for (provider, script, expected) in reported.into_iter().chain(silent) {
+    // What was asked for is not proof of what runs.
+    let asked = [
+        (
+            Codex,
+            codex(
+                r#"result:{thread:{id:thread},model:"gpt-a",reasoningEffort:"medium"}"#,
+                "",
+            ),
+            vec![("gpt-a", "")],
+        ),
+        (
+            Antigravity,
+            agy(
+                r#"{sessionId:"s1",models:{currentModelId:"other-low"}}"#,
+                "",
+            ),
+            vec![],
+        ),
+    ];
+    let auto = reported.into_iter().chain(silent).map(|case| (case, false));
+    for ((provider, script, expected), explicit) in
+        auto.chain(asked.into_iter().map(|case| (case, true)))
+    {
         let dir = duplex(&script);
-        let (r, events) = run(input(provider, dir.path()), &mut Answers::default());
+        let mut request = input(provider, dir.path());
+        if explicit && provider == Codex {
+            request.reasoning_effort = Some(ProviderReasoningEffort::High);
+        }
+        if explicit && provider == Antigravity {
+            request.model = Some("fixture-high".into());
+        }
+        let (r, events) = run(request, &mut Answers::default());
         assert_eq!(r.outcome, Completed, "{provider}: {r:?}");
         let routes: Vec<_> = events
             .iter()

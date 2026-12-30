@@ -89,7 +89,7 @@ export function Composer({
   useEffect(() => {
     setOverride("");
     setRecall("");
-  }, [last?.id, route.provider, route.model, route.reasoningEffort]);
+  }, [last?.id, route.provider, route.model]);
   useEffect(() => {
     if (focus) {
       if (focus.mode === "handoff") setOverride("handoff");

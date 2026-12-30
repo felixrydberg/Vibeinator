@@ -56,5 +56,8 @@ describe("what Auto used", () => {
     expect(replyLabel({ provider: "claude", model: "claude-haiku-4-5-20251001" })).toBe(
       "Claude · Haiku 4.5",
     );
+    expect(replyLabel({ provider: "claude", model: "claude-sonnet-4-20250514" })).toBe(
+      "Claude · Sonnet 4",
+    );
   });
 });

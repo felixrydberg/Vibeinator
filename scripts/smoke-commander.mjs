@@ -1271,8 +1271,11 @@ try {
   };
   await startChat("Claude Opus thread", "Opus", "High");
   await startChat("Claude Sonnet thread", "Sonnet", "Low");
+  // With a thread open, choosing a provider in settings is a pick for that thread.
+  await page.locator("#new-task").click();
   await configureProvider(page, "antigravity", wrapperPaths.agy);
   await startChat("Antigravity explicit thread", "Smoke Model", "Low");
+  await page.locator("#new-task").click();
   await configureProvider(page, "codex", wrapperPaths.codex);
   await startChat("Codex explicit thread", "GPT-6 Smoke", "High");
   await startChat("Codex thread");
@@ -1326,6 +1329,16 @@ try {
   await shows("Claude · Opus · High");
   await open("Claude Sonnet thread");
   await shows("Claude · Opus · Low");
+  // Changing only the effort keeps what was attached to the message.
+  await page.getByRole("button", { name: "Thread actions" }).click();
+  await page.locator("#attach-recall").click();
+  const recall = page.getByRole("button", { name: /Project recall/ });
+  await recall.waitFor();
+  await choose("Medium");
+  await shows("Claude · Opus · Medium");
+  assert.equal(await recall.count(), 1);
+  await choose("Low");
+  await recall.click();
   // An Auto turn says what was used, and the next one is still sent as Auto.
   const autos = [
     [
@@ -1355,6 +1368,8 @@ try {
   ];
   const authorOfLastReply = () => lastReply().locator("div").first().textContent();
   for (const [provider, executable, title, chip, author, asked] of autos) {
+    // Choosing a provider with a thread open starts new chats on Auto. Nothing reads this thread later.
+    await open("Codex thread");
     await configureProvider(page, provider, executable);
     await page.locator("#new-task").click();
     await page.locator("#new-chat-prompt").waitFor();
@@ -1371,6 +1386,9 @@ try {
   await launch();
   page = await electronApp.firstWindow();
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  // An unsent pick survives the restart.
+  await open("Claude Sonnet thread");
+  await shows("Claude · Opus · Low");
   for (const [, , title, chip, author, asked] of autos.toReversed()) {
     await open(title);
     await shows(chip);

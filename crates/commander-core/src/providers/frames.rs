@@ -135,6 +135,14 @@ fn option<'a>(update: &'a Value, id: &str) -> &'a Value {
         .map_or(&Value::Null, |o| &o["currentValue"])
 }
 
+/// Antigravity's effort is usually part of the model's name, else its own option.
+fn agy_effort(model: &Value, options: &Value) -> Option<ProviderReasoningEffort> {
+    model
+        .as_str()
+        .and_then(|m| effort_model(m).1)
+        .or_else(|| reported_effort(option(options, "thought_level")))
+}
+
 impl Stream {
     /// Reports the route when the provider says it changed. Unsaid parts keep their last value.
     fn using(
@@ -368,9 +376,9 @@ impl Stream {
                 }
                 Some(2) => {
                     let r = &v["result"];
-                    let effort = input
-                        .reasoning_effort
-                        .or_else(|| reported_effort(&r["reasoningEffort"]));
+                    // The thread's default says nothing about a turn that asks for its own.
+                    let effort = reported_effort(&r["reasoningEffort"])
+                        .filter(|_| input.reasoning_effort.is_none());
                     self.using(&r["model"], effort, events);
                     let mut params = json!({"threadId":self.session,"input":[{"type":"text","text":input.prompt}]});
                     if let Some(effort) = input.reasoning_effort {
@@ -628,17 +636,11 @@ impl Stream {
                     self.reject()
                 };
             }
-            if step == Some(2) {
+            // The current model is from before a requested one is set.
+            if step == Some(2) && input.model.is_none() {
                 let r = &v["result"];
-                let model = match &input.model {
-                    Some(asked) => json!(asked),
-                    None => r["models"]["currentModelId"].clone(),
-                };
-                // The effort is usually part of the model's name.
-                let effort = model.as_str().and_then(|m| effort_model(m).1).or_else(|| {
-                    reported_effort(option(r, "thought_level")).filter(|_| input.model.is_none())
-                });
-                self.using(&model, effort, events);
+                let model = &r["models"]["currentModelId"];
+                self.using(model, agy_effort(model, r), events);
             }
             let session = &self.session;
             let (id, method, params) = match step {
@@ -713,11 +715,10 @@ impl Stream {
             return None;
         }
         match string(&update["sessionUpdate"]) {
-            "config_option_update" => self.using(
-                option(update, "model"),
-                reported_effort(option(update, "thought_level")),
-                events,
-            ),
+            "config_option_update" => {
+                let model = option(update, "model");
+                self.using(model, agy_effort(model, update), events)
+            }
             "agent_message_chunk" => {
                 if let Some(text) = update["content"]["text"].as_str().filter(|t| !t.is_empty()) {
                     events.extend([
