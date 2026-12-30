@@ -233,3 +233,9 @@ export function parseDesktopWorkerReply(value: unknown): DesktopWorkerReply {
   }
   throw new DesktopProtocolError("Unknown desktop worker reply.");
 }
+
+/** The parsed URL when it is safe to hand to the user's browser, otherwise null. */
+export function externalUrl(raw: string): string | null {
+  const url = URL.parse(raw);
+  return url && /^https?:$/.test(url.protocol) ? url.href : null;
+}

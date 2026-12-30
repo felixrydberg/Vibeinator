@@ -37,6 +37,10 @@ const screens = [
   "pstack-setup-thread",
   "pstack-already-set-up",
   "clone-project",
+  "new-chat-links-light",
+  "new-chat-links-dark",
+  "thread-links-light",
+  "thread-links-dark",
   "markdown",
   "plan-cards",
   "plan-reader-markdown",
@@ -82,6 +86,29 @@ async function capture(page, name) {
   pendingScreens.delete(name);
   console.log(`Captured ${name}.png`);
 }
+
+async function captureThemes(page, name) {
+  const setDark = (dark) =>
+    page.evaluate((on) => document.documentElement.classList.toggle("dark", on), dark);
+  await capture(page, `${name}-light`);
+  await setDark(true);
+  await capture(page, `${name}-dark`);
+  await setDark(false);
+}
+
+// The placeholder is drawn inside the empty line, so it is not part of the text.
+const promptText = (field) =>
+  field.evaluate((content) =>
+    content.querySelector(".cm-placeholder")
+      ? ""
+      : Array.from(content.querySelectorAll(".cm-line"), (line) => line.textContent).join("\n"),
+  );
+const isFocused = (field) =>
+  field.evaluate((content) => content.getRootNode().activeElement === content);
+const typedLinks = (field) =>
+  field
+    .locator("[part]")
+    .evaluateAll((nodes) => nodes.map((node) => [node.getAttribute("part"), node.textContent]));
 
 const mainPath = resolve(root, "apps/shell/dist/main.cjs");
 await access(mainPath);
@@ -414,7 +441,14 @@ try {
   await launch();
   let page = await electronApp.firstWindow();
   const pageErrors = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  // Console errors include anything the content security policy blocks.
+  const watch = (page) => {
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") pageErrors.push(message.text());
+    });
+  };
+  watch(page);
   await page.locator("#welcome").waitFor({ state: "visible" });
   await page.locator("#projects").waitFor();
 
@@ -446,10 +480,42 @@ try {
     .filter({ hasText: "Commander smoke project" })
     .waitFor();
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
-  const newChat = () => page.locator("#new-chat-prompt");
+  const newChat = () => page.locator("#new-chat-prompt .cm-content");
+  const prompt = () => page.locator("#prompt .cm-content");
   await newChat().waitFor();
-  assert.ok(await newChat().evaluate((field) => field === document.activeElement));
+  assert.ok(await isFocused(newChat()));
   await capture(page, "project-home");
+  await page.locator("#new-task").click();
+  assert.ok(await isFocused(newChat()));
+  const linkText =
+    "See https://github.com/example/demo/issues/42 and https://example.com/a_(b). javascript:alert(1)";
+  const links = [
+    ["link github", "https://github.com/example/demo/issues/42"],
+    ["link", "https://example.com/a_(b)"],
+  ];
+  await page.keyboard.type("  " + linkText);
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type("second line");
+  assert.equal(await promptText(newChat()), `  ${linkText}\nsecond line`);
+  assert.deepEqual(await typedLinks(newChat()), links);
+  await captureThemes(page, "new-chat-links");
+  await newChat().fill("");
+  // Enter that confirms an input method's text must not send it.
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send("Input.imeSetComposition", {
+    text: "にほん",
+    selectionStart: 3,
+    selectionEnd: 3,
+  });
+  await devtools.send("Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "Enter",
+    code: "Enter",
+    windowsVirtualKeyCode: 229,
+  });
+  await devtools.send("Input.insertText", { text: "日本" });
+  assert.equal(await promptText(newChat()), "日本");
+  await newChat().fill("");
   const secondRoot = join(tempRoot, "second-project");
   await mkdir(secondRoot);
   await page.locator("#new-project").click();
@@ -550,7 +616,7 @@ try {
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Escape");
   await page.getByRole("menu").waitFor({ state: "hidden" });
-  await page.locator("#prompt").fill("First Codex turn");
+  await prompt().fill("First Codex turn");
   await page.locator("#send-turn").click();
   await page.waitForFunction(() =>
     Array.from(document.querySelectorAll(".message-content")).some(
@@ -563,16 +629,25 @@ try {
   await origin.locator(".activity-mark").waitFor();
   assert.equal(await other().locator(".activity-mark").count(), 0);
   assert.equal(await page.locator("#stop-turn, #messages .message-content").count(), 0);
-  await page.locator("#prompt").fill("Draft in the other thread");
+  await prompt().fill("Draft in the other thread");
   await page.locator("#new-task").click();
-  await newChat().fill("Hold generation in parallel");
-  await newChat().press("Enter");
-  await page.locator("#task-title").getByText("Hold generation in parallel").waitFor();
+  await newChat().fill("Hold generation in parallel!");
+  // Keys can queue up while the page is busy. Enter must still send the text without the "!".
+  await newChat().evaluate((field) => {
+    for (const key of ["Backspace", "Enter"])
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, composed: true }),
+      );
+  });
+  await page
+    .locator("#task-title")
+    .getByText("Hold generation in parallel", { exact: true })
+    .waitFor();
   const parallel = page.locator("#tasks button").filter({ hasText: "Hold generation in parallel" });
   await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
   assert.equal(await page.locator('.message[data-role="user"]').count(), 1);
   assert.equal(await page.locator("#permission-profile-select").inputValue(), "read-only");
-  assert.equal(await page.locator("#prompt").inputValue(), "");
+  assert.equal(await promptText(prompt()), "");
   assert.equal(await page.locator("#tasks .activity-mark").count(), 2);
   await origin.click();
   await page.locator("#messages").getByText("Fake Codex first", { exact: true }).waitFor();
@@ -584,12 +659,12 @@ try {
   assert.ok(await origin.locator(".activity-mark").isVisible());
   await other().click();
   await page.locator("#task-title").getByText("Other thread").waitFor();
-  assert.equal(await page.locator("#prompt").inputValue(), "Draft in the other thread");
+  assert.equal(await promptText(prompt()), "Draft in the other thread");
   await writeFile(join(fakeBin, "finish-first"), "");
   await origin.locator(".activity-mark").waitFor({ state: "hidden" });
   assert.ok(await page.locator("#task-title").getByText("Other thread").isVisible());
   assert.equal(await page.locator("#messages .message-content").count(), 0);
-  assert.equal(await page.locator("#prompt").inputValue(), "Draft in the other thread");
+  assert.equal(await promptText(prompt()), "Draft in the other thread");
   await origin.click();
   await page
     .locator(".message-content")
@@ -608,8 +683,27 @@ try {
   assert.equal(await page.getByRole("dialog").count(), 0);
   assert.doesNotMatch(await page.locator("#chat").innerText(), /Fixture checked/);
   await capture(page, "subagent-chat");
-  await page.locator("#prompt").fill("Resume Codex session");
-  await page.locator("#send-turn").click();
+  // Links open through the main process. Never open a real browser here.
+  assert.ok(
+    await electronApp.evaluate(({ shell }) => {
+      globalThis.openedLinks = [];
+      shell.openExternal = async (url) => void globalThis.openedLinks.push(url);
+      return String(shell.openExternal).includes("openedLinks");
+    }),
+  );
+  const openedLinks = () => electronApp.evaluate(() => globalThis.openedLinks);
+  const sentText = `Resume Codex session\n${linkText}`;
+  await prompt().click();
+  await page.keyboard.type("Resume Codex session");
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type(linkText);
+  await prompt().locator("[part~=github]").click();
+  assert.deepEqual(await openedLinks(), []);
+  await prompt()
+    .locator("[part~=github]")
+    .click({ modifiers: ["Control"] });
+  assert.deepEqual(await openedLinks(), [links[0][1]]);
+  await page.keyboard.press("Enter");
   await page
     .locator(".message-content")
     .filter({ hasText: "Fake Codex resumed response." })
@@ -618,9 +712,25 @@ try {
     () => document.querySelector("#send-turn")?.hasAttribute("disabled") === false,
   );
 
+  const sent = page.locator('.message[data-role="user"] .message-content').last();
+  assert.equal(await sent.textContent(), sentText);
+  assert.deepEqual(
+    await sent
+      .locator("a")
+      .evaluateAll((nodes) => nodes.map((node) => [node.className, node.textContent])),
+    links,
+  );
+  await sent.locator("a").last().click();
+  assert.deepEqual(await openedLinks(), [links[0][1], links[1][1]]);
+  // Undo must not bring back the sent message.
+  await prompt().press("Control+z");
+  assert.equal(await promptText(prompt()), "");
+  await page.keyboard.type("Then https://github.com/example/demo/pull/7");
+  await captureThemes(page, "thread-links");
+
   assert.ok(await childChat.isVisible());
   await configureProvider(page, "claude", wrapperPaths.claude);
-  await page.locator("#prompt").fill("Hand off to Claude");
+  await prompt().fill("Hand off to Claude");
   await page.locator("#send-turn").click();
   await page.getByRole("button", { name: "Send with Claude" }).click();
   await page.locator(".message-content").filter({ hasText: "Fake Claude response." }).waitFor();
@@ -640,7 +750,7 @@ try {
   await page.locator("#summary-files").waitFor();
   assert.equal(await childChat.count(), 0);
   await capture(page, "transcript");
-  await page.locator("#prompt").fill("Follow behavior in transcript");
+  await prompt().fill("Follow behavior in transcript");
   await page.locator("#send-turn").click();
   await page.waitForFunction(() => {
     const bodies = document.querySelectorAll(".message[data-role='assistant'] .message-content");
@@ -694,7 +804,7 @@ try {
     window.commander.onEvent((event) => window.__commanderSmokeEvents.push(event));
   });
   const cancelEventOffset = await page.evaluate(() => window.__commanderSmokeEvents.length);
-  await page.locator("#prompt").fill("Hold generation for cancellation");
+  await prompt().fill("Hold generation for cancellation");
   await page.locator("#send-turn").click();
   await page.locator(".message-content").filter({ hasText: "Cancellation target" }).waitFor();
   assert.equal(await page.locator("#messages canvas").count(), 0);
@@ -824,7 +934,7 @@ try {
 
   await launch();
   page = await electronApp.firstWindow();
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  watch(page);
   await page.locator("#chat").waitFor({ state: "visible" });
   await page.locator("#task-title").getByText("Streaming and recovery smoke").waitFor();
   await page
@@ -872,7 +982,17 @@ try {
   await page.locator("#project-dialog").waitFor({ state: "hidden" });
   await page.locator("#new-task").click();
   const guidance = () => page.getByRole("checkbox", { name: /Use pstack guidance/ });
-  await newChat().fill("#record");
+  await newChat().press("#");
+  await page.locator("#quick-options button").first().waitFor();
+  await page.keyboard.press("ArrowDown");
+  assert.ok(
+    await page
+      .locator("#quick-options button")
+      .first()
+      .evaluate((option) => option === document.activeElement),
+  );
+  await page.keyboard.press("Escape");
+  await page.keyboard.type("record");
   await page
     .locator("#quick-options")
     .getByText("Compare audit designs", { exact: true })
@@ -883,7 +1003,9 @@ try {
   );
   await newChat().press("Enter");
   await page.locator("#linked-issue").getByText("Compare audit designs").waitFor();
-  assert.equal(await newChat().inputValue(), "");
+  assert.equal(await promptText(newChat()), "");
+  await page.keyboard.press("Control+z");
+  assert.equal(await promptText(newChat()), "");
   assert.equal((await page.locator("#new-chat-send").innerText()).trim(), "Build");
   await page.locator("#thread-settings").click();
   await page.locator("#thread-settings-panel input[type=range]").fill("2");
@@ -942,7 +1064,7 @@ try {
   await gracefulQuit();
   await launch();
   page = await electronApp.firstWindow();
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  watch(page);
   await page.locator("#chat-tokens").getByText("36 tok", { exact: true }).waitFor();
   await page.locator("#workflow-panel").waitFor();
   await page.locator("#expand-plans").click();
@@ -970,7 +1092,7 @@ try {
   await page.locator("#new-task").click();
   await newChat().fill("#21");
   await page.locator("#quick-options").getByText("Other work", { exact: true }).waitFor();
-  await newChat().press("Enter");
+  await newChat().press("Tab");
   await page.locator("#linked-issue").getByText("Other work").waitFor();
   await newChat().fill("Fix the missing audit record after retry");
   await page.locator("#thread-settings").click();
@@ -1039,7 +1161,7 @@ try {
   await gracefulQuit();
   await launch();
   page = await electronApp.firstWindow();
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  watch(page);
   await page.locator("#recovery-panel").waitFor();
   assert.ok(await page.locator("#send-turn").isDisabled());
   assert.equal(
@@ -1095,7 +1217,7 @@ try {
   const directRow = page.locator("#tasks .item-button").filter({ hasText: "Direct scope fixture" });
   const approvalCard = page.locator("#approval-card");
   const ask = async () => {
-    await page.locator("#prompt").fill("Permission fixture");
+    await prompt().fill("Permission fixture");
     await page.locator("#send-turn").click();
     await approvalCard.getByText("Codex wants to run a command").waitFor();
     await directRow.getByText("Needs approval").waitFor();
@@ -1146,9 +1268,7 @@ try {
   await build("Hold generation as the first writer");
   await page.locator("#messages").getByText("Cancellation target", { exact: true }).waitFor();
   await build("Second writer fixture");
-  await page.waitForFunction(() =>
-    document.querySelector("#prompt")?.value.includes("Second writer fixture"),
-  );
+  await prompt().filter({ hasText: "Second writer fixture" }).waitFor();
   assert.equal(await page.locator(".message-content").count(), 0);
   await page
     .locator("#tasks button")
@@ -1162,22 +1282,22 @@ try {
   await page.locator("#thread-settings").click();
   await page.getByRole("checkbox", { name: /isolated Git worktree/ }).check();
   await newChat().press("Enter");
-  await page.waitForFunction(() => document.querySelector("#prompt")?.value === "Isolated fixture");
+  await prompt().getByText("Isolated fixture", { exact: true }).waitFor();
   assert.equal(await page.locator(".message-content").count(), 0);
   // Unsent text survives opening another thread.
   await page.locator("#new-task").click();
   await newChat().fill("Half a thought");
   await page.locator("#tasks button").filter({ hasText: "Direct scope fixture" }).click();
-  await page.locator("#prompt").waitFor();
+  await prompt().waitFor();
   await page.keyboard.press("Control+n");
-  assert.equal(await newChat().inputValue(), "Half a thought");
+  assert.equal(await promptText(newChat()), "Half a thought");
   await newChat().fill("");
   // Project creation runs pstack setup in its own thread, unless the repository is already set up.
   await mkdir(join(tempRoot, ".agents", "skills", "poteto-mode"), { recursive: true });
   await gracefulQuit();
   await launch();
   page = await electronApp.firstWindow();
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  watch(page);
   await page.locator("#providers-ready, #new-project").first().waitFor();
   const setupRoot = join(tempRoot, "setup-project");
   await mkdir(setupRoot);
@@ -1254,10 +1374,20 @@ try {
   assert.deepEqual(await reply.locator("a").allTextContents(), ["docs"]);
   await capture(page, "markdown");
   await reply.locator("a").first().click();
+  // The content security policy blocks the javascript: URL below and logs it. Only that is expected.
+  const blocked = "Running the JavaScript URL violates";
+  const blockedScript = page.waitForEvent("console", (message) =>
+    message.text().startsWith(blocked),
+  );
   await page.evaluate(() => {
     window.open("file:///C:/Windows/win.ini");
     window.open("javascript:void 0");
   });
+  await blockedScript;
+  pageErrors.splice(
+    pageErrors.findIndex((text) => text.startsWith(blocked)),
+    1,
+  );
   await page.locator("#messages").waitFor();
   assert.deepEqual(await electronApp.evaluate(() => globalThis.smokeOpened), [
     "https://example.com/docs",
