@@ -8,6 +8,47 @@ fn safe(text: &str) -> String {
         .collect()
 }
 
+/// Shows characters that would hide or reorder part of a command instead of dropping them.
+fn visible(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c.to_string(),
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' => {
+                c.escape_unicode().to_string()
+            }
+            _ if c.is_control() => c.escape_unicode().to_string(),
+            _ => c.to_string(),
+        })
+        .collect()
+}
+
+fn approval(a: &CommanderApproval) {
+    let state = json!(a.state);
+    let kind = json!(a.kind);
+    let (state, kind) = (state.as_str().unwrap(), kind.as_str().unwrap());
+    let target = visible(&a.target);
+    if a.state != CommanderApprovalState::Pending {
+        let by = json!(a.decided_by);
+        let by = by.as_str().unwrap_or("commander");
+        eprintln!("Permission {state} ({by}) · {kind} · {target}");
+        return;
+    }
+    eprintln!("{} needs approval · {kind}\n  {target}", a.provider);
+    if let Some(reason) = &a.reason {
+        eprintln!("  Reason: {}", visible(reason))
+    }
+    if a.outside_sandbox {
+        eprintln!("  If allowed, this may run outside the provider's sandbox.")
+    }
+    let id = safe(&a.id);
+    let thread = if a.can_allow_thread {
+        " [--thread]"
+    } else {
+        ""
+    };
+    eprintln!("  commander approvals allow {id}{thread}\n  commander approvals decline {id}");
+}
+
 pub fn event(event: CommanderEvent, json: bool) {
     if json {
         println!("{}", json!({"event":event}));
@@ -21,6 +62,9 @@ pub fn event(event: CommanderEvent, json: bool) {
             print!("{}", safe(&text));
             let _ = io::stdout().flush();
         }
+        CommanderEvent::TurnApproval {
+            approval: Some(a), ..
+        } => approval(&a),
         CommanderEvent::TurnStatus { status, .. } => {
             eprintln!("Provider status: {}.", json!(status).as_str().unwrap())
         }
@@ -253,4 +297,15 @@ pub fn result(result: &CommanderResult, json: bool) -> u8 {
         }
     }
     code
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hidden_characters_in_a_request_stay_visible() {
+        assert_eq!(
+            super::visible("ls\u{1b}[2K\u{202e}x\n"),
+            "ls\\u{1b}[2K\\u{202e}x\n"
+        );
+    }
 }

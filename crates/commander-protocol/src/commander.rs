@@ -56,6 +56,8 @@ pub const DESKTOP_COMMAND_TYPES: &[&str] = &[
     "turns.handoff",
     "turns.stop",
     "turns.reconcile",
+    "approvals.list",
+    "approvals.answer",
     "workflows.plan",
     "workflows.implement",
     "workflows.verify",
@@ -631,6 +633,16 @@ pub enum CommanderCommand {
         resolution: CommanderReconciliationResolution,
         evidence: String,
     },
+    #[serde(rename = "approvals.list", rename_all = "camelCase")]
+    ApprovalsList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_id: Option<String>,
+    },
+    #[serde(rename = "approvals.answer", rename_all = "camelCase")]
+    ApprovalsAnswer {
+        approval_id: String,
+        answer: CommanderApprovalAnswer,
+    },
     #[serde(rename = "panels.run", rename_all = "camelCase")]
     PanelsRun {
         project_id: String,
@@ -736,6 +748,8 @@ impl CommanderCommand {
             Self::TurnsResume { .. } => "turns.resume",
             Self::TurnsHandoff { .. } => "turns.handoff",
             Self::TurnsStop { .. } => "turns.stop",
+            Self::ApprovalsList { .. } => "approvals.list",
+            Self::ApprovalsAnswer { .. } => "approvals.answer",
             Self::TurnsReconcile { .. } => "turns.reconcile",
             Self::PanelsRun { .. } => "panels.run",
             Self::WorkflowsPlan { .. } => "workflows.plan",
@@ -907,6 +921,9 @@ pub enum CommanderEvent {
         state: ApprovalState,
         message: String,
         tool: Option<String>,
+        /// Absent on events stored before Commander could answer requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<Box<CommanderApproval>>,
     },
     #[serde(rename = "turn.result", rename_all = "camelCase")]
     TurnResult {
@@ -1111,6 +1128,64 @@ pub struct CommanderTurnArtifact {
     pub label: String,
     pub source: CommanderArtifactSource,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommanderApprovalKind {
+    Command,
+    FileChange,
+    FileRead,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommanderApprovalState {
+    Pending,
+    Allowed,
+    Declined,
+    Expired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommanderApprovalAnswer {
+    AllowOnce,
+    AllowThread,
+    Decline,
+}
+
+/// Who closed a request. Only `user`, `thread-rule` and `skill-folder` can allow one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommanderApprovalDecider {
+    User,
+    ThreadRule,
+    SkillFolder,
+    ReadOnly,
+    Stop,
+    Commander,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommanderApproval {
+    pub id: String,
+    pub task_id: String,
+    pub turn_id: String,
+    pub provider: CommanderProvider,
+    pub kind: CommanderApprovalKind,
+    /// The exact command or path, with recognized credentials removed.
+    pub target: String,
+    pub reason: Option<String>,
+    pub outside_sandbox: bool,
+    pub can_allow_thread: bool,
+    pub state: CommanderApprovalState,
+    pub answer: Option<CommanderApprovalAnswer>,
+    pub decided_by: Option<CommanderApprovalDecider>,
+    pub requested_at: String,
+    pub answered_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1756,6 +1831,14 @@ pub enum CommanderValue {
         stop_requested: bool,
     },
     #[serde(rename_all = "camelCase")]
+    Approvals {
+        approvals: Vec<CommanderApproval>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Approval {
+        approval: Box<CommanderApproval>,
+    },
+    #[serde(rename_all = "camelCase")]
     TurnReconcile {
         turn: Box<CommanderTurn>,
         reconciliation: Value,
@@ -2326,7 +2409,7 @@ fn optional_permission_profile(
     let Some(s) = raw.as_str() else {
         return Err(CommanderInputError::new(
             "permissionProfile",
-            "must be one of read-only, workspace-write",
+            "must be one of read-only, auto, workspace-write",
         ));
     };
     ProviderPermissionProfile::from_str(s)
@@ -2915,6 +2998,25 @@ pub fn parse_commander_command(value: Value) -> Result<CommanderCommand, Command
                 turn_id: required_string(record, "turnId", 256)?,
             })
         }
+        "approvals.list" => {
+            exact_keys(record, &["type", "taskId"])?;
+            Ok(CommanderCommand::ApprovalsList {
+                task_id: optional_string(record, "taskId", 256)?,
+            })
+        }
+        "approvals.answer" => {
+            exact_keys(record, &["type", "approvalId", "answer"])?;
+            Ok(CommanderCommand::ApprovalsAnswer {
+                approval_id: required_string(record, "approvalId", 256)?,
+                answer: serde_json::from_value(record.get("answer").cloned().unwrap_or_default())
+                    .map_err(|_| {
+                    CommanderInputError::new(
+                        "answer",
+                        "must be one of allow-once, allow-thread, decline",
+                    )
+                })?,
+            })
+        }
         "turns.reconcile" => {
             exact_keys(record, &["type", "turnId", "resolution", "evidence"])?;
             let resolution_raw = required_string(record, "resolution", 32)?;
@@ -3098,6 +3200,19 @@ pub fn parse_desktop_command(value: Value) -> Result<CommanderCommand, Commander
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_approval_answer_must_be_present_and_known() {
+        let parse = |mut command: Value| {
+            command["type"] = json!("approvals.answer");
+            command["approvalId"] = json!("a");
+            parse_commander_command(command)
+        };
+        assert!(parse(json!({"answer":"decline"})).is_ok());
+        for bad in [json!({}), json!({"answer":null}), json!({"answer":"yes"})] {
+            assert_eq!(parse(bad).unwrap_err().code, "INVALID_COMMAND");
+        }
+    }
 
     #[test]
     fn validates_github_issue_refs_and_repos() {
@@ -3307,6 +3422,9 @@ mod tests {
             json!({ "type": "turn.subagent", "requestId": req, "eventSeq": 8, "at": at, "projectId": "p1", "taskId": "t1", "turnId": "u1", "agent": { "id": "sub-1", "state": "started", "name": "worker" } }),
             json!({ "type": "turn.activity", "requestId": req, "eventSeq": 9, "at": at, "projectId": "p1", "taskId": "t1", "turnId": "u1", "activity": "command", "state": "started" }),
             json!({ "type": "turn.approval", "requestId": req, "eventSeq": 10, "at": at, "projectId": "p1", "taskId": "t1", "turnId": "u1", "state": "required", "message": "allow?", "tool": null }),
+            json!({ "type": "turn.approval", "requestId": req, "eventSeq": 20, "at": at, "projectId": "p1", "taskId": "t1", "turnId": "u1", "state": "allowed", "message": "npm test", "tool": null,
+                "approval": { "id": "a1", "taskId": "t1", "turnId": "u1", "provider": "codex", "kind": "command", "target": "npm test", "reason": null, "outsideSandbox": true, "canAllowThread": true,
+                    "state": "allowed", "answer": "allow-thread", "decidedBy": "thread-rule", "requestedAt": at, "answeredAt": at } }),
             json!({ "type": "turn.result", "requestId": req, "eventSeq": 11, "at": at, "projectId": "p1", "taskId": "t1", "turnId": "u1", "status": "success", "usage": { "inputTokens": 10 } }),
             json!({ "type": "turn.usage", "requestId": req, "eventSeq": 12, "at": at, "projectId": "p1", "taskId": "t1", "turnId": "u1", "usage": { "totalTokens": 42 } }),
             json!({ "type": "turn.recovered", "requestId": req, "eventSeq": 13, "at": at, "projectId": "p1", "taskId": "t1", "turnId": "u1", "deliveryState": "not-delivered" }),
@@ -3318,7 +3436,7 @@ mod tests {
             json!({ "type": "context.refresh", "requestId": req, "eventSeq": 19, "at": at, "scope": { "kind": "project", "id": "p1" }, "status": "committed", "revision": 3, "message": null }),
         ];
 
-        assert_eq!(events.len(), 19);
+        assert_eq!(events.len(), 20);
         for raw in events {
             let expected_type = raw["type"].as_str().unwrap().to_owned();
             let parsed: CommanderEvent = serde_json::from_value(raw.clone()).unwrap();
@@ -3419,7 +3537,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_and_roundtrips_all_49_commander_commands() {
+    fn parses_and_roundtrips_all_51_commander_commands() {
         let commands = vec![
             json!({ "type": "help", "topic": "turns" }),
             json!({ "type": "projects.list" }),
@@ -3460,6 +3578,8 @@ mod tests {
             json!({ "type": "turns.resume", "taskId": "t1", "sourceTurnId": "u1", "provider": "codex", "prompt": "resume" }),
             json!({ "type": "turns.handoff", "sourceTurnId": "u1", "provider": "claude", "prompt": "take over" }),
             json!({ "type": "turns.stop", "turnId": "u1" }),
+            json!({ "type": "approvals.list", "taskId": "t1" }),
+            json!({ "type": "approvals.answer", "approvalId": "a1", "answer": "allow-thread" }),
             json!({ "type": "turns.reconcile", "turnId": "u1", "resolution": "not-delivered", "evidence": "no provider log" }),
             json!({ "type": "panels.run", "projectId": "p1", "prompt": "compare", "providers": ["codex", "claude"], "judgeProvider": "antigravity", "useWorktrees": true, "baseBranch": "main" }),
             json!({ "type": "workflows.plan", "githubIssue": { "repo": "owner/repo", "number": 42 }, "projectId": "p1", "title": "Plan", "objective": "", "kind": "bug", "tier": 3, "planners": [{ "provider": "codex" }], "pstack": true, "useWorktrees": true }),
@@ -3472,7 +3592,7 @@ mod tests {
             json!({ "type": "decisions.get", "taskId": "t1" }),
         ];
 
-        assert_eq!(commands.len(), 49);
+        assert_eq!(commands.len(), 51);
         let mut seen = HashSet::new();
         for raw in commands {
             let expected_type = raw["type"].as_str().unwrap().to_owned();
@@ -3489,6 +3609,6 @@ mod tests {
             let reparsed: CommanderCommand = serde_json::from_value(serialized).unwrap();
             assert_eq!(reparsed, parsed);
         }
-        assert_eq!(seen.len(), 49);
+        assert_eq!(seen.len(), 51);
     }
 }

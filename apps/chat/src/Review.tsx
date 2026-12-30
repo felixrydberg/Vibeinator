@@ -27,7 +27,7 @@ export function Review({
 }: ReviewProps) {
   const latest = turns.at(-1);
   const complete = task.status === "completed";
-  const implementation = turns.findLast((t) => t.permissionProfile === "workspace-write");
+  const implementation = turns.findLast((t) => t.permissionProfile !== "read-only");
   const response = (id?: string) =>
     messages.findLast((m) => m.role === "assistant" && m.turnId === id)?.content;
   return (

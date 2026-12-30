@@ -94,6 +94,38 @@ export type CommanderReconciliationResolution =
   | "failed"
   | "cancelled";
 
+export const commanderApprovalKinds = ["command", "file-change", "file-read", "other"] as const;
+export const commanderApprovalStates = ["pending", "allowed", "declined", "expired"] as const;
+export const commanderApprovalAnswers = ["allow-once", "allow-thread", "decline"] as const;
+export type CommanderApprovalAnswer = (typeof commanderApprovalAnswers)[number];
+export const commanderApprovalDeciders = [
+  "user",
+  "thread-rule",
+  "skill-folder",
+  "read-only",
+  "stop",
+  "commander",
+] as const;
+
+/** One provider permission request. */
+export type CommanderApproval = {
+  id: string;
+  taskId: string;
+  turnId: string;
+  provider: CommanderProvider;
+  kind: (typeof commanderApprovalKinds)[number];
+  /** The exact command or path, with recognized credentials removed. */
+  target: string;
+  reason: string | null;
+  outsideSandbox: boolean;
+  canAllowThread: boolean;
+  state: (typeof commanderApprovalStates)[number];
+  answer: CommanderApprovalAnswer | null;
+  decidedBy: (typeof commanderApprovalDeciders)[number] | null;
+  requestedAt: string;
+  answeredAt: string | null;
+};
+
 export type CommanderCommand =
   | { type: "help"; topic?: string }
   | { type: "projects.list" }
@@ -220,6 +252,8 @@ export type CommanderCommand =
       prompt: string;
     }
   | { type: "turns.stop"; turnId: string }
+  | { type: "approvals.list"; taskId?: string }
+  | { type: "approvals.answer"; approvalId: string; answer: CommanderApprovalAnswer }
   | {
       type: "turns.reconcile";
       turnId: string;
@@ -379,9 +413,11 @@ export type CommanderEvent =
       projectId: string;
       taskId: string;
       turnId: string;
-      state: "required" | "denied";
+      state: "required" | "denied" | "allowed" | "expired";
       message: string;
       tool: string | null;
+      /** Absent on events stored before requests could be answered. */
+      approval?: CommanderApproval;
     }
   | {
       type: "turn.result";
@@ -745,6 +781,8 @@ export type CommanderValue =
       };
     }
   | { turn: CommanderTurn; stopRequested: boolean }
+  | { approvals: readonly CommanderApproval[] }
+  | { approval: CommanderApproval }
   | { turn: CommanderTurn; reconciliation: CommanderJson }
   | {
       task: CommanderTask;
@@ -1446,6 +1484,15 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
     case "turns.stop":
       exactKeys(record, ["type", "turnId"]);
       return { type, turnId: requiredString(record, "turnId", 256) };
+    case "approvals.list":
+      exactKeys(record, ["type", "taskId"]);
+      return { type, taskId: optionalString(record, "taskId", 256) };
+    case "approvals.answer": {
+      exactKeys(record, ["type", "approvalId", "answer"]);
+      const answer = commanderApprovalAnswers.find((value) => value === record.answer);
+      if (!answer) return inputError("answer", "is not supported");
+      return { type, approvalId: requiredString(record, "approvalId", 256), answer };
+    }
     case "turns.reconcile": {
       exactKeys(record, ["type", "turnId", "resolution", "evidence"]);
       const resolution = requiredString(record, "resolution", 32);
