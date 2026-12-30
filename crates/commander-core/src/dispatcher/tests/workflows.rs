@@ -248,6 +248,22 @@ fn keeps_the_original_github_issue_for_planners_and_synthesis_after_restart_and_
 }
 
 #[test]
+fn hands_off_instead_of_resuming_a_planner_that_ran_in_another_environment() {
+    let case = setup("success", 2, false);
+    sql(case.home.path())
+        .execute(
+            "UPDATE turns SET metadata_json=json_set(metadata_json,'$.sandboxId','gone') WHERE id=?",
+            [case.win["turnId"].as_str().unwrap()],
+        )
+        .unwrap();
+    let result = ok(case.send(case.implement.clone()));
+    assert_eq!(result["workflow"]["phase"], "implemented");
+    let calls = case.calls();
+    assert_eq!(calls[2].session_id, None);
+    assert!(calls[2].prompt.contains(case.win["text"].as_str().unwrap()));
+}
+
+#[test]
 fn resumes_the_winning_planner_across_restart_without_resending_the_plan_or_promoting_permissions()
 {
     let mut case = setup("success", 2, false);
@@ -480,6 +496,18 @@ fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
     let (path, sibling) = (worktree(&id), worktree(&case.win["taskId"]));
     let archive = json!({"type":"tasks.archive","taskId":id,"archived":true});
 
+    let (planner, _) = case
+        .c
+        .task_project(case.win["taskId"].as_str().unwrap())
+        .unwrap();
+    let record = crate::sandbox::record_path(case.home.path(), &planner);
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "{}").unwrap();
+    let busy = serde_json::to_string(&case.send(archive.clone())).unwrap();
+    assert!(busy.contains("SANDBOX_ACTIVE"), "{busy}");
+    assert!(path.exists() && sibling.exists());
+    std::fs::remove_file(record).unwrap();
+
     std::fs::write(path.join("dirty.txt"), "x").unwrap();
     let refused = serde_json::to_string(&case.send(archive.clone())).unwrap();
     assert!(refused.contains("WORKTREE_DIRTY"), "{refused}");
@@ -529,4 +557,20 @@ fn a_planner_that_returns_nothing_is_failed_with_the_reason() {
         assert_eq!(plan["outcome"], "failed", "{plan}");
         assert_eq!(plan["reason"], reason, "{plan}");
     }
+}
+
+#[test]
+fn invalid_sandbox_never_falls_back_to_host() {
+    let case = setup("success", 3, true);
+    let (planner, _) = case
+        .c
+        .task_project(case.win["taskId"].as_str().unwrap())
+        .unwrap();
+    let record = crate::sandbox::record_path(case.home.path(), &planner);
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(record, "{}").unwrap();
+    let before = case.calls().len();
+    let result = serde_json::to_string(&case.send(case.implement.clone())).unwrap();
+    assert!(result.contains("SANDBOX_UNAVAILABLE"), "{result}");
+    assert_eq!(case.calls().len(), before);
 }

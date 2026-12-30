@@ -145,11 +145,12 @@ impl Broker<'_> {
         } else if !self.interactive || target.encode_utf16().count() > MAX_TARGET {
             (State::Declined, Some(Decider::Commander))
         } else if rule
-            // A rule given inside the sandbox does not cover the same command outside it.
+            // A rule given inside the sandbox does not cover the same command outside it,
+            // and one given in a task sandbox (VM) covers only that VM.
             && exists(
                 db,
-                "SELECT 1 FROM approvals WHERE task_id=? AND provider=? AND kind=? AND target=? AND state='allowed' AND answer='allow-thread' AND outside_sandbox>=?",
-                params![self.task, self.provider.as_str(), name(ask.kind), target, ask.outside_sandbox],
+                "SELECT 1 FROM approvals a JOIN turns given ON given.id=a.turn_id JOIN turns asking ON asking.id=?6 WHERE a.task_id=?1 AND a.provider=?2 AND a.kind=?3 AND a.target=?4 AND a.state='allowed' AND a.answer='allow-thread' AND a.outside_sandbox>=?5 AND json_extract(given.metadata_json,'$.sandboxId') IS json_extract(asking.metadata_json,'$.sandboxId')",
+                params![self.task, self.provider.as_str(), name(ask.kind), target, ask.outside_sandbox, self.turn],
             )?
         {
             (State::Allowed, Some(Decider::ThreadRule))

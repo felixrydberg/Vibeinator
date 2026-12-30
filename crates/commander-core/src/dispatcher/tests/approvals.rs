@@ -316,6 +316,12 @@ fn a_thread_rule_matches_only_the_same_provider_kind_and_exact_target() {
         let c = open(home.path(), &asking(vec![near], "Done"));
         run(&c, &task, "codex", Some("decline"));
     }
+    // A rule given inside a sandbox does not reach the host.
+    sql(home.path())
+        .execute("UPDATE turns SET metadata_json=json_set(metadata_json,'$.sandboxId','vm') WHERE id IN (SELECT turn_id FROM approvals WHERE answer='allow-thread')", [])
+        .unwrap();
+    let c = open(home.path(), &api);
+    run(&c, &task, "codex", Some("decline"));
 }
 
 #[test]
