@@ -521,6 +521,45 @@ fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
 }
 
 #[test]
+fn a_planner_that_returns_nothing_is_failed_with_the_reason() {
+    for (asks, ends, reason) in [
+        (false, "completed", "The provider returned no reply."),
+        (false, "failed", "The provider returned no reply."),
+        (true, "completed", "Declined: dir"),
+        (true, "failed", "Declined: dir"),
+    ] {
+        let api = Arc::new(Fixture {
+            asks: asks
+                .then(|| crate::providers::ApprovalRequest {
+                    kind: CommanderApprovalKind::Command,
+                    target: "dir".into(),
+                    reason: None,
+                    outside_sandbox: false,
+                })
+                .into_iter()
+                .collect(),
+            ..Fixture::with(move |c, _, _| {
+                finished(
+                    c,
+                    json!({"outcome":ends,"exitCode":0,"evidence":"provider_result"}),
+                )
+            })
+        });
+        let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
+        let c = open(home.path(), &api);
+        let (project, _) = project_task(&c, root.path());
+        let plan = ok(send(
+            &c,
+            json!({"type":"workflows.plan","projectId":project,"title":"Fix","kind":"bug","tier":1,
+                "objective":"Fix","pstack":false,"useWorktrees":false,"planners":[{"provider":"antigravity"}]}),
+        ))["workflow"]["plans"][0]
+            .clone();
+        assert_eq!(plan["outcome"], "failed", "{plan}");
+        assert_eq!(plan["reason"], reason, "{plan}");
+    }
+}
+
+#[test]
 fn invalid_sandbox_never_falls_back_to_host() {
     let case = setup("success", 3, true);
     let (planner, _) = case

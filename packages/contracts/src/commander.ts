@@ -49,6 +49,7 @@ export type CommanderPlan = CommanderRoute & {
   turnId: string | null;
   text: string;
   outcome: string;
+  reason: string | null;
   canResume: boolean;
   totalTokens: number | null;
   cachedInputTokens: number | null;

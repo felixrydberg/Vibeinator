@@ -433,6 +433,7 @@ const workflow = exact({
       turnId: nullable(string),
       text: string,
       outcome: string,
+      reason: nullable(string),
       canResume: bool,
       totalTokens: nullable(count),
       cachedInputTokens: nullable(count),
