@@ -78,6 +78,11 @@ impl Filter {
                 task_id,
                 ..
             }
+            | Event::TurnRoute {
+                project_id,
+                task_id,
+                ..
+            }
             | Event::TurnStatus {
                 project_id,
                 task_id,

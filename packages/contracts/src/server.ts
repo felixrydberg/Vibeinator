@@ -257,6 +257,7 @@ const event = tagged<CommanderEvent>({
   "turn.text.delta": { ...turnFields, text: string, partId: optional(string) },
   "turn.text.part": { ...turnFields, partId: string, state: one("started", "completed") },
   "turn.session": { ...turnFields, sessionId: string },
+  "turn.route": { ...turnFields, model: optional(string), reasoningEffort: optional(effort) },
   "turn.status": {
     ...turnFields,
     status: one("starting", "running", ...commanderTurnOutcomes),
@@ -361,6 +362,7 @@ const turn = exact({
   provider: one(...commanderProviders, "unknown"),
   model: nullable(string),
   reasoningEffort: optional(effort),
+  used: optional(exact({ model: nullable(string), reasoningEffort: nullable(effort) })),
   sessionRef: nullable(string),
   permissionProfile: profile,
   pinnedInstruction: nullable(string),

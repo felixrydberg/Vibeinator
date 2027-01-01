@@ -10,6 +10,7 @@ pub(super) fn turn_row(r: &Row) -> Result<CommanderTurn> {
         reasoning_effort: meta["reasoningEffort"]
             .as_str()
             .and_then(|v| v.parse().ok()),
+        used: serde_json::from_value(meta["used"].clone())?,
         session_ref: r.get("session_ref")?,
         permission_profile: enum_col(r, "permission_profile")?,
         pinned_instruction: r.get("pinned_instruction")?,

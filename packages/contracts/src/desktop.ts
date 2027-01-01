@@ -65,6 +65,7 @@ const desktopEventTypes: ReadonlySet<string> = new Set([
   "turn.text.delta",
   "turn.text.part",
   "turn.session",
+  "turn.route",
   "turn.status",
   "turn.finished",
   "turn.stop-requested",

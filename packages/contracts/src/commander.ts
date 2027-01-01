@@ -353,6 +353,17 @@ export type CommanderEvent =
       sessionId: string;
     }
   | {
+      type: "turn.route";
+      requestId: string;
+      eventSeq: number;
+      at: string;
+      projectId: string;
+      taskId: string;
+      turnId: string;
+      model?: string;
+      reasoningEffort?: ProviderReasoningEffort;
+    }
+  | {
       type: "turn.status";
       requestId: string;
       eventSeq: number;
@@ -684,6 +695,8 @@ export type CommanderTurn = {
   provider: CommanderProvider | "unknown";
   model: string | null;
   reasoningEffort?: ProviderReasoningEffort;
+  /** What the provider reported using. `model` and `reasoningEffort` are what was asked for. */
+  used?: { model: string | null; reasoningEffort: ProviderReasoningEffort | null };
   sessionRef: string | null;
   permissionProfile: CommanderPermissionProfile;
   pinnedInstruction: string | null;

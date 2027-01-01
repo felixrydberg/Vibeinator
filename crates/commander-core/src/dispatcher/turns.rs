@@ -260,6 +260,19 @@ impl Stream<'_> {
                 self.session(db, session_id)?;
                 "turn.session"
             }
+            Route {
+                model,
+                reasoning_effort,
+            } => {
+                db.execute(
+                    "UPDATE turns SET metadata_json=json_set(metadata_json,'$.used',json(?)) WHERE id=?",
+                    params![
+                        json!({"model":model,"reasoningEffort":reasoning_effort}).to_string(),
+                        self.turn
+                    ],
+                )?;
+                "turn.route"
+            }
             Status { .. } => "turn.status",
             Subagent { .. } => "turn.subagent",
             Tool { kind, .. } => {

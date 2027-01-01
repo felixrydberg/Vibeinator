@@ -726,6 +726,156 @@ fn quota_needs_machine_evidence_and_an_error() {
     }
 }
 
+/// Each provider says what it uses in its own words. All of them end up as the same event, and one
+/// that says nothing, or something unusable, reports nothing.
+#[test]
+fn every_provider_reports_the_route_it_used_and_never_guesses() {
+    let claude = |settings: &str, models: [&str; 3]| {
+        format!(
+            r#"
+            const say=(model,parent)=>emit({{type:"assistant",parent_tool_use_id:parent,message:{{id:model,model,content:[{{type:"text",text:"x"}}]}}}});
+            function on(m){{
+                if(m.type==="control_request")emit({{type:"control_response",response:{settings}}});
+                if(m.type!=="user")return;
+                emit({{type:"system",subtype:"init",session_id:"s1"}});
+                say("{}",null);say("{}","tool");say("{}",null);
+                emit({{type:"result",subtype:"success"}});
+            }}"#,
+            models[0], models[1], models[2]
+        )
+    };
+    let codex = |thread: &str, turn: &str| {
+        format!(
+            r#"{CODEX}
+            function start(){{{turn}end()}}"#
+        )
+        .replace("result:{thread:{id:thread}}", thread)
+    };
+    let agy = |session: &str, turn: &str| {
+        format!(
+            r#"
+            const reply=(m,result)=>emit({{jsonrpc:"2.0",id:m.id,result}});
+            const update=update=>emit({{jsonrpc:"2.0",method:"session/update",params:{{sessionId:"s1",update}}}});
+            function on(m){{
+                if(m.method==="initialize")reply(m,{{protocolVersion:1}});
+                if(m.method==="session/new")reply(m,{session});
+                if(m.method==="session/set_mode"||m.method==="session/set_model")reply(m,{{}});
+                if(m.method==="session/prompt"){{{turn}reply(m,{{stopReason:"end_turn"}})}}
+            }}"#
+        )
+    };
+    let reported = [
+        (
+            Codex,
+            codex(
+                r#"result:{thread:{id:thread},model:"gpt-a",reasoningEffort:"medium"}"#,
+                r#"emit({method:"model/rerouted",params:{threadId:"child",toModel:"gpt-child"}});
+                   emit({method:"model/rerouted",params:{threadId:thread,toModel:"gpt-b"}});
+                   const settings=threadSettings=>emit({method:"thread/settings/updated",params:{threadId:thread,threadSettings}});
+                   settings({model:"gpt-c",effort:null});
+                   settings({model:"gpt-c",effort:"low"});
+                   settings({model:"gpt-d",effort:"unheard-of"});"#,
+            ),
+            vec![
+                ("gpt-a", "medium"),
+                ("gpt-b", "medium"),
+                ("gpt-c", ""),
+                ("gpt-c", "low"),
+                ("gpt-d", ""),
+            ],
+        ),
+        (
+            Claude,
+            claude(
+                r#"{subtype:"success",request_id:"commander-settings",response:{applied:{model:"claude-a-1",effort:"medium"}}}"#,
+                ["claude-a-1", "claude-child-1", "claude-b-1"],
+            ),
+            vec![("claude-a-1", "medium"), ("claude-b-1", "medium")],
+        ),
+        (
+            Antigravity,
+            agy(
+                r#"{sessionId:"s1",models:{currentModelId:"fixture-high"}}"#,
+                r#"update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other"},{id:"thought_level",currentValue:"low"}]});
+                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"other-medium"},{id:"thought_level",currentValue:"low"}]});
+                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"plain"}]});
+                   update({sessionUpdate:"config_option_update",configOptions:[{id:"model",currentValue:"plain"},{id:"thought_level",currentValue:null}]});"#,
+            ),
+            vec![
+                ("fixture-high", "high"),
+                ("other", "low"),
+                ("other-medium", "medium"),
+                ("plain", "medium"),
+                ("plain", ""),
+            ],
+        ),
+    ];
+    let silent = [
+        (Codex, codex("result:{thread:{id:thread}}", ""), vec![]),
+        (
+            Claude,
+            claude(
+                r#"{subtype:"error",request_id:"commander-settings",error:"Unsupported"}"#,
+                ["<synthetic>", "claude-child-1", "<synthetic>"],
+            ),
+            vec![],
+        ),
+        (Antigravity, agy(r#"{sessionId:"s1"}"#, ""), vec![]),
+    ];
+    // What was asked for is not proof of what runs.
+    let asked = [
+        (
+            Codex,
+            codex(
+                r#"result:{thread:{id:thread},model:"gpt-a",reasoningEffort:"medium"}"#,
+                "",
+            ),
+            vec![("gpt-a", "")],
+        ),
+        (
+            Antigravity,
+            agy(
+                r#"{sessionId:"s1",models:{currentModelId:"other-low"}}"#,
+                "",
+            ),
+            vec![],
+        ),
+    ];
+    let auto = reported.into_iter().chain(silent).map(|case| (case, false));
+    for ((provider, script, expected), explicit) in
+        auto.chain(asked.into_iter().map(|case| (case, true)))
+    {
+        let dir = duplex(&script);
+        let mut request = input(provider, dir.path());
+        if explicit && provider == Codex {
+            request.reasoning_effort = Some(ProviderReasoningEffort::High);
+        }
+        if explicit && provider == Antigravity {
+            request.model = Some("fixture-high".into());
+        }
+        let (r, events) = run(request, &mut Answers::default());
+        assert_eq!(r.outcome, Completed, "{provider}: {r:?}");
+        let routes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                ProviderEvent::Route {
+                    model,
+                    reasoning_effort,
+                } => Some((
+                    model.clone().unwrap_or_default(),
+                    reasoning_effort.map(|e| e.to_string()).unwrap_or_default(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(m, e)| (m.to_string(), e.to_string()))
+            .collect();
+        assert_eq!(routes, expected, "{provider}");
+    }
+}
+
 #[test]
 fn a_hidden_antigravity_turn_cut_off_by_a_refusal_fails_and_is_told_to_skip_the_shell() {
     let dir = duplex(

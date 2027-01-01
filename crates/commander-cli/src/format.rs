@@ -65,6 +65,15 @@ pub fn event(event: CommanderEvent, json: bool) {
         CommanderEvent::TurnApproval {
             approval: Some(a), ..
         } => approval(&a),
+        CommanderEvent::TurnRoute {
+            model,
+            reasoning_effort,
+            ..
+        } => eprintln!(
+            "Using model {}, effort {}.",
+            safe(model.as_deref().unwrap_or("not reported")),
+            reasoning_effort.map_or("not reported".into(), |e| e.to_string())
+        ),
         CommanderEvent::TurnStatus { status, .. } => {
             eprintln!("Provider status: {}.", json!(status).as_str().unwrap())
         }

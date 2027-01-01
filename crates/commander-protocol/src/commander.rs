@@ -857,6 +857,19 @@ pub enum CommanderEvent {
         turn_id: String,
         session_id: String,
     },
+    #[serde(rename = "turn.route", rename_all = "camelCase")]
+    TurnRoute {
+        request_id: String,
+        event_seq: u64,
+        at: String,
+        project_id: String,
+        task_id: String,
+        turn_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning_effort: Option<ProviderReasoningEffort>,
+    },
     #[serde(rename = "turn.status", rename_all = "camelCase")]
     TurnStatus {
         request_id: String,
@@ -1020,6 +1033,7 @@ impl CommanderEvent {
             Self::TurnTextDelta { .. } => "turn.text.delta",
             Self::TurnTextPart { .. } => "turn.text.part",
             Self::TurnSession { .. } => "turn.session",
+            Self::TurnRoute { .. } => "turn.route",
             Self::TurnStatus { .. } => "turn.status",
             Self::TurnFinished { .. } => "turn.finished",
             Self::TurnStopRequested { .. } => "turn.stop-requested",
@@ -1044,6 +1058,7 @@ impl CommanderEvent {
             | Self::TurnTextDelta { request_id, .. }
             | Self::TurnTextPart { request_id, .. }
             | Self::TurnSession { request_id, .. }
+            | Self::TurnRoute { request_id, .. }
             | Self::TurnStatus { request_id, .. }
             | Self::TurnFinished { request_id, .. }
             | Self::TurnStopRequested { request_id, .. }
@@ -1068,6 +1083,7 @@ impl CommanderEvent {
             | Self::TurnTextDelta { event_seq, .. }
             | Self::TurnTextPart { event_seq, .. }
             | Self::TurnSession { event_seq, .. }
+            | Self::TurnRoute { event_seq, .. }
             | Self::TurnStatus { event_seq, .. }
             | Self::TurnFinished { event_seq, .. }
             | Self::TurnStopRequested { event_seq, .. }
@@ -1092,6 +1108,7 @@ impl CommanderEvent {
             | Self::TurnTextDelta { at, .. }
             | Self::TurnTextPart { at, .. }
             | Self::TurnSession { at, .. }
+            | Self::TurnRoute { at, .. }
             | Self::TurnStatus { at, .. }
             | Self::TurnFinished { at, .. }
             | Self::TurnStopRequested { at, .. }
@@ -1558,6 +1575,9 @@ pub struct CommanderTurn {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ProviderReasoningEffort>,
+    /// What the provider reported using. `model` and `reasoning_effort` are what was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<CommanderLastRoute>,
     pub session_ref: Option<String>,
     pub permission_profile: CommanderPermissionProfile,
     pub pinned_instruction: Option<String>,
