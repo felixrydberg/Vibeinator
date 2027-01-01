@@ -1248,6 +1248,137 @@ async fn wait_for_child_close(child: &mut Child, timeout: Duration) -> bool {
         .is_ok_and(|res| res.is_ok())
 }
 
+/// Handles to a root process and its descendants. An open handle keeps its PID from being reused,
+/// so a later scan cannot take a stranger for a member. Each handle is paired with its process's
+/// creation time. `None` marks a process that had already exited.
+#[cfg(windows)]
+#[derive(Default)]
+struct ProcessTree {
+    members: std::collections::HashMap<u32, Option<(std::os::windows::io::OwnedHandle, u64)>>,
+    unreadable: bool,
+}
+
+#[cfg(windows)]
+impl ProcessTree {
+    /// Adds the running processes that descend from `root` or from an earlier member.
+    fn scan(&mut self, root: u32) {
+        let Some(processes) = running_processes() else {
+            self.unreadable = true;
+            return;
+        };
+        self.add(root, 0);
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for &(pid, parent) in &processes {
+                if pid == 0 || self.members.contains_key(&pid) {
+                    continue;
+                }
+                match self.members.get(&parent) {
+                    Some(Some((_, created))) => {
+                        let created = *created;
+                        grew |= self.add(pid, created);
+                    }
+                    // Without the parent's creation time the link cannot be checked.
+                    Some(None) => self.unreadable = true,
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Records `pid` unless it was created before `parent_created`. Windows keeps a dead parent's
+    /// PID on its children and reuses it, so an older process only looks like a child.
+    fn add(&mut self, pid: u32, parent_created: u64) -> bool {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_PARAMETER, FILETIME};
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
+
+        if self.members.contains_key(&pid) {
+            return false;
+        }
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let handle = unsafe { OpenProcess(access, 0, pid) };
+        let member = if handle.is_null() {
+            self.unreadable |= unsafe { GetLastError() } != ERROR_INVALID_PARAMETER;
+            None
+        } else {
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            let mut times: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+            let [created, exit, kernel, user] = &mut times;
+            if unsafe { GetProcessTimes(handle.as_raw_handle(), created, exit, kernel, user) } == 0
+            {
+                self.unreadable = true;
+                return false;
+            }
+            let created =
+                u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+            if created < parent_created {
+                return false;
+            }
+            Some((handle, created))
+        };
+        self.members.insert(pid, member);
+        true
+    }
+
+    fn exited(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+        !self.unreadable
+            && self.members.values().flatten().all(|(handle, _)| unsafe {
+                WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_OBJECT_0
+            })
+    }
+}
+
+/// Every running process as `(pid, parent pid)`.
+#[cfg(windows)]
+fn running_processes() -> Option<Vec<(u32, u32)>> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(snapshot);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = vec![];
+        let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while more != 0 {
+            found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            more = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+        Some(found)
+    }
+}
+
+#[cfg(windows)]
+async fn wait_for_tree_exit(tree: &mut ProcessTree, root: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        tree.scan(root);
+        if tree.exited() {
+            return true;
+        }
+        if tree.unreadable || Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 #[cfg(unix)]
 fn process_group_exists(pgid: u32) -> Option<bool> {
     let rc = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
@@ -1320,6 +1451,11 @@ pub async fn terminate_owned_process_tree(
     if platform == PlatformKind::Windows {
         let env = current_env_map();
         let (taskkill, tk_args) = taskkill_command_for_pid(pid, &env);
+        // Taken before the kill, while the parent links are intact.
+        #[cfg(windows)]
+        let mut tree = ProcessTree::default();
+        #[cfg(windows)]
+        tree.scan(pid);
         let result = tokio::task::spawn_blocking(move || {
             run_command_sync(
                 &taskkill,
@@ -1343,9 +1479,16 @@ pub async fn terminate_owned_process_tree(
             let _ = child.start_kill();
         }
         let closed = wait_for_child_close(child, Duration::from_millis(3_000)).await;
+        // taskkill ends children first, so a wrapper shell can exit by itself before taskkill
+        // reaches it, which fails the command although nothing survived. Ask the processes.
+        #[cfg(windows)]
+        let confirmed =
+            signal_sent || wait_for_tree_exit(&mut tree, pid, Duration::from_millis(3_000)).await;
+        #[cfg(not(windows))]
+        let confirmed = signal_sent;
         return OwnedProcessTreeTermination {
             signal_sent,
-            tree_exited: signal_sent && closed,
+            tree_exited: confirmed && closed,
             escalated: true,
         };
     }
@@ -1427,6 +1570,41 @@ mod tests {
             pid
         };
         assert_eq!(inspect_process(dead_pid), ProcessPresence::Dead);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_surviving_grandchild_keeps_the_tree_running() {
+        let env = current_env_map();
+        let mut shell = StdCommand::new(resolve_windows_comspec(&env))
+            .args(["/d", "/c", "ping -n 30 127.0.0.1"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn shell");
+        let root = shell.id();
+        // Output proves ping is running. Keep the pipe open so ping is not stopped by it closing.
+        let mut output = shell.stdout.take().unwrap();
+        std::io::Read::read_exact(&mut output, &mut [0]).expect("ping output");
+        let mut tree = ProcessTree::default();
+        tree.scan(root);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        tree.scan(root);
+        let survived = !tree.exited();
+        for (pid, _) in tree
+            .members
+            .iter()
+            .filter(|(pid, member)| **pid != root && member.is_some())
+        {
+            let (taskkill, args) = taskkill_command_for_pid(*pid, &env);
+            let _ = StdCommand::new(taskkill).args(args).output();
+        }
+        assert!(survived, "ping outlives its shell");
+        while !tree.exited() {
+            assert!(Instant::now() < deadline, "the tree never exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
