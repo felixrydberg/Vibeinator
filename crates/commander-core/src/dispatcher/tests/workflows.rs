@@ -574,3 +574,70 @@ fn invalid_sandbox_never_falls_back_to_host() {
     assert!(result.contains("SANDBOX_UNAVAILABLE"), "{result}");
     assert_eq!(case.calls().len(), before);
 }
+
+#[test]
+fn stores_clean_user_messages_across_workflow_phases_while_dispatching_full_instructions() {
+    let case = setup("quota", 2, false);
+    // setup() ran workflows.plan without displayPrompt (CLI caller): user message uses objective.
+    let plan_task = case.win["taskId"].as_str().unwrap();
+    let user_messages = |task: &str| -> Vec<Value> {
+        ok(case.send(json!({"type":"history.get","taskId":task})))["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .cloned()
+            .collect()
+    };
+    let initial = user_messages(plan_task);
+    assert_eq!(initial[0]["content"], "Track changes");
+    assert!(initial[0].get("issue").is_none());
+
+    // Implement (resume) + fallback (handoff) + verify.
+    let implemented = ok(case.send(case.implement.clone()));
+    assert_eq!(implemented["workflow"]["phase"], "implemented");
+    ok(case.send(json!({
+        "type": "workflows.verify",
+        "taskId": plan_task,
+        "verifier": {"provider": "codex"}
+    })));
+    let after = user_messages(plan_task);
+    assert_eq!(after[0]["content"], "Track changes");
+    assert_eq!(after[1]["content"], "Implement the approved plan.");
+    assert_eq!(after[2]["content"], "Continue the approved implementation.");
+    assert_eq!(after[3]["content"], "Verify the implementation against the plan.");
+
+    let calls = case.calls();
+    assert!(calls[0].prompt.contains("Read-only planning."));
+    assert!(calls[2].prompt.contains("Implement the approved multiphase plan"));
+    assert!(calls[3].prompt.contains("Continue the approved implementation after a quota stop"));
+    assert!(calls[4].prompt.contains("Review the selected implementation independently"));
+
+    // Linked workflow with explicit empty displayPrompt + synthesis.
+    ok(case.send(json!({"type":"projects.update","projectId":case.project,"githubRepo":"example/desktop"})));
+    let mut linked = case.start.clone();
+    linked["title"] = json!("Export CSV bug");
+    linked["objective"] = json!("Export CSV bug\n\nFull issue body");
+    linked["displayPrompt"] = json!("");
+    linked["githubIssue"] = json!({"repo":"example/desktop","number":42});
+    let planned = ok(case.send(linked));
+    let linked_task = planned["task"]["id"].as_str().unwrap();
+    let linked_msgs = user_messages(linked_task);
+    assert_eq!(linked_msgs[0]["content"], "");
+    assert_eq!(
+        linked_msgs[0]["issue"],
+        json!({"repo":"example/desktop","number":42,"title":"Export CSV bug"})
+    );
+
+    let synth = ok(case.send(json!({
+        "type": "workflows.synthesize",
+        "taskId": linked_task,
+        "judge": {"provider": "claude"}
+    })));
+    let synth_task = synth["workflow"]["plans"][2]["taskId"].as_str().unwrap();
+    let synth_msgs = user_messages(synth_task);
+    assert_eq!(synth_msgs[0]["content"], "Synthesize a recommendation from the plans.");
+    assert!(synth_msgs[0].get("issue").is_none());
+    let all_calls = case.calls();
+    assert!(all_calls.last().unwrap().prompt.contains("Synthesize a single recommendation"));
+}

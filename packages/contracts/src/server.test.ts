@@ -157,6 +157,46 @@ describe("per-home server boundary", () => {
     };
     expect(parseServerReply(frame)).toEqual(frame);
   });
+  it("accepts messages with optional GitHub issue metadata", () => {
+    const base = {
+      id: "m1",
+      taskId: "t1",
+      turnId: "u1",
+      ordinal: 1,
+      role: "user",
+      content: "Keep it small",
+      createdAt: at,
+    };
+    const withIssue = {
+      type: "result",
+      requestId,
+      result: {
+        ok: true,
+        requestId,
+        command: "history.get",
+        value: {
+          messages: [{ ...base, issue: { repo: "example/demo", number: 42, title: "Fix" } }],
+          nextAfterOrdinal: null,
+        },
+      },
+    };
+    expect(parseServerReply(withIssue)).toEqual(withIssue);
+    expect(() =>
+      parseServerReply({
+        type: "result",
+        requestId,
+        result: {
+          ok: true,
+          requestId,
+          command: "history.get",
+          value: {
+            messages: [{ ...base, issue: { repo: "example/demo", number: 0 } }],
+            nextAfterOrdinal: null,
+          },
+        },
+      }),
+    ).toThrow();
+  });
   it("rejects malformed or mismatched payloads", () => {
     for (const fields of [
       { protocolVersion: 2 },

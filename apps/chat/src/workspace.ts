@@ -16,7 +16,13 @@ import type {
 import type { ProviderReasoningEffort } from "../../../packages/contracts/src/providerCli.ts";
 import { chatTokenSummary } from "../../../packages/shared/src/usageDisplay.ts";
 import { providerChoice, threadRoute, type ModelChoice, type TurnRoute } from "./route.ts";
-import { dispatch, providerIds, type Snapshot, type Workspace } from "./types.ts";
+import {
+  dispatch,
+  providerIds,
+  type Snapshot,
+  type StartThreadDisplay,
+  type Workspace,
+} from "./types.ts";
 
 function saved(key: string) {
   return localStorage.getItem("commander." + key) ?? "";
@@ -564,6 +570,7 @@ export function useWorkspace() {
     route: CommanderRoute & { reasoningEffort?: ProviderReasoningEffort },
     prompt: string,
     worktree = false,
+    display?: StartThreadDisplay,
   ) {
     const created = await run({
       type: "tasks.create",
@@ -583,11 +590,21 @@ export function useWorkspace() {
         model: route.model ?? "",
         reasoningEffort: route.reasoningEffort ?? "",
       });
-      await run({ type: "turns.start", taskId, ...route, prompt }, await snapshot(taskId));
+      await run(
+        {
+          type: "turns.start",
+          taskId,
+          ...route,
+          prompt,
+          ...(display?.displayPrompt !== undefined ? { displayPrompt: display.displayPrompt } : {}),
+          ...(display?.githubIssue ? { githubIssue: display.githubIssue } : {}),
+        },
+        await snapshot(taskId),
+      );
     } catch (error) {
       // Keep the text only when no turn was recorded, so nothing is offered for resending.
       if (!(await snapshot(taskId)).turns.length) {
-        drafts.set(taskId, prompt);
+        drafts.set(taskId, display?.displayPrompt ?? prompt);
         if (saved("taskId") === taskId) {
           // Reopen the thread so its composer picks up the draft.
           setSelection((selected) => ({ ...selected, current: null }));

@@ -11,6 +11,7 @@ import type {
   CommanderTaskUsage,
   CommanderTurn,
   CommanderMessage,
+  CommanderMessageIssue,
   CommanderWorkflow,
   CommanderProvider,
   CommanderRoute,
@@ -19,6 +20,10 @@ import type {
   CommanderProject,
   CommanderEvent,
 } from "../../../packages/contracts/src/commander.ts";
+export type StartThreadDisplay = {
+  displayPrompt?: string;
+  githubIssue?: CommanderMessageIssue;
+};
 export type Snapshot = {
   task: CommanderTask;
   turns: readonly CommanderTurn[];
@@ -53,6 +58,7 @@ export type Workspace = {
     route: CommanderRoute & { reasoningEffort?: ProviderReasoningEffort },
     prompt: string,
     worktree?: boolean,
+    display?: StartThreadDisplay,
   ) => Promise<void>;
   run: (command: CommanderCommand) => Promise<CommanderValue>;
   stop: () => void;

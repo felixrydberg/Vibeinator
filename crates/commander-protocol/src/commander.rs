@@ -262,6 +262,15 @@ pub struct GitHubIssueRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommanderMessageIssue {
+    pub repo: String,
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommanderWorkflow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -591,6 +600,10 @@ pub enum CommanderCommand {
         reasoning_effort: Option<ProviderReasoningEffort>,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github_issue: Option<CommanderMessageIssue>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         recall_handoff_id: Option<String>,
     },
     #[serde(rename = "turns.continue", rename_all = "camelCase")]
@@ -665,6 +678,8 @@ pub enum CommanderCommand {
         project_id: String,
         title: String,
         objective: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_prompt: Option<String>,
         kind: CommanderWorkflowKind,
         tier: CommanderWorkflowTier,
         planners: Vec<CommanderRoute>,
@@ -1533,6 +1548,8 @@ pub struct CommanderMessage {
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_parts: Option<Vec<CommanderMessagePart>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<CommanderMessageIssue>,
     pub created_at: String,
 }
 
@@ -2168,6 +2185,25 @@ pub fn parse_github_issue_ref(value: &Value) -> Result<GitHubIssueRef, Commander
     Ok(GitHubIssueRef {
         repo: parse_github_repo(raw_repo)?,
         number,
+    })
+}
+
+pub fn parse_commander_message_issue(
+    value: &Value,
+) -> Result<CommanderMessageIssue, CommanderInputError> {
+    let record = as_object(value, "githubIssue")?;
+    exact_keys(record, &["repo", "number", "title"])?;
+    let number = optional_count(record, "number", MAX_SAFE_INTEGER)?
+        .filter(|&n| n > 0)
+        .ok_or_else(|| CommanderInputError::new("number", "must be a positive issue number"))?;
+    let raw_repo = record
+        .get("repo")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CommanderInputError::new("githubRepo", "must be a GitHub repository"))?;
+    Ok(CommanderMessageIssue {
+        repo: parse_github_repo(raw_repo)?,
+        number,
+        title: optional_text(record, "title", 1000)?,
     })
 }
 
@@ -2939,15 +2975,23 @@ pub fn parse_commander_command(value: Value) -> Result<CommanderCommand, Command
                     "model",
                     "reasoningEffort",
                     "prompt",
+                    "displayPrompt",
+                    "githubIssue",
                     "recallHandoffId",
                 ],
             )?;
+            let github_issue = match record.get("githubIssue") {
+                None => None,
+                Some(raw) => Some(parse_commander_message_issue(raw)?),
+            };
             Ok(CommanderCommand::TurnsStart {
                 task_id: required_string(record, "taskId", 256)?,
                 provider: parse_provider(record, "provider")?,
                 model: optional_string(record, "model", 256)?,
                 reasoning_effort: optional_reasoning_effort(record)?,
                 prompt: required_string(record, "prompt", 200_000)?,
+                display_prompt: optional_text(record, "displayPrompt", 200_000)?,
+                github_issue,
                 recall_handoff_id: optional_string(record, "recallHandoffId", 256)?,
             })
         }
@@ -3060,6 +3104,7 @@ pub fn parse_commander_command(value: Value) -> Result<CommanderCommand, Command
                     "projectId",
                     "title",
                     "objective",
+                    "displayPrompt",
                     "kind",
                     "tier",
                     "planners",
@@ -3078,6 +3123,7 @@ pub fn parse_commander_command(value: Value) -> Result<CommanderCommand, Command
                 project_id: required_string(record, "projectId", 256)?,
                 title: required_string(record, "title", 1000)?,
                 objective: required_text(record, "objective", 20_000)?,
+                display_prompt: optional_text(record, "displayPrompt", 200_000)?,
                 kind: parse_workflow_kind(record)?,
                 tier: parse_workflow_tier(record)?,
                 planners: parse_routes(record, "planners", 1, 3)?,
@@ -3274,6 +3320,90 @@ mod tests {
             "number": 1
         }))
         .is_err());
+    }
+
+    #[test]
+    fn validates_display_prompt_and_message_issue_fields() {
+        let start = parse_commander_command(json!({
+            "type": "turns.start",
+            "taskId": "task-1",
+            "provider": "codex",
+            "prompt": "full system + issue prompt",
+            "displayPrompt": "",
+            "githubIssue": {
+                "repo": "example/demo",
+                "number": 42,
+                "title": "Fix export"
+            }
+        }))
+        .unwrap();
+        let serialized = serde_json::to_value(&start).unwrap();
+        assert_eq!(serialized["displayPrompt"], json!(""));
+        assert_eq!(
+            serialized["githubIssue"],
+            json!({ "repo": "example/demo", "number": 42, "title": "Fix export" })
+        );
+
+        let no_title = parse_commander_message_issue(&json!({
+            "repo": "https://github.com/example/demo.git",
+            "number": 7
+        }))
+        .unwrap();
+        assert_eq!(no_title.repo, "example/demo");
+        assert_eq!(no_title.number, 7);
+        assert_eq!(no_title.title, None);
+
+        for bad in [
+            json!({ "repo": "example/demo", "number": 0 }),
+            json!({ "repo": "example/demo", "number": MAX_SAFE_INTEGER + 1 }),
+            json!({ "repo": "https://other.invalid/demo", "number": 1 }),
+            json!({ "repo": "example/demo", "number": 1, "extra": true }),
+            json!({ "repo": "example/demo", "number": 1, "title": "x".repeat(1001) }),
+        ] {
+            assert!(parse_commander_message_issue(&bad).is_err(), "{bad}");
+        }
+
+        let plan = parse_commander_command(json!({
+            "type": "workflows.plan",
+            "projectId": "project-1",
+            "title": "Fix export",
+            "objective": "Issue body",
+            "displayPrompt": "",
+            "githubIssue": { "repo": "example/demo", "number": 42 },
+            "kind": "bug",
+            "tier": 2,
+            "planners": [{ "provider": "codex" }],
+            "pstack": false,
+            "useWorktrees": false
+        }))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&plan).unwrap()["displayPrompt"], json!(""));
+
+        let message_json = json!({
+            "id": "m1",
+            "taskId": "t1",
+            "turnId": "u1",
+            "ordinal": 1,
+            "role": "user",
+            "content": "note",
+            "issue": { "repo": "example/demo", "number": 42, "title": "Fix export" },
+            "createdAt": "2026-12-21T12:00:00.000Z"
+        });
+        let msg: CommanderMessage = serde_json::from_value(message_json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&msg).unwrap(), message_json);
+
+        let plain_json = json!({
+            "id": "m2",
+            "taskId": "t1",
+            "turnId": "u1",
+            "ordinal": 2,
+            "role": "user",
+            "content": "plain",
+            "createdAt": "2026-12-21T12:00:00.000Z"
+        });
+        let plain: CommanderMessage = serde_json::from_value(plain_json.clone()).unwrap();
+        assert_eq!(plain.issue, None);
+        assert_eq!(serde_json::to_value(&plain).unwrap(), plain_json);
     }
 
     #[test]

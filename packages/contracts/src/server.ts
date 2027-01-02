@@ -376,6 +376,11 @@ const turn = exact({
   startedAt: nullable(string),
   finishedAt: nullable(string),
 });
+const messageIssue = exact({
+  repo: string,
+  number: integer(1),
+  title: optional((v) => typeof v === "string" && v.length <= 1000),
+});
 const messages = list(
   exact({
     id: string,
@@ -385,6 +390,7 @@ const messages = list(
     role: one("user", "assistant", "system"),
     content: string,
     contentParts: optional(list(exact({ id: string, text: string, complete: bool }))),
+    issue: optional(messageIssue),
     createdAt: string,
   }),
 );
