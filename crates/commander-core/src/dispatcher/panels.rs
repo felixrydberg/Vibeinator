@@ -77,6 +77,8 @@ impl Commander {
                     provider,
                     model,
                     prompt,
+                    display_prompt: None,
+                    github_issue: None,
                     reasoning_effort: None,
                     recall_handoff_id: None,
                 },

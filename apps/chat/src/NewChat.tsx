@@ -158,6 +158,7 @@ export function NewChat({ app }: { app: Workspace }) {
         await app.run({
           type: "workflows.plan",
           ...task,
+          displayPrompt: note,
           githubIssue,
           kind,
           tier: tier as 1 | 2 | 3 | 4,
@@ -170,6 +171,10 @@ export function NewChat({ app }: { app: Workspace }) {
         app.drafts.delete(draftKey);
       } else {
         app.drafts.delete(draftKey);
+        const messageIssue =
+          issue && project.githubRepo
+            ? { repo: project.githubRepo, number: issue.number, title: issue.title.slice(0, 1000) }
+            : undefined;
         await app.startThread(
           { ...task, permissionProfile: mode === "chat" ? "read-only" : "auto" },
           {
@@ -181,6 +186,9 @@ export function NewChat({ app }: { app: Workspace }) {
             ? directPrompt(kind, objective, pstack, githubIssue)
             : withSource(objective, githubIssue),
           worktree,
+          mode === "build" || issue
+            ? { displayPrompt: note, ...(messageIssue ? { githubIssue: messageIssue } : {}) }
+            : undefined,
         );
       }
     } catch (e) {

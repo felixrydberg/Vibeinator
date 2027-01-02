@@ -1255,3 +1255,91 @@ fn keeps_what_an_auto_turn_used_without_ever_sending_it_back() {
     let sent: Vec<_> = api.calls().into_iter().map(|c| c.model).collect();
     assert_eq!(sent, [None, None]);
 }
+
+#[test]
+fn stores_clean_display_prompt_and_issue_while_dispatching_full_prompt() {
+    let (home, root) = (tempdir().unwrap(), tempdir().unwrap());
+    let api = fixture(|c, _, e| {
+        emit(e, json!({"type":"text_delta","text":"ok"})).unwrap();
+        emit(e, json!({"type":"result","status":"success"})).unwrap();
+        completed(c)
+    });
+    let c = open(home.path(), &api);
+    let (_, task) = project_task(&c, root.path());
+    let full = "System boilerplate\nSource: https://github.com/example/demo/issues/42\nTitle\n\nBody\n\nNote: Keep it small";
+    let issue = json!({"repo":"example/demo","number":42,"title":"Title"});
+    ok(send(
+        &c,
+        json!({
+            "type": "turns.start",
+            "taskId": task,
+            "provider": "codex",
+            "prompt": full,
+            "displayPrompt": "Keep it small",
+            "githubIssue": issue
+        }),
+    ));
+    ok(send(
+        &c,
+        json!({
+            "type": "turns.start",
+            "taskId": task,
+            "provider": "codex",
+            "prompt": "full issue only",
+            "displayPrompt": "",
+            "githubIssue": {"repo":"example/demo","number":9}
+        }),
+    ));
+    ok(send(
+        &c,
+        json!({
+            "type": "turns.start",
+            "taskId": task,
+            "provider": "codex",
+            "prompt": "fallback prompt",
+            "displayPrompt": ""
+        }),
+    ));
+
+    let calls = api.calls();
+    assert_eq!(calls[0].prompt, full);
+    assert_eq!(calls[1].prompt, "full issue only");
+    assert_eq!(calls[2].prompt, "fallback prompt");
+
+    let db = sql(home.path());
+    let dispatch: String = db
+        .query_row(
+            "SELECT dispatch_text FROM turns WHERE task_id=? ORDER BY ordinal LIMIT 1",
+            [&task],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(dispatch, full);
+
+    let messages = ok(send(&c, json!({"type":"history.get","taskId":task})))["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let users: Vec<_> = messages.iter().filter(|m| m["role"] == "user").collect();
+    assert_eq!(users[0]["content"], "Keep it small");
+    assert_eq!(users[0]["issue"], issue);
+    assert_eq!(users[1]["content"], "");
+    assert_eq!(
+        users[1]["issue"],
+        json!({"repo":"example/demo","number":9})
+    );
+    assert_eq!(users[2]["content"], "fallback prompt");
+    assert!(users[2].get("issue").is_none());
+
+    // Malformed legacy metadata must never break history reads.
+    db.execute(
+        "UPDATE messages SET metadata_json='{\"githubIssue\":{\"bad\":true}}' WHERE task_id=? AND ordinal=1",
+        [&task],
+    )
+    .unwrap();
+    let legacy = ok(send(&c, json!({"type":"history.get","taskId":task})))["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(legacy[0].get("issue").is_none());
+}

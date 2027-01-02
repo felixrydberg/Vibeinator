@@ -12,83 +12,96 @@ struct Request {
     model: Option<String>,
     effort: Option<ProviderReasoningEffort>,
     prompt: String,
+    display_prompt: Option<String>,
+    github_issue: Option<CommanderMessageIssue>,
     recall: Option<String>,
 }
 impl Request {
     fn parse(db: &Connection, c: C) -> Result<Self> {
         let resume = matches!(c, C::TurnsResume { .. });
         let continuing = matches!(c, C::TurnsContinue { .. });
-        let (task, source, provider, model, effort, prompt, recall) = match c {
-            C::TurnsStart {
-                task_id,
-                provider,
-                model,
-                reasoning_effort,
-                prompt,
-                recall_handoff_id,
-            } => (
-                task_id,
-                None,
-                provider,
-                model,
-                reasoning_effort,
-                prompt,
-                recall_handoff_id,
-            ),
-            C::TurnsContinue {
-                task_id,
-                provider,
-                model,
-                reasoning_effort,
-                prompt,
-                recall_handoff_id,
-            } => (
-                task_id,
-                None,
-                provider,
-                model,
-                reasoning_effort,
-                prompt
-                    .map(|s| s.trim().to_owned())
-                    .filter(|p| !p.is_empty())
-                    .unwrap_or_else(|| {
-                        "Check the finish condition and make the next bounded change.".into()
-                    }),
-                recall_handoff_id,
-            ),
-            C::TurnsResume {
-                task_id,
-                source_turn_id,
-                provider,
-                model,
-                reasoning_effort,
-                prompt,
-            } => (
-                task_id,
-                Some(source_turn_id),
-                provider,
-                model,
-                reasoning_effort,
-                prompt,
-                None,
-            ),
-            C::TurnsHandoff {
-                source_turn_id,
-                provider,
-                model,
-                reasoning_effort,
-                prompt,
-            } => (
-                turn_by_id(db, &source_turn_id)?.task_id,
-                Some(source_turn_id),
-                provider,
-                model,
-                reasoning_effort,
-                prompt,
-                None,
-            ),
-            _ => unreachable!(),
-        };
+        let (task, source, provider, model, effort, prompt, display_prompt, github_issue, recall) =
+            match c {
+                C::TurnsStart {
+                    task_id,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt,
+                    display_prompt,
+                    github_issue,
+                    recall_handoff_id,
+                } => (
+                    task_id,
+                    None,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt,
+                    display_prompt,
+                    github_issue,
+                    recall_handoff_id,
+                ),
+                C::TurnsContinue {
+                    task_id,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt,
+                    recall_handoff_id,
+                } => (
+                    task_id,
+                    None,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt
+                        .map(|s| s.trim().to_owned())
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| {
+                            "Check the finish condition and make the next bounded change.".into()
+                        }),
+                    None,
+                    None,
+                    recall_handoff_id,
+                ),
+                C::TurnsResume {
+                    task_id,
+                    source_turn_id,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt,
+                } => (
+                    task_id,
+                    Some(source_turn_id),
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt,
+                    None,
+                    None,
+                    None,
+                ),
+                C::TurnsHandoff {
+                    source_turn_id,
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt,
+                } => (
+                    turn_by_id(db, &source_turn_id)?.task_id,
+                    Some(source_turn_id),
+                    provider,
+                    model,
+                    reasoning_effort,
+                    prompt,
+                    None,
+                    None,
+                    None,
+                ),
+                _ => unreachable!(),
+            };
         Ok(Self {
             task,
             source,
@@ -98,6 +111,8 @@ impl Request {
             model,
             effort,
             prompt,
+            display_prompt,
+            github_issue,
             recall,
         })
     }
@@ -474,7 +489,18 @@ impl Commander {
  SELECT ?,?,COALESCE(MAX(ordinal),0)+1,?,?,?,?,?,?,?,?,'not-started',? FROM turns WHERE task_id=?",params![tid,request.task,req,provider.as_str(),request.model,permit.as_str(),pinned.preamble,pinned.resolved_path,cwd,pinned.dispatch_text,meta.to_string(),request.task])?;
  let at=now();
  let first:u64=db.query_row("SELECT COALESCE(MAX(ordinal),0)+1 FROM messages WHERE task_id=?",[&request.task],|r|r.get(0))?;
- db.execute("INSERT INTO messages(id,task_id,turn_id,ordinal,role,content,created_at) VALUES (?1,?2,?3,?4,'user',?5,?6),(?7,?2,?3,?4+1,'assistant','',?6)",params![id(),request.task,tid,first,request.prompt,at,message])?;
+ let display_prompt=hook.as_ref().and_then(|h|h.display_prompt.as_deref()).or(request.display_prompt.as_deref());
+ let github_issue=hook.as_ref().and_then(|h|h.github_issue.as_ref()).or(request.github_issue.as_ref());
+ let displayed=match display_prompt{
+ Some("") if github_issue.is_none()=>request.prompt.as_str(),
+ Some(s)=>s,
+ None=>request.prompt.as_str(),
+ };
+ let msg_meta=match github_issue{
+ Some(issue)=>json!({"githubIssue":issue}),
+ None=>json!({}),
+ };
+ db.execute("INSERT INTO messages(id,task_id,turn_id,ordinal,role,content,metadata_json,created_at) VALUES (?1,?2,?3,?4,'user',?5,?6,?7),(?8,?2,?3,?4+1,'assistant','','{}',?7)",params![id(),request.task,tid,first,displayed,msg_meta.to_string(),at,message])?;
  stream.append(db,events,json!({"type":"turn.prepared","provider":provider,"model":request.model}))?;
  if let Some(h)=hook.as_mut(){
  ensure(!cancel.load(Ordering::Acquire),"CANCELLED","Cancelled.")?;

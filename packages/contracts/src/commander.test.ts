@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseCommanderCommand, parseGitHubIssueRef } from "./commander.ts";
+import {
+  parseCommanderCommand,
+  parseCommanderMessageIssue,
+  parseGitHubIssueRef,
+} from "./commander.ts";
 
 const route = (provider: string, model?: string) => ({
   provider,
@@ -85,5 +89,56 @@ describe("workflow Commander commands", () => {
         fallbacks: [route("codex")],
       }),
     ).toThrow(/implementer/);
+  });
+
+  it("validates displayPrompt and githubIssue on turns.start and workflows.plan", () => {
+    expect(
+      parseCommanderCommand({
+        type: "turns.start",
+        taskId: "task-1",
+        provider: "codex",
+        prompt: "full dispatch prompt",
+        displayPrompt: "",
+        githubIssue: { repo: "https://github.com/example/demo.git", number: 42, title: "Bug" },
+      }),
+    ).toMatchObject({
+      type: "turns.start",
+      prompt: "full dispatch prompt",
+      displayPrompt: "",
+      githubIssue: { repo: "example/demo", number: 42, title: "Bug" },
+    });
+
+    expect(
+      parseCommanderCommand({
+        type: "workflows.plan",
+        projectId: "project-1",
+        title: "Bug",
+        objective: "Full body",
+        displayPrompt: "",
+        githubIssue: { repo: "example/demo", number: 42 },
+        kind: "bug",
+        tier: 2,
+        planners: [route("codex")],
+        pstack: false,
+        useWorktrees: false,
+      }),
+    ).toMatchObject({
+      type: "workflows.plan",
+      displayPrompt: "",
+    });
+
+    expect(parseCommanderMessageIssue({ repo: "example/demo", number: 7 })).toEqual({
+      repo: "example/demo",
+      number: 7,
+    });
+    for (const bad of [
+      { repo: "example/demo", number: 0 },
+      { repo: "example/demo", number: Number.MAX_SAFE_INTEGER + 1 },
+      { repo: "https://other.invalid/demo", number: 1 },
+      { repo: "example/demo", number: 1, extra: true },
+      { repo: "example/demo", number: 1, title: "x".repeat(1001) },
+    ]) {
+      expect(() => parseCommanderMessageIssue(bad)).toThrow();
+    }
   });
 });

@@ -1,16 +1,20 @@
+import { IconBrandGithub } from "@tabler/icons-react";
 import { ActivityMark, ElapsedTime } from "./ActivityMark.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { Fragment, memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { findLinks } from "./links.ts";
 import type { StreamPart } from "./liveStream.ts";
+import { presentUserMessage } from "./messageDisplay.ts";
 import type { Snapshot, Workspace } from "./types.ts";
 import { visible } from "./Approval.tsx";
 import { cn } from "./components/ui/controls.tsx";
 import { recordedTokenText } from "../../../packages/shared/src/usageDisplay.ts";
+import { externalUrl } from "../../../packages/contracts/src/desktop.ts";
 import { replyLabel } from "./route.ts";
 import type {
   CommanderApproval,
   CommanderEvent,
+  CommanderMessageIssue,
 } from "../../../packages/contracts/src/commander.ts";
 
 function linked(text: string) {
@@ -33,20 +37,43 @@ function linked(text: string) {
   }
   return [...nodes, text.slice(end)];
 }
+function IssueChip({ issue }: { issue: CommanderMessageIssue }) {
+  const href = externalUrl(`https://github.com/${issue.repo}/issues/${issue.number}`);
+  const content = (
+    <>
+      <IconBrandGithub className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="shrink-0 text-muted-foreground">#{issue.number}</span>
+      {issue.title && <span className="truncate">{issue.title}</span>}
+    </>
+  );
+  const className =
+    "flex w-fit max-w-full items-center gap-1.5 rounded-md bg-background/70 px-2 py-0.5 text-ui-sm";
+  return href ? (
+    <a href={href} target="_blank" rel="noreferrer" className={cn(className, "hover:underline")}>
+      {content}
+    </a>
+  ) : (
+    <span className={className}>{content}</span>
+  );
+}
 function Message({
   role,
   author,
   text,
+  issue,
   parts,
   streaming,
 }: {
   role: string;
   author: string;
   text: string;
+  issue?: CommanderMessageIssue;
   parts?: readonly StreamPart[];
   streaming?: boolean;
 }) {
   const visibleParts = parts?.filter((part) => part.text.length > 0);
+  const presented =
+    role === "user" && !visibleParts?.length ? presentUserMessage(text, issue) : null;
   const body = (value: string) =>
     role === "assistant" ? (
       <Markdown text={value} streaming={streaming} />
@@ -76,6 +103,11 @@ function Message({
             {visibleParts.map((part) => (
               <div key={part.id ?? "unsegmented"}>{body(part.text)}</div>
             ))}
+          </div>
+        ) : presented ? (
+          <div className={cn(presented.issue && presented.text && "flex flex-col gap-1.5")}>
+            {presented.issue && <IssueChip issue={presented.issue} />}
+            {presented.text && <div>{body(presented.text)}</div>}
           </div>
         ) : (
           body(text)
@@ -121,7 +153,13 @@ const History = memo(function History({
     const author = replyLabel(turn);
     return (
       <Fragment key={m.id}>
-        <Message role={m.role} author={author} text={m.content} parts={m.contentParts} />
+        <Message
+          role={m.role}
+          author={author}
+          text={m.content}
+          issue={m.issue}
+          parts={m.contentParts}
+        />
         {m.turnId && last.get(m.turnId) === m.id && (
           <Refused approvals={approvals.filter((a) => a.turnId === m.turnId)} />
         )}
@@ -205,16 +243,40 @@ export function Transcript({ app, hidden }: { app: Workspace; hidden: boolean })
         {!current.messages.length && !stream && (
           <div className="my-auto text-center">
             <h2 className="text-xl font-semibold tracking-tight">{current.task.title}</h2>
-            <p className="mx-auto mt-2 max-w-lg whitespace-pre-wrap text-muted-foreground">
-              {current.task.objective || "Send a message to start this thread."}
-            </p>
+            {current.workflow?.githubIssue ? (
+              <div className="mt-3 flex justify-center">
+                <IssueChip
+                  issue={{
+                    repo: current.workflow.githubIssue.repo,
+                    number: current.workflow.githubIssue.number,
+                  }}
+                />
+              </div>
+            ) : (
+              <p className="mx-auto mt-2 max-w-lg whitespace-pre-wrap text-muted-foreground">
+                {current.task.objective || "Send a message to start this thread."}
+              </p>
+            )}
           </div>
         )}
         {stream && app.active ? (
           <>
-            {"prompt" in app.active && app.active.prompt && (
-              <Message role="user" text={app.active.prompt} author="You" />
-            )}
+            {(() => {
+              const activeIssue = "githubIssue" in app.active ? app.active.githubIssue : undefined;
+              const activePrompt =
+                "displayPrompt" in app.active &&
+                app.active.displayPrompt !== undefined &&
+                (app.active.displayPrompt.length > 0 || activeIssue)
+                  ? app.active.displayPrompt
+                  : "prompt" in app.active && app.active.prompt
+                    ? app.active.prompt
+                    : "";
+              return (
+                (activePrompt || activeIssue) && (
+                  <Message role="user" text={activePrompt} issue={activeIssue} author="You" />
+                )
+              );
+            })()}
             {[...streams].map(([id, parts]) => {
               return (
                 <Message

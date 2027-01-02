@@ -48,6 +48,10 @@ pub(super) fn summary(db: &Connection, scope: Scope) -> Result<CommanderSummary>
     Ok(s)
 }
 fn message(r: &Row) -> Result<CommanderMessage> {
+    let issue = json_col::<Value>(r, "metadata_json")
+        .ok()
+        .and_then(|meta| meta.get("githubIssue").cloned())
+        .and_then(|v| serde_json::from_value(v).ok());
     Ok(CommanderMessage {
         id: r.get("id")?,
         task_id: r.get("task_id")?,
@@ -56,6 +60,7 @@ fn message(r: &Row) -> Result<CommanderMessage> {
         role: enum_col(r, "role")?,
         content: r.get("content")?,
         content_parts: None,
+        issue,
         created_at: r.get("created_at")?,
     })
 }

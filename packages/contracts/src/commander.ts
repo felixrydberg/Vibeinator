@@ -57,6 +57,12 @@ export type CommanderPlan = CommanderRoute & {
 
 export type GitHubIssueRef = { repo: string; number: number };
 
+export type CommanderMessageIssue = {
+  repo: string;
+  number: number;
+  title?: string;
+};
+
 export type CommanderWorkflow = {
   githubIssue?: GitHubIssueRef;
   kind: CommanderWorkflowKind;
@@ -224,6 +230,8 @@ export type CommanderCommand =
       model?: string;
       reasoningEffort?: ProviderReasoningEffort;
       prompt: string;
+      displayPrompt?: string;
+      githubIssue?: CommanderMessageIssue;
       recallHandoffId?: string;
     }
   | {
@@ -277,6 +285,7 @@ export type CommanderCommand =
       projectId: string;
       title: string;
       objective: string;
+      displayPrompt?: string;
       kind: CommanderWorkflowKind;
       tier: 1 | 2 | 3 | 4;
       planners: readonly CommanderRoute[];
@@ -679,6 +688,7 @@ export type CommanderMessage = {
   role: "user" | "assistant" | "system";
   content: string;
   contentParts?: readonly CommanderMessagePart[];
+  issue?: CommanderMessageIssue;
   createdAt: string;
 };
 
@@ -1120,6 +1130,19 @@ export function parseGitHubIssueRef(value: unknown): GitHubIssueRef {
   return { repo: parseGitHubRepo(ref.repo), number };
 }
 
+export function parseCommanderMessageIssue(value: unknown): CommanderMessageIssue {
+  const ref = asRecord(value);
+  exactKeys(ref, ["repo", "number", "title"]);
+  const number = optionalCount(ref, "number", Number.MAX_SAFE_INTEGER);
+  if (!number) return inputError("number", "must be a positive issue number");
+  const title = optionalText(ref, "title", 1000);
+  return {
+    repo: parseGitHubRepo(ref.repo),
+    number,
+    ...(title === undefined ? {} : { title }),
+  };
+}
+
 function optionalLimit(record: Record<string, unknown>, key: string): number | undefined {
   const value = optionalCount(record, key, 1000);
   if (value === 0) return inputError(key, "must be at least 1");
@@ -1436,6 +1459,8 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         "model",
         "reasoningEffort",
         "prompt",
+        "displayPrompt",
+        "githubIssue",
         "recallHandoffId",
       ]);
       return {
@@ -1445,6 +1470,11 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         model: optionalString(record, "model", 256),
         reasoningEffort: optionalReasoningEffort(record),
         prompt: requiredString(record, "prompt", 200_000),
+        displayPrompt: optionalText(record, "displayPrompt", 200_000),
+        githubIssue:
+          record.githubIssue === undefined
+            ? undefined
+            : parseCommanderMessageIssue(record.githubIssue),
         recallHandoffId: optionalString(record, "recallHandoffId", 256),
       };
     case "turns.continue":
@@ -1531,6 +1561,7 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         "projectId",
         "title",
         "objective",
+        "displayPrompt",
         "kind",
         "tier",
         "planners",
@@ -1544,6 +1575,7 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
         projectId: requiredString(record, "projectId", 256),
         title: requiredString(record, "title", 1000),
         objective: requiredText(record, "objective", 20_000),
+        displayPrompt: optionalText(record, "displayPrompt", 200_000),
         githubIssue:
           record.githubIssue === undefined ? undefined : parseGitHubIssueRef(record.githubIssue),
         kind: workflowKind(record),
