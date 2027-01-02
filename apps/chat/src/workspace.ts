@@ -529,8 +529,13 @@ export function useWorkspace() {
       else await refresh();
       return value;
     } catch (e) {
-      notify(e instanceof Error ? e.message : String(e));
-      if (!origin) await refresh();
+      const dirtyArchive =
+        command.type === "tasks.archive" &&
+        command.archived &&
+        e instanceof Error &&
+        e.cause === "WORKTREE_DIRTY";
+      if (!dirtyArchive) notify(e instanceof Error ? e.message : String(e));
+      if (!origin && !dirtyArchive) await refresh();
       throw e;
     } finally {
       if (origin) {

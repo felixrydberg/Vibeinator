@@ -17,7 +17,7 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { dispatch, type Workspace } from "./types.ts";
-import { Button, Hint, Input, cn } from "./components/ui/controls.tsx";
+import { Button, Hint, Input, Modal, cn } from "./components/ui/controls.tsx";
 import { Providers } from "./Providers.tsx";
 import type { CommanderMessage } from "../../../packages/contracts/src/commander.ts";
 
@@ -51,9 +51,23 @@ export function Sidebar({
     y: number;
   } | null>(null);
   const [deleteThread, setDeleteThread] = useState<{ id: string; name: string } | null>(null);
+  const [dirtyArchive, setDirtyArchive] = useState<{
+    taskId: string;
+    name: string;
+    message: string;
+  } | null>(null);
   const [deleteProject, setDeleteProject] = useState<NonNullable<Workspace["project"]> | null>(
     null,
   );
+  function archiveTask(task: { id: string; title: string }, archived: boolean) {
+    void app.run({ type: "tasks.archive", taskId: task.id, archived }).catch((error) => {
+      if (archived && error instanceof Error && error.cause === "WORKTREE_DIRTY") {
+        setDirtyArchive({ taskId: task.id, name: task.title, message: error.message });
+        return;
+      }
+      app.notify(String(error));
+    });
+  }
   const [pinnedProjects, setPinnedProjects] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem("commander.pinnedProjects") ?? "[]") as string[];
@@ -274,11 +288,7 @@ export function Sidebar({
                               title="Archive thread"
                               className="absolute top-1/2 right-1 grid size-5 -translate-y-1/2 place-items-center rounded-sm text-muted-foreground opacity-0 group-hover/thread:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100"
                               disabled={app.busy || navigationLocked}
-                              onClick={() =>
-                                void app
-                                  .run({ type: "tasks.archive", taskId: t.id, archived: true })
-                                  .catch((error) => app.notify(String(error)))
-                              }
+                              onClick={() => archiveTask(t, true)}
                             >
                               <IconArchive size={14} />
                             </button>
@@ -413,10 +423,7 @@ export function Sidebar({
             onClick={() => {
               const task = app.tasks.find((item) => item.id === threadMenu.id);
               setThreadMenu(null);
-              if (task)
-                void app
-                  .run({ type: "tasks.archive", taskId: task.id, archived: !task.archivedAt })
-                  .catch((error) => app.notify(String(error)));
+              if (task) archiveTask(task, !task.archivedAt);
             }}
           >
             <IconArchive size={15} />
@@ -503,6 +510,46 @@ export function Sidebar({
           </section>
         </div>
       )}
+      <Modal
+        id="dirty-worktree-archive-dialog"
+        open={dirtyArchive !== null}
+        onClose={() => setDirtyArchive(null)}
+        title={dirtyArchive ? `Archive “${dirtyArchive.name}”?` : ""}
+      >
+        {dirtyArchive && (
+          <>
+            <p className="text-sm text-muted-foreground">
+              This thread’s worktree has uncommitted or untracked changes. Discarding them
+              permanently deletes those changes from the worktree directory. Chat history is
+              retained in Commander storage, and unmerged commits remain on the branch.
+            </p>
+            <p className="mt-3 rounded-md border bg-muted/50 px-3 py-2 text-xs break-all text-muted-foreground">
+              {dirtyArchive.message}
+            </p>
+            <footer className="mt-5 flex justify-end gap-2">
+              <Button onClick={() => setDirtyArchive(null)}>Cancel</Button>
+              <Button
+                variant="destructive"
+                disabled={app.busy}
+                onClick={() => {
+                  void app
+                    .run({
+                      type: "tasks.archive",
+                      taskId: dirtyArchive.taskId,
+                      archived: true,
+                      force: true,
+                    })
+                    .then(() => setDirtyArchive(null))
+                    .catch((error) => app.notify(String(error)));
+                }}
+              >
+                <IconTrash size={14} />
+                Discard changes &amp; archive
+              </Button>
+            </footer>
+          </>
+        )}
+      </Modal>
       <Providers app={app} dark={dark} toggleTheme={toggleTheme} />
     </aside>
   );
