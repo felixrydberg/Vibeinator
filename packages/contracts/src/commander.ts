@@ -173,7 +173,7 @@ export type CommanderCommand =
       kind?: CommanderTaskKind;
     }
   | { type: "tasks.get"; taskId: string }
-  | { type: "tasks.archive"; taskId: string; archived: boolean }
+  | { type: "tasks.archive"; taskId: string; archived: boolean; force?: boolean }
   | { type: "tasks.delete"; taskId: string }
   | { type: "tasks.usage"; taskId: string }
   | { type: "tasks.overview"; taskId: string }
@@ -1260,13 +1260,20 @@ export function parseCommanderCommand(value: unknown): CommanderCommand {
     case "tasks.usage":
       exactKeys(record, ["type", "taskId"]);
       return { type, taskId: requiredString(record, "taskId", 256) };
-    case "tasks.archive":
-      exactKeys(record, ["type", "taskId", "archived"]);
+    case "tasks.archive": {
+      exactKeys(record, ["type", "taskId", "archived", "force"]);
+      const archived = requiredBoolean(record, "archived");
+      const force = optionalBoolean(record, "force");
+      if (force === true && !archived) {
+        return inputError("force", "is only supported when archived is true");
+      }
       return {
         type,
         taskId: requiredString(record, "taskId", 256),
-        archived: requiredBoolean(record, "archived"),
+        archived,
+        ...(force === true ? { force: true } : {}),
       };
+    }
     case "tasks.delete":
       exactKeys(record, ["type", "taskId"]);
       return { type, taskId: requiredString(record, "taskId", 256) };

@@ -235,11 +235,19 @@ impl Commander {
                 } else {
                     None
                 };
+                let force = matches!(
+                    cmd,
+                    C::TasksArchive {
+                        archived: true,
+                        force: Some(true),
+                        ..
+                    }
+                );
                 let _stale_leases = stale
                     .iter()
                     .map(|t| self.reserve(&p, root(t, &p), None))
                     .collect::<Result<Vec<_>>>()?;
-                self.remove_worktrees(&stale, &p)?;
+                self.remove_worktrees(&stale, &p, force)?;
  let id=task_id.clone();
  let (t,refresh)=self.write(|db,events|{
  let old=task(db,&id)?;
@@ -282,7 +290,7 @@ impl Commander {
  C::TasksWorktreeRemove{dry_run:dry,..}=>{
  let _lease=self.reserve(&p,root(&t,&p),None)?;
  let _guard=crate::sandbox::guard_removal(&self.home,&t).map_err(|e|fault("SANDBOX_ACTIVE",e))?;
- let res=block_on(remove_task_worktree(RemoveWorktreeInput{task_id:&t.id,project_root,worktree_path:path,worktree_branch:branch,worktree_base:base,dry_run:dry.unwrap_or(false)})).map_err(worktree_error)?;
+ let res=block_on(remove_task_worktree(RemoveWorktreeInput{commander_home:&self.home,task_id:&t.id,project_root,worktree_path:path,worktree_branch:branch,worktree_base:base,dry_run:dry.unwrap_or(false),force:false})).map_err(worktree_error)?;
  if res.removed&&!res.dry_run{
  self.db().execute("UPDATE tasks SET worktree_path=NULL,worktree_branch=NULL,worktree_base=NULL,updated_at=? WHERE id=?",params![now(),t.id])?;
  }
@@ -309,8 +317,13 @@ impl Commander {
             task_row,
         )
     }
-    /// Removes nothing if any worktree is dirty. A branch is deleted only if git considers it merged.
-    fn remove_worktrees(&self, tasks: &[CommanderTask], p: &CommanderProject) -> Result<()> {
+    /// Removes nothing if any worktree is dirty unless forced. A branch is deleted only if git considers it merged.
+    fn remove_worktrees(
+        &self,
+        tasks: &[CommanderTask],
+        p: &CommanderProject,
+        force: bool,
+    ) -> Result<()> {
         let _guards = tasks
             .iter()
             .map(|task| {
@@ -318,23 +331,27 @@ impl Commander {
                     .map_err(|e| fault("SANDBOX_ACTIVE", e))
             })
             .collect::<Result<Vec<_>>>()?;
-        for path in tasks.iter().filter_map(|t| t.worktree_path.as_deref()) {
-            if block_on(crate::worktree::is_worktree_dirty(path.as_ref())) {
-                return Err(fault(
-                    "WORKTREE_DIRTY",
-                    format!("Commit, stash, or discard the changes in the dirty worktree at {path} first."),
-                ));
+        if !force {
+            for path in tasks.iter().filter_map(|t| t.worktree_path.as_deref()) {
+                if block_on(crate::worktree::is_worktree_dirty(path.as_ref())) {
+                    return Err(fault(
+                        "WORKTREE_DIRTY",
+                        format!("Commit, stash, or discard the changes in the dirty worktree at {path} first."),
+                    ));
+                }
             }
         }
         for t in tasks {
             let project_root = absolute(&p.root_path)?;
             block_on(remove_task_worktree(RemoveWorktreeInput {
+                commander_home: &self.home,
                 task_id: &t.id,
                 project_root,
                 worktree_path: t.worktree_path.as_deref(),
                 worktree_branch: t.worktree_branch.as_deref(),
                 worktree_base: t.worktree_base.as_deref(),
                 dry_run: false,
+                force,
             }))
             .map_err(worktree_error)?;
             self.db().execute(

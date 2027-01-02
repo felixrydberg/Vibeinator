@@ -464,7 +464,12 @@ pub enum CommanderCommand {
     #[serde(rename = "tasks.get", rename_all = "camelCase")]
     TasksGet { task_id: String },
     #[serde(rename = "tasks.archive", rename_all = "camelCase")]
-    TasksArchive { task_id: String, archived: bool },
+    TasksArchive {
+        task_id: String,
+        archived: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        force: Option<bool>,
+    },
     #[serde(rename = "tasks.delete", rename_all = "camelCase")]
     TasksDelete { task_id: String },
     #[serde(rename = "tasks.usage", rename_all = "camelCase")]
@@ -2730,10 +2735,19 @@ pub fn parse_commander_command(value: Value) -> Result<CommanderCommand, Command
             })
         }
         "tasks.archive" => {
-            exact_keys(record, &["type", "taskId", "archived"])?;
+            exact_keys(record, &["type", "taskId", "archived", "force"])?;
+            let archived = required_bool(record, "archived")?;
+            let force = optional_bool(record, "force")?.filter(|&v| v);
+            if force.is_some() && !archived {
+                return Err(CommanderInputError::new(
+                    "force",
+                    "is only supported when archived is true",
+                ));
+            }
             Ok(CommanderCommand::TasksArchive {
                 task_id: required_string(record, "taskId", 256)?,
-                archived: required_bool(record, "archived")?,
+                archived,
+                force,
             })
         }
         "tasks.delete" => {
@@ -3633,5 +3647,63 @@ mod tests {
             assert_eq!(reparsed, parsed);
         }
         assert_eq!(seen.len(), 51);
+    }
+
+    #[test]
+    fn parses_tasks_archive_force_option() {
+        let forced = parse_commander_command(json!({
+            "type": "tasks.archive",
+            "taskId": "t1",
+            "archived": true,
+            "force": true,
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&forced).unwrap(),
+            json!({
+                "type": "tasks.archive",
+                "taskId": "t1",
+                "archived": true,
+                "force": true,
+            })
+        );
+
+        let unforced = parse_commander_command(json!({
+            "type": "tasks.archive",
+            "taskId": "t1",
+            "archived": true,
+            "force": false,
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&unforced).unwrap(),
+            json!({
+                "type": "tasks.archive",
+                "taskId": "t1",
+                "archived": true,
+            })
+        );
+
+        let err = parse_commander_command(json!({
+            "type": "tasks.archive",
+            "taskId": "t1",
+            "archived": false,
+            "force": true,
+        }))
+        .unwrap_err();
+        assert_eq!(err.code, "INVALID_COMMAND");
+        assert!(err
+            .message
+            .contains("force is only supported when archived is true"));
+
+        let bad_type = parse_commander_command(json!({
+            "type": "tasks.archive",
+            "taskId": "t1",
+            "archived": true,
+            "force": "yes",
+        }))
+        .unwrap_err();
+        assert_eq!(bad_type.code, "INVALID_COMMAND");
+        assert!(bad_type.message.contains("force must be boolean"));
     }
 }

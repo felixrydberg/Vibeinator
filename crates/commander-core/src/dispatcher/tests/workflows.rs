@@ -521,6 +521,66 @@ fn archiving_a_thread_removes_its_clean_worktree_and_refuses_a_dirty_one() {
 }
 
 #[test]
+fn archiving_a_thread_with_force_discards_dirty_worktrees_and_keeps_unmerged_branch() {
+    let case = setup("plan", 2, true);
+    let id = case.implement["taskId"].clone();
+    let worktree = |task: &Value| {
+        let found = ok(case.send(json!({"type":"tasks.worktree.status","taskId":task})))
+            ["worktree"]
+            .clone();
+        (
+            Path::new(found["worktreePath"].as_str().unwrap()).to_owned(),
+            found["branch"].as_str().unwrap().to_owned(),
+        )
+    };
+    let ((path, branch), (sibling, _)) = (worktree(&id), worktree(&case.win["taskId"]));
+
+    // Add an unmerged commit on the thread's branch, plus dirty untracked files in both worktrees.
+    std::fs::write(path.join("unmerged.txt"), "keep on branch\n").unwrap();
+    for args in [
+        vec!["add".into(), "unmerged.txt".into()],
+        vec!["commit".into(), "-m".into(), "unmerged".into()],
+    ] {
+        let res = block_on(crate::worktree::run_git(&path, &args, 15_000, None));
+        assert_eq!(res.status, Some(0), "git {:?} failed: {:?}", args, res);
+    }
+    std::fs::write(path.join("dirty.txt"), "discard me\n").unwrap();
+    std::fs::write(sibling.join("planner-dirty.txt"), "discard sibling\n").unwrap();
+
+    let archive = json!({"type":"tasks.archive","taskId":id,"archived":true});
+    let refused = serde_json::to_string(&case.send(archive)).unwrap();
+    assert!(refused.contains("WORKTREE_DIRTY"), "{refused}");
+    assert!(path.exists() && sibling.exists());
+
+    let forced = ok(case.send(json!({
+        "type": "tasks.archive",
+        "taskId": id,
+        "archived": true,
+        "force": true,
+    })));
+    assert!(forced["task"]["archivedAt"].is_string(), "{forced}");
+    assert!(forced["task"]["worktreePath"].is_null(), "{forced}");
+    assert!(!path.exists() && !sibling.exists());
+
+    let branch_check = block_on(crate::worktree::run_git(
+        case._root.path(),
+        &[
+            "show-ref".into(),
+            "--verify".into(),
+            "--quiet".into(),
+            format!("refs/heads/{branch}"),
+        ],
+        15_000,
+        None,
+    ));
+    assert_eq!(
+        branch_check.status,
+        Some(0),
+        "unmerged branch {branch} should remain after force archive"
+    );
+}
+
+#[test]
 fn a_planner_that_returns_nothing_is_failed_with_the_reason() {
     for (asks, ends, reason) in [
         (false, "completed", "The provider returned no reply."),
