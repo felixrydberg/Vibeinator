@@ -86,4 +86,51 @@ describe("workflow Commander commands", () => {
       }),
     ).toThrow(/implementer/);
   });
+
+  it("validates tasks.archive force option", () => {
+    expect(
+      parseCommanderCommand({
+        type: "tasks.archive",
+        taskId: "task-1",
+        archived: true,
+        force: true,
+      }),
+    ).toEqual({
+      type: "tasks.archive",
+      taskId: "task-1",
+      archived: true,
+      force: true,
+    });
+
+    const unforced = parseCommanderCommand({
+      type: "tasks.archive",
+      taskId: "task-1",
+      archived: true,
+      force: false,
+    });
+    expect(unforced).toEqual({
+      type: "tasks.archive",
+      taskId: "task-1",
+      archived: true,
+    });
+    expect("force" in unforced).toBe(false);
+
+    expect(() =>
+      parseCommanderCommand({
+        type: "tasks.archive",
+        taskId: "task-1",
+        archived: false,
+        force: true,
+      }),
+    ).toThrow(/only supported when archived is true/);
+
+    expect(() =>
+      parseCommanderCommand({
+        type: "tasks.archive",
+        taskId: "task-1",
+        archived: true,
+        force: "yes",
+      }),
+    ).toThrow(/must be boolean/);
+  });
 });

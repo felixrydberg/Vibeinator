@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const MAX_GIT_OUTPUT_BYTES: usize = 65_536;
+const WORKTREE_REMOVE_TIMEOUT_MS: u64 = 300_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorktreeError {
@@ -375,12 +376,14 @@ pub async fn create_task_worktree(
 }
 
 pub struct RemoveWorktreeInput<'a> {
+    pub commander_home: &'a Path,
     pub task_id: &'a str,
     pub project_root: &'a Path,
     pub worktree_path: Option<&'a str>,
     pub worktree_branch: Option<&'a str>,
     pub worktree_base: Option<&'a str>,
     pub dry_run: bool,
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,14 +397,27 @@ pub struct RemoveWorktreeResult {
 pub async fn remove_task_worktree(
     input: RemoveWorktreeInput<'_>,
 ) -> Result<RemoveWorktreeResult, WorktreeError> {
-    let inspected = inspect_task_worktree(InspectWorktreeInput {
-        task_id: input.task_id,
-        project_root: input.project_root,
-        worktree_path: input.worktree_path,
-        worktree_branch: input.worktree_branch,
-        worktree_base: input.worktree_base,
-    })
-    .await;
+    let inspected = if input.force && !input.dry_run {
+        CommanderWorktreeStatus {
+            task_id: input.task_id.to_owned(),
+            active: input.worktree_path.is_some(),
+            exists: input.worktree_path.is_some_and(|p| Path::new(p).exists()),
+            worktree_path: input.worktree_path.map(str::to_owned),
+            branch: input.worktree_branch.map(str::to_owned),
+            base_branch: input.worktree_base.map(str::to_owned),
+            dirty: false,
+            head: None,
+        }
+    } else {
+        inspect_task_worktree(InspectWorktreeInput {
+            task_id: input.task_id,
+            project_root: input.project_root,
+            worktree_path: input.worktree_path,
+            worktree_branch: input.worktree_branch,
+            worktree_base: input.worktree_base,
+        })
+        .await
+    };
 
     let Some(wt_path) = inspected.worktree_path.clone() else {
         return Ok(RemoveWorktreeResult {
@@ -447,7 +463,7 @@ pub async fn remove_task_worktree(
         });
     }
 
-    if inspected.dirty {
+    if inspected.dirty && !input.force {
         return Err(WorktreeError::GitFailed(
             "Refusing to remove dirty worktree with uncommitted or untracked changes. Commit, stash, or discard changes first.".to_owned(),
         ));
@@ -462,16 +478,50 @@ pub async fn remove_task_worktree(
         });
     }
 
-    let removed = run_git(
-        input.project_root,
-        &[s("worktree"), s("remove"), wt_path.clone()],
-        15_000,
-        None,
-    )
-    .await;
+    if input.force && !input.dry_run && !Path::new(&wt_path).join(".git").exists() {
+        remove_broken_worktree_dir(
+            input.commander_home,
+            input.project_root,
+            Path::new(&wt_path),
+        )
+        .await?;
+        let _ = run_git(
+            input.project_root,
+            &[s("worktree"), s("prune")],
+            15_000,
+            None,
+        )
+        .await;
+        return Ok(RemoveWorktreeResult {
+            status: CommanderWorktreeStatus {
+                task_id: input.task_id.to_owned(),
+                active: false,
+                exists: false,
+                worktree_path: None,
+                branch: None,
+                base_branch: None,
+                dirty: false,
+                head: None,
+            },
+            removed: true,
+            dry_run: false,
+            message: format!(
+                "Removed leftover worktree directory at {wt_path} and pruned metadata."
+            ),
+        });
+    }
+
+    let args = if input.force {
+        vec![s("worktree"), s("remove"), s("--force"), wt_path.clone()]
+    } else {
+        vec![s("worktree"), s("remove"), wt_path.clone()]
+    };
+    let removed = run_git(input.project_root, &args, WORKTREE_REMOVE_TIMEOUT_MS, None).await;
     if removed.status != Some(0) {
         let msg = if !removed.stderr.trim().is_empty() {
             removed.stderr.trim().to_owned()
+        } else if removed.error.as_deref() == Some("Command timed out.") {
+            format!("Timed out removing worktree at {wt_path}.")
         } else {
             removed
                 .error
@@ -495,6 +545,42 @@ pub async fn remove_task_worktree(
         dry_run: false,
         message: format!("Removed worktree at {wt_path}."),
     })
+}
+
+/// Removes a partially deleted worktree directory whose `.git` file is already gone.
+/// Refuses symlinks, the worktrees root itself, or anything outside `commander_home/worktrees`.
+async fn remove_broken_worktree_dir(
+    commander_home: &Path,
+    project_root: &Path,
+    target: &Path,
+) -> Result<(), WorktreeError> {
+    let meta = std::fs::symlink_metadata(target).map_err(|e| WorktreeError::Io(e.to_string()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(WorktreeError::InvalidInput(
+            "Refusing to remove leftover worktree path that is not a real directory.".to_owned(),
+        ));
+    }
+    let worktrees_root = std::fs::canonicalize(commander_home.join("worktrees"))
+        .map_err(|e| WorktreeError::Io(e.to_string()))?;
+    let canon_target =
+        std::fs::canonicalize(target).map_err(|e| WorktreeError::Io(e.to_string()))?;
+    let canon_project =
+        std::fs::canonicalize(project_root).map_err(|e| WorktreeError::Io(e.to_string()))?;
+    if canon_target == worktrees_root || !is_inside(&worktrees_root, &canon_target) {
+        return Err(WorktreeError::InvalidInput(
+            "Refusing to remove leftover worktree outside Commander worktrees root.".to_owned(),
+        ));
+    }
+    if is_inside(&canon_project, &canon_target) {
+        return Err(WorktreeError::InvalidInput(
+            "Refusing to remove leftover worktree inside the project root.".to_owned(),
+        ));
+    }
+    let path_to_remove = canon_target;
+    tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&path_to_remove))
+        .await
+        .map_err(|e| WorktreeError::Io(e.to_string()))?
+        .map_err(|e| WorktreeError::Io(e.to_string()))
 }
 
 #[cfg(test)]
@@ -570,12 +656,14 @@ mod tests {
         let wt_dir = PathBuf::from(created.worktree_path.as_ref().unwrap());
         std::fs::write(wt_dir.join("dirty.txt"), "uncommitted\n").unwrap();
         let dirty_err = remove_task_worktree(RemoveWorktreeInput {
+            commander_home: &home,
             task_id: "task-1",
             project_root: &repo,
             worktree_path: created.worktree_path.as_deref(),
             worktree_branch: created.branch.as_deref(),
             worktree_base: created.base_branch.as_deref(),
             dry_run: false,
+            force: false,
         })
         .await
         .unwrap_err();
@@ -584,12 +672,14 @@ mod tests {
         // Clean and dry-run then remove
         std::fs::remove_file(wt_dir.join("dirty.txt")).unwrap();
         let dry = remove_task_worktree(RemoveWorktreeInput {
+            commander_home: &home,
             task_id: "task-1",
             project_root: &repo,
             worktree_path: created.worktree_path.as_deref(),
             worktree_branch: created.branch.as_deref(),
             worktree_base: created.base_branch.as_deref(),
             dry_run: true,
+            force: false,
         })
         .await
         .unwrap();
@@ -597,18 +687,119 @@ mod tests {
         assert!(dry.dry_run);
 
         let removed = remove_task_worktree(RemoveWorktreeInput {
+            commander_home: &home,
             task_id: "task-1",
             project_root: &repo,
             worktree_path: created.worktree_path.as_deref(),
             worktree_branch: created.branch.as_deref(),
             worktree_base: created.base_branch.as_deref(),
             dry_run: false,
+            force: false,
         })
         .await
         .unwrap();
         assert!(removed.removed);
         assert!(!removed.status.active);
         assert!(!wt_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn worktree_force_remove_discards_dirty_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let home = dir.path().join("commander-home");
+        std::fs::create_dir_all(&home).unwrap();
+        init_temp_repo(&repo).await;
+
+        let created = create_task_worktree(CreateWorktreeInput {
+            commander_home: &home,
+            project_id: "proj-1",
+            task_id: "task-dirty",
+            project_root: &repo,
+            existing_path: None,
+            existing_branch: None,
+            existing_base: None,
+            base_branch: None,
+        })
+        .await
+        .unwrap();
+        let wt_dir = PathBuf::from(created.worktree_path.as_ref().unwrap());
+        std::fs::write(wt_dir.join("dirty.txt"), "uncommitted\n").unwrap();
+
+        let err = remove_task_worktree(RemoveWorktreeInput {
+            commander_home: &home,
+            task_id: "task-dirty",
+            project_root: &repo,
+            worktree_path: created.worktree_path.as_deref(),
+            worktree_branch: created.branch.as_deref(),
+            worktree_base: created.base_branch.as_deref(),
+            dry_run: false,
+            force: false,
+        })
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("dirty worktree"));
+        assert!(wt_dir.exists());
+
+        let removed = remove_task_worktree(RemoveWorktreeInput {
+            commander_home: &home,
+            task_id: "task-dirty",
+            project_root: &repo,
+            worktree_path: created.worktree_path.as_deref(),
+            worktree_branch: created.branch.as_deref(),
+            worktree_base: created.base_branch.as_deref(),
+            dry_run: false,
+            force: true,
+        })
+        .await
+        .unwrap();
+        assert!(removed.removed);
+        assert!(!removed.status.active);
+        assert!(!wt_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn worktree_force_remove_cleans_up_broken_worktree_missing_dot_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let home = dir.path().join("commander-home");
+        std::fs::create_dir_all(&home).unwrap();
+        init_temp_repo(&repo).await;
+
+        let created = create_task_worktree(CreateWorktreeInput {
+            commander_home: &home,
+            project_id: "proj-1",
+            task_id: "task-broken",
+            project_root: &repo,
+            existing_path: None,
+            existing_branch: None,
+            existing_base: None,
+            base_branch: None,
+        })
+        .await
+        .unwrap();
+        let wt_dir = PathBuf::from(created.worktree_path.as_ref().unwrap());
+        std::fs::remove_file(wt_dir.join(".git")).unwrap();
+        std::fs::write(wt_dir.join("leftover.txt"), "partial\n").unwrap();
+
+        let removed = remove_task_worktree(RemoveWorktreeInput {
+            commander_home: &home,
+            task_id: "task-broken",
+            project_root: &repo,
+            worktree_path: created.worktree_path.as_deref(),
+            worktree_branch: created.branch.as_deref(),
+            worktree_base: created.base_branch.as_deref(),
+            dry_run: false,
+            force: true,
+        })
+        .await
+        .unwrap();
+        assert!(removed.removed);
+        assert!(!wt_dir.exists());
+
+        let list = run_git(&repo, &[s("worktree"), s("list")], 15_000, None).await;
+        assert_eq!(list.status, Some(0));
+        assert!(!list.stdout.contains("task-broken"), "{}", list.stdout);
     }
 
     #[test]
